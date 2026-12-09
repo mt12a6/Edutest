@@ -254,6 +254,66 @@
         "isEnabled": { "type": "boolean" }
       },
       "required": ["id", "tenHoiThi", "isEnabled"]
+    },
+    "OMRTemplate": {
+      "title": "OMRTemplate",
+      "description": "OMR answer sheet configuration and multi-code answer keys",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 255 },
+        "schoolName": { "type": "string", "maxLength": 255 },
+        "subjectName": { "type": "string", "maxLength": 100 },
+        "linkedExamId": { "type": "string", "maxLength": 128 },
+        "part1Count": { "type": "number" },
+        "part2Count": { "type": "number" },
+        "includePart3Essay": { "type": "boolean" },
+        "part3MaxScore": { "type": "number" },
+        "part2ScoringMode": { "type": "string", "enum": ["moet_2025", "equal"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "title", "part1Count", "part2Count"]
+    },
+    "OMRResult": {
+      "title": "OMRResult",
+      "description": "Graded OMR paper answer sheet record with section breakdown and review status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "templateTitle": { "type": "string", "maxLength": 255 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 255 },
+        "sbd": { "type": "string", "maxLength": 32 },
+        "className": { "type": "string", "maxLength": 100 },
+        "examCode": { "type": "string", "maxLength": 32 },
+        "part1Score": { "type": "number" },
+        "part2Score": { "type": "number" },
+        "part3EssayScore": { "type": "number" },
+        "totalScore": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "needsReview": { "type": "boolean" },
+        "hasImage": { "type": "boolean" },
+        "gradedBy": { "type": "string", "maxLength": 255 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "templateId", "examCode", "totalScore", "maxScore"]
+    },
+    "OMRSheetImage": {
+      "title": "OMRSheetImage",
+      "description": "Compressed original scanned OMR sheet JPEG stored separately from metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "resultId": { "type": "string", "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "imageDataUrl": { "type": "string", "maxLength": 750000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "resultId", "imageDataUrl"]
     }
   },
   "firestore": {
@@ -320,6 +380,18 @@
     "/vannghe_cauhinh/{id}": {
       "schema": "CauHinhVanNghe",
       "description": "Settings and visibility for 20/11 festival scoring module"
+    },
+    "/omrTemplates/{templateId}": {
+      "schema": "OMRTemplate",
+      "description": "OMR sheet configurations and exam code answer keys"
+    },
+    "/omrResults/{resultId}": {
+      "schema": "OMRResult",
+      "description": "Graded OMR student answer records"
+    },
+    "/omrSheetImages/{imageId}": {
+      "schema": "OMRSheetImage",
+      "description": "Compressed original scanned OMR sheet images"
     }
   }
 }

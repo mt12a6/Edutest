@@ -147,6 +147,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
               <BarChart3 className="w-4 h-4 text-indigo-500" />
               <span>Thống kê (Khối, Lớp, Môn)</span>
             </button>
+
+            <button 
+              onClick={() => onTabChange('omr-grading')}
+              className={navItemClass('omr-grading')}
+            >
+              <Camera className="w-4 h-4 text-emerald-500" />
+              <span className="flex-1 flex items-center justify-between">
+                <span>Phiếu &amp; Chấm OMR</span>
+                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">A4</span>
+              </span>
+            </button>
           </div>
         )}
 

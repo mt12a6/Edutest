@@ -126,5 +126,18 @@ service cloud.firestore {
     match /vannghe_cauhinh/{id} {
       allow read, write: if true;
     }
+
+    // OMR Sheet Templates, Graded Results, and Original Sheet Images
+    match /omrTemplates/{templateId} {
+      allow read, write: if true;
+    }
+
+    match /omrResults/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /omrSheetImages/{imageId} {
+      allow read, write: if true;
+    }
   }
 }

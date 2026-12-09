@@ -602,6 +602,18 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
                 <BarChart3 className="w-4 h-4 text-indigo-500" />
                 <span>Thống kê (Khối, Lớp, Môn)</span>
               </button>
+              <button
+                onClick={() => { onTabChange('omr-grading'); setMobileMenuOpen(false); }}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold ${
+                  currentTab === 'omr-grading' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Camera className="w-4 h-4 text-emerald-500" />
+                  <span>Phiếu &amp; Chấm OMR (Camera)</span>
+                </div>
+                <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700">A4</span>
+              </button>
 
               <div className="text-[11px] font-bold text-amber-600 uppercase tracking-wider px-2 pt-2 border-t border-slate-100 flex items-center justify-between">
                 <span>Khảo thí Thẻ Plickers</span>

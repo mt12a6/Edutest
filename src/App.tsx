@@ -37,6 +37,7 @@ import { SecureExamStudentSelectModal } from './components/common/SecureExamStud
 import { FolderView } from './components/folder/FolderView';
 import { NotFoundView } from './components/common/NotFoundView';
 import { VanNgheScoringManager } from './components/vannghe/VanNgheScoringManager';
+import { OMRModuleManager } from './components/omr/OMRModuleManager';
 import { 
   getExams, 
   getClasses, 
@@ -176,6 +177,7 @@ function MainApp() {
     const cleanTab = searchTab || pathname.replace(/^\//, '').replace(/\/+$/, '');
     const validTabs = [
       'home', 'teacher-exams', 'teacher-submissions', 'teacher-results', 'teacher-live', 
+      'omr-grading',
       'plickers-live', 'plickers-present', 'plickers-cards', 'plickers-test',
       'student-exams', 'student-history', 
       'admin-users', 'admin-classes', 'admin-students', 'admin-logs', 'admin-backup',
@@ -589,6 +591,12 @@ function MainApp() {
             <BackupRestoreManager />
           ) : currentTab === 'vannghe-scoring' ? (
             <VanNgheScoringManager />
+          ) : currentTab === 'omr-grading' ? (
+            <OMRModuleManager
+              exams={exams}
+              classes={classes}
+              onGradedSuccess={reloadData}
+            />
           ) : (
             <HomeLanding
               exams={exams}

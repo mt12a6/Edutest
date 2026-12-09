@@ -1,0 +1,934 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Camera,
+  Printer,
+  KeyRound,
+  FileSpreadsheet,
+  Plus,
+  Trash2,
+  Eye,
+  CheckCircle2,
+  AlertTriangle,
+  Download,
+  RefreshCw,
+  Save,
+  X,
+  Edit3
+} from 'lucide-react';
+import { Exam, Question, SchoolClass } from '../../types';
+import {
+  OMRGradedRecord,
+  OMRKeyVariant,
+  OMROptionLetter,
+  OMRSubKey,
+  OMRTemplateConfig,
+  OMRTrueFalseValue
+} from '../../types/omr';
+import {
+  buildVariantKeyFromExam,
+  computeOMRScoreBreakdown,
+  createDefaultOMRTemplate
+} from '../../utils/omrSheetSpec';
+import {
+  deleteOMRGradedResult,
+  getOMRResults,
+  getOMRSheetImage,
+  getOMRTemplates,
+  saveOMRGradedResult,
+  saveOMRTemplate
+} from '../../services/omrService';
+import { getExamQuestions } from '../../services/db';
+import { useAuth } from '../../context/AuthContext';
+import { OMRLiveScanner } from './OMRLiveScanner';
+import { OMRSheetPrintStudio } from './OMRSheetPrintStudio';
+import {
+  exportOMRMultiClassWorkbook,
+  exportOMRSingleClassExcel,
+  exportOMRStudentDetailsExcel
+} from '../../utils/omrExportUtils';
+
+interface OMRModuleManagerProps {
+  exams: Exam[];
+  classes: SchoolClass[];
+  initialExam?: Exam | null;
+  onGradedSuccess?: () => void;
+}
+
+export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
+  exams,
+  classes,
+  initialExam = null,
+  onGradedSuccess,
+}) => {
+  const { profile, user } = useAuth();
+  const graderName = profile?.displayName || user?.displayName || 'Giáo viên';
+
+  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'print' | 'keys' | 'results'>('scan');
+  const [templates, setTemplates] = useState<OMRTemplateConfig[]>([]);
+  const [activeTemplate, setActiveTemplate] = useState<OMRTemplateConfig | null>(null);
+  const [linkedQuestions, setLinkedQuestions] = useState<Question[]>([]);
+  const [results, setResults] = useState<OMRGradedRecord[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  // Answer Key Editor State
+  const [editingCode, setEditingCode] = useState<string>('101');
+  const [newCodeInput, setNewCodeInput] = useState<string>('');
+  const [quickPasteString, setQuickPasteString] = useState<string>('');
+
+  // Results Filter & Image Inspection Modal
+  const [classFilter, setClassFilter] = useState<string>('ALL');
+  const [reviewOnlyFilter, setReviewOnlyFilter] = useState<boolean>(false);
+  const [inspectingRecord, setInspectingRecord] = useState<OMRGradedRecord | null>(null);
+  const [inspectingImageUrl, setInspectingImageUrl] = useState<string | null>(null);
+  const [inspectingLoading, setInspectingLoading] = useState<boolean>(false);
+  const [editEssayScore, setEditEssayScore] = useState<number>(0);
+
+  // Initial Load
+  useEffect(() => {
+    let mounted = true;
+    const init = async () => {
+      setLoading(true);
+      try {
+        const storedTemplates = await getOMRTemplates();
+        let targetTpl: OMRTemplateConfig | null = null;
+
+        if (initialExam) {
+          const foundForExam = storedTemplates.find(
+            (t) => t.linkedExamId === initialExam.id || t.id === `omr_tpl_${initialExam.id}`
+          );
+          const qList = await getExamQuestions(initialExam.id).catch(() => []);
+          if (mounted) setLinkedQuestions(qList);
+          if (foundForExam) {
+            targetTpl = foundForExam;
+          } else {
+            targetTpl = createDefaultOMRTemplate(initialExam, qList);
+            await saveOMRTemplate(targetTpl);
+            storedTemplates.unshift(targetTpl);
+          }
+        } else if (storedTemplates.length > 0) {
+          targetTpl = storedTemplates[0];
+          if (targetTpl.linkedExamId) {
+            const qList = await getExamQuestions(targetTpl.linkedExamId).catch(() => []);
+            if (mounted) setLinkedQuestions(qList);
+          }
+        } else {
+          targetTpl = createDefaultOMRTemplate(exams[0] || null, []);
+          await saveOMRTemplate(targetTpl);
+          storedTemplates.push(targetTpl);
+        }
+
+        const loadedResults = await getOMRResults(targetTpl.id);
+
+        if (mounted) {
+          setTemplates(storedTemplates);
+          setActiveTemplate(targetTpl);
+          setEditingCode(targetTpl.examCodes[0]?.code || '101');
+          setResults(loadedResults);
+        }
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    };
+    init();
+    return () => {
+      mounted = false;
+    };
+  }, [initialExam?.id]);
+
+  const handleSelectTemplate = async (tplId: string) => {
+    const found = templates.find((t) => t.id === tplId);
+    if (!found) return;
+    setActiveTemplate(found);
+    setEditingCode(found.examCodes[0]?.code || '101');
+    if (found.linkedExamId) {
+      const qList = await getExamQuestions(found.linkedExamId).catch(() => []);
+      setLinkedQuestions(qList);
+    } else {
+      setLinkedQuestions([]);
+    }
+    const rList = await getOMRResults(found.id);
+    setResults(rList);
+  };
+
+  const handleLinkExam = async (examId: string) => {
+    if (!examId) {
+      if (!activeTemplate) return;
+      const unlinked: OMRTemplateConfig = { ...activeTemplate, linkedExamId: undefined };
+      await handlePersistTemplate(unlinked);
+      setLinkedQuestions([]);
+      return;
+    }
+    const exam = exams.find((e) => e.id === examId);
+    if (!exam) return;
+    const qList = await getExamQuestions(exam.id).catch(() => []);
+    setLinkedQuestions(qList);
+    const created = createDefaultOMRTemplate(exam, qList);
+    await handlePersistTemplate(created);
+    setTemplates((prev) => [created, ...prev.filter((t) => t.id !== created.id)]);
+    setEditingCode(created.examCodes[0]?.code || '101');
+    const rList = await getOMRResults(created.id);
+    setResults(rList);
+    setStatusMessage(`Đã đồng bộ cấu trúc & đáp án mã đề từ "${exam.title}".`);
+  };
+
+  const handleCreateStandaloneTemplate = async () => {
+    const fresh = createDefaultOMRTemplate(null, []);
+    await saveOMRTemplate(fresh);
+    setTemplates((prev) => [fresh, ...prev]);
+    setActiveTemplate(fresh);
+    setLinkedQuestions([]);
+    setEditingCode(fresh.examCodes[0]?.code || '101');
+    setResults([]);
+    setActiveSubTab('print');
+  };
+
+  const handlePersistTemplate = async (next: OMRTemplateConfig) => {
+    setActiveTemplate(next);
+    const saved = await saveOMRTemplate(next);
+    setTemplates((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
+  };
+
+  const handleSaveScanResult = async (
+    record: OMRGradedRecord,
+    sheetImage: { dataUrl: string; width: number; height: number } | null
+  ) => {
+    const { result } = await saveOMRGradedResult(record, sheetImage, linkedQuestions);
+    setResults((prev) => [result, ...prev.filter((r) => r.id !== result.id)]);
+    if (onGradedSuccess) onGradedSuccess();
+  };
+
+  const handleInspectRecord = async (record: OMRGradedRecord) => {
+    setInspectingRecord(record);
+    setEditEssayScore(record.part3EssayScore);
+    setInspectingImageUrl(null);
+    if (record.hasImage) {
+      setInspectingLoading(true);
+      const img = await getOMRSheetImage(record.id);
+      setInspectingImageUrl(img?.imageDataUrl || null);
+      setInspectingLoading(false);
+    }
+  };
+
+  const handleUpdateInspectedRecord = async () => {
+    if (!inspectingRecord || !activeTemplate) return;
+    const p1Ans: Record<number, OMROptionLetter | null> = {};
+    inspectingRecord.part1Results.forEach((r) => {
+      p1Ans[r.questionNumber] = r.selectedOption;
+    });
+    const p2Ans: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>> = {};
+    inspectingRecord.part2Results.forEach((b) => {
+      p2Ans[b.questionNumber] = {
+        a: b.items.a.selectedValue,
+        b: b.items.b.selectedValue,
+        c: b.items.c.selectedValue,
+        d: b.items.d.selectedValue,
+      };
+    });
+
+    const recalc = computeOMRScoreBreakdown({
+      template: activeTemplate,
+      examCode: inspectingRecord.examCode,
+      part1Answers: p1Ans,
+      part2Answers: p2Ans,
+      part3EssayScore: editEssayScore,
+    });
+
+    const updated: OMRGradedRecord = {
+      ...inspectingRecord,
+      part1Results: recalc.part1Results,
+      part2Results: recalc.part2Results,
+      part1Score: recalc.part1Score,
+      part2Score: recalc.part2Score,
+      part3EssayScore: recalc.part3EssayScore,
+      totalScore: recalc.totalScore,
+      correctCount: recalc.correctCount,
+      wrongCount: recalc.wrongCount,
+      blankCount: recalc.blankCount,
+      multipleCount: recalc.multipleCount,
+      ambiguousCount: recalc.ambiguousCount,
+      needsReview: false,
+    };
+
+    await saveOMRGradedResult(updated, null, linkedQuestions);
+    setResults((prev) => [updated, ...prev.filter((r) => r.id !== updated.id)]);
+    setInspectingRecord(null);
+    if (onGradedSuccess) onGradedSuccess();
+  };
+
+  const handleDeleteRecord = async (id: string) => {
+    await deleteOMRGradedResult(id);
+    setResults((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  // Multi-code Key Helpers
+  const activeVariant: OMRKeyVariant | undefined = useMemo(
+    () => activeTemplate?.examCodes.find((v) => v.code === editingCode) || activeTemplate?.examCodes[0],
+    [activeTemplate, editingCode]
+  );
+
+  const handleAddExamCode = async () => {
+    if (!activeTemplate) return;
+    const clean = newCodeInput.trim().replace(/\D/g, '').slice(0, 3);
+    const codeToAdd =
+      clean.length === 3
+        ? clean
+        : String(101 + activeTemplate.examCodes.length).padStart(3, '0');
+    if (activeTemplate.examCodes.some((v) => v.code === codeToAdd)) {
+      setEditingCode(codeToAdd);
+      setNewCodeInput('');
+      return;
+    }
+
+    let newVariant: OMRKeyVariant;
+    if (activeTemplate.linkedExamId && linkedQuestions.length > 0) {
+      const ex = exams.find((e) => e.id === activeTemplate.linkedExamId);
+      newVariant = ex
+        ? buildVariantKeyFromExam(ex, linkedQuestions, codeToAdd)
+        : { code: codeToAdd, part1Keys: { ...(activeVariant?.part1Keys || {}) }, part2Keys: { ...(activeVariant?.part2Keys || {}) } };
+    } else {
+      newVariant = {
+        code: codeToAdd,
+        part1Keys: { ...(activeVariant?.part1Keys || {}) },
+        part2Keys: { ...(activeVariant?.part2Keys || {}) },
+      };
+    }
+
+    const updated: OMRTemplateConfig = {
+      ...activeTemplate,
+      examCodes: [...activeTemplate.examCodes, newVariant],
+    };
+    await handlePersistTemplate(updated);
+    setEditingCode(codeToAdd);
+    setNewCodeInput('');
+  };
+
+  const handleApplyQuickPaste = async () => {
+    if (!activeTemplate || !activeVariant) return;
+    const chars = quickPasteString.toUpperCase().replace(/[^ABCD]/g, '');
+    if (!chars) return;
+    const nextP1 = { ...activeVariant.part1Keys };
+    for (let i = 0; i < Math.min(activeTemplate.part1Count, chars.length); i++) {
+      nextP1[i + 1] = chars[i] as OMROptionLetter;
+    }
+    const updated: OMRTemplateConfig = {
+      ...activeTemplate,
+      examCodes: activeTemplate.examCodes.map((v) =>
+        v.code === activeVariant.code ? { ...v, part1Keys: nextP1 } : v
+      ),
+    };
+    await handlePersistTemplate(updated);
+    setQuickPasteString('');
+    setStatusMessage(`Đã cập nhật ${Math.min(activeTemplate.part1Count, chars.length)} đáp án Phần I cho Mã đề ${activeVariant.code}.`);
+  };
+
+  const uniqueClassesInResults = useMemo(
+    () => Array.from(new Set(results.map((r) => r.className || 'Khác'))).sort((a, b) => a.localeCompare(b, 'vi')),
+    [results]
+  );
+
+  const filteredResults = useMemo(
+    () =>
+      results.filter((r) => {
+        if (classFilter !== 'ALL' && (r.className || 'Khác') !== classFilter) return false;
+        if (reviewOnlyFilter && !r.needsReview) return false;
+        return true;
+      }),
+    [results, classFilter, reviewOnlyFilter]
+  );
+
+  if (loading || !activeTemplate) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-3">
+        <RefreshCw className="w-7 h-7 text-emerald-600 animate-spin mx-auto" />
+        <p className="text-sm font-semibold text-slate-600">Đang khởi tạo phân hệ Chấm Thi OMR...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Top Workspace Selector & Sub-Navigation */}
+      <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">
+              Tạo Phiếu &amp; Chấm Thi OMR Camera Trực Tiếp
+            </h2>
+            <p className="text-xs text-slate-500">
+              Phiếu chuẩn A4 có dấu định vị · Quét trực tiếp trên iPhone Safari &amp; máy tính · Lưu ảnh gốc &amp; xuất Excel
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={activeTemplate.id}
+              onChange={(e) => handleSelectTemplate(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-200 font-semibold text-slate-800 bg-white max-w-[230px]"
+              aria-label="Chọn mẫu phiếu OMR"
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title} ({t.part1Count} TN + {t.part2Count} Đ/S)
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={activeTemplate.linkedExamId || ''}
+              onChange={(e) => handleLinkExam(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-200 font-medium text-slate-700 bg-slate-50 max-w-[220px]"
+              aria-label="Liên kết đề thi EduTest"
+            >
+              <option value="">-- Tạo từ đề có sẵn --</option>
+              {exams.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  Đề: {ex.title}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleCreateStandaloneTemplate}
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Mẫu mới</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Clean Segmented Sub-Tab Controls */}
+        <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('scan')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'scan'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Camera className="w-4 h-4 text-emerald-400" />
+            <span>Chấm trực tiếp (Camera)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('print')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'print'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Printer className="w-4 h-4 text-sky-400" />
+            <span>Tạo &amp; In phiếu A4</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('keys')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'keys'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <KeyRound className="w-4 h-4 text-amber-400" />
+            <span>Đáp án &amp; Mã đề ({activeTemplate.examCodes.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('results')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'results'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+            <span className="tabular-nums">Kết quả &amp; Xuất Excel ({results.length})</span>
+          </button>
+        </div>
+
+        {statusMessage && (
+          <div className="p-2.5 px-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-between">
+            <span>{statusMessage}</span>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              className="text-emerald-700 font-bold cursor-pointer"
+            >
+              Đóng
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Tab 1: Live Camera OMR Scanner */}
+      {activeSubTab === 'scan' && (
+        <OMRLiveScanner
+          template={activeTemplate}
+          classes={classes}
+          graderName={graderName}
+          onSaveResult={handleSaveScanResult}
+        />
+      )}
+
+      {/* Tab 2: Printable A4 Sheet Studio */}
+      {activeSubTab === 'print' && (
+        <OMRSheetPrintStudio
+          template={activeTemplate}
+          onUpdateTemplate={handlePersistTemplate}
+          classes={classes}
+        />
+      )}
+
+      {/* Tab 3: Multi-Code Answer Key Editor */}
+      {activeSubTab === 'keys' && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5 shadow-2xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Quản lý Đáp án theo Mã đề (3 chữ số)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Mỗi mã đề được chấm độc lập dựa trên đúng mã đề nhận diện từ phiếu học sinh.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={3}
+                value={newCodeInput}
+                onChange={(e) => setNewCodeInput(e.target.value.replace(/\D/g, ''))}
+                placeholder="VD: 105"
+                className="w-24 px-3 py-2 text-xs font-mono font-bold rounded-xl border border-slate-200"
+              />
+              <button
+                type="button"
+                onClick={handleAddExamCode}
+                className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Thêm mã đề</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Code Tabs */}
+          <div className="flex flex-wrap items-center gap-2">
+            {activeTemplate.examCodes.map((v) => (
+              <div key={v.code} className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setEditingCode(v.code)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold cursor-pointer transition-colors ${
+                    editingCode === v.code
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Mã {v.code}
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {activeVariant && (
+            <div className="space-y-5">
+              {/* Quick Paste for Part I */}
+              {activeTemplate.part1Count > 0 && (
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row gap-2 sm:items-center">
+                  <span className="text-xs font-semibold text-slate-700 shrink-0">
+                    Nhập nhanh chuỗi đáp án P.I:
+                  </span>
+                  <input
+                    type="text"
+                    value={quickPasteString}
+                    onChange={(e) => setQuickPasteString(e.target.value)}
+                    placeholder="Ví dụ: ABCDABCDABCD..."
+                    className="flex-1 px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyQuickPaste}
+                    className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shrink-0"
+                  >
+                    Áp dụng nhanh
+                  </button>
+                </div>
+              )}
+
+              {/* Part I Key Grid */}
+              {activeTemplate.part1Count > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                    Phần I: Trắc nghiệm ({activeTemplate.part1Count} câu) — Mã {activeVariant.code}
+                  </h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                    {Array.from({ length: activeTemplate.part1Count }, (_, idx) => {
+                      const qNum = idx + 1;
+                      const current = activeVariant.part1Keys[qNum] || 'A';
+                      return (
+                        <div
+                          key={`key-p1-${qNum}`}
+                          className="p-2 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <span className="font-bold text-slate-700 tabular-nums">C.{qNum}</span>
+                          <div className="flex gap-1">
+                            {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                onClick={() => {
+                                  const updated: OMRTemplateConfig = {
+                                    ...activeTemplate,
+                                    examCodes: activeTemplate.examCodes.map((v) =>
+                                      v.code === activeVariant.code
+                                        ? {
+                                            ...v,
+                                            part1Keys: { ...v.part1Keys, [qNum]: opt },
+                                          }
+                                        : v
+                                    ),
+                                  };
+                                  handlePersistTemplate(updated);
+                                }}
+                                className={`w-6 h-6 rounded-md font-bold cursor-pointer ${
+                                  current === opt
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                                }`}
+                              >
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Part II Key Grid */}
+              {activeTemplate.part2Count > 0 && (
+                <div className="space-y-2 pt-3 border-t border-slate-100">
+                  <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                    Phần II: Đúng / Sai ({activeTemplate.part2Count} câu) — Mã {activeVariant.code}
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    {Array.from({ length: activeTemplate.part2Count }, (_, idx) => {
+                      const qNum = idx + 1;
+                      const qKey = activeVariant.part2Keys[qNum] || {
+                        a: 'Đ',
+                        b: 'Đ',
+                        c: 'S',
+                        d: 'S',
+                      };
+                      return (
+                        <div
+                          key={`key-p2-${qNum}`}
+                          className="p-3 rounded-xl border border-slate-200 space-y-2 text-xs"
+                        >
+                          <div className="font-bold text-slate-900">Câu {qNum}</div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {(['a', 'b', 'c', 'd'] as OMRSubKey[]).map((sk) => {
+                              const val = qKey[sk] || 'Đ';
+                              return (
+                                <button
+                                  key={sk}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextVal: OMRTrueFalseValue = val === 'Đ' ? 'S' : 'Đ';
+                                    const updated: OMRTemplateConfig = {
+                                      ...activeTemplate,
+                                      examCodes: activeTemplate.examCodes.map((v) =>
+                                        v.code === activeVariant.code
+                                          ? {
+                                              ...v,
+                                              part2Keys: {
+                                                ...v.part2Keys,
+                                                [qNum]: { ...qKey, [sk]: nextVal },
+                                              },
+                                            }
+                                          : v
+                                      ),
+                                    };
+                                    handlePersistTemplate(updated);
+                                  }}
+                                  className={`py-1.5 rounded-lg font-bold cursor-pointer border ${
+                                    val === 'Đ'
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                      : 'bg-rose-50 border-rose-300 text-rose-800'
+                                  }`}
+                                >
+                                  {sk}: {val}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: Graded Results Ledger + Image Inspection + Multi-Mode Excel Export */}
+      {activeSubTab === 'results' && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-2xs">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <select
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-slate-200 font-semibold bg-white"
+              >
+                <option value="ALL">Tất cả các lớp ({results.length} bài)</option>
+                {uniqueClassesInResults.map((cls) => (
+                  <option key={cls} value={cls}>
+                    Lớp {cls} ({results.filter((r) => (r.className || 'Khác') === cls).length})
+                  </option>
+                ))}
+              </select>
+
+              <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={reviewOnlyFilter}
+                  onChange={(e) => setReviewOnlyFilter(e.target.checked)}
+                  className="accent-amber-600"
+                />
+                <span>Chỉ xem phiếu cần rà soát</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={results.length === 0}
+                onClick={() => exportOMRMultiClassWorkbook(results, activeTemplate)}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Xuất Excel Tổng hợp nhiều lớp</span>
+              </button>
+
+              {classFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  disabled={filteredResults.length === 0}
+                  onClick={() => exportOMRSingleClassExcel(results, classFilter, activeTemplate)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Xuất riêng Lớp {classFilter}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={filteredResults.length === 0}
+                onClick={() => exportOMRStudentDetailsExcel(filteredResults, activeTemplate)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Xuất chi tiết từng học sinh</span>
+              </button>
+            </div>
+          </div>
+
+          {filteredResults.length === 0 ? (
+            <div className="py-12 text-center text-slate-500 text-sm">
+              Chưa có bài thi OMR nào phù hợp bộ lọc. Hãy chuyển sang tab Camera để quét phiếu!
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px]">
+                    <th className="py-2.5 px-3">SBD</th>
+                    <th className="py-2.5 px-3">Họ và tên</th>
+                    <th className="py-2.5 px-3">Lớp</th>
+                    <th className="py-2.5 px-3">Mã đề</th>
+                    <th className="py-2.5 px-3 text-right">P.I</th>
+                    <th className="py-2.5 px-3 text-right">P.II</th>
+                    <th className="py-2.5 px-3 text-right">P.III (TL)</th>
+                    <th className="py-2.5 px-3 text-right">Tổng điểm</th>
+                    <th className="py-2.5 px-3">Trạng thái</th>
+                    <th className="py-2.5 px-3 text-right">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredResults.map((r) => (
+                    <tr key={r.id} className="hover:bg-slate-50/80">
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-800 tabular-nums">
+                        {r.sbd || '---'}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900">
+                        {r.studentName}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700">{r.className}</td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-indigo-700">
+                        {r.examCode}
+                      </td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{r.part1Score}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{r.part2Score}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{r.part3EssayScore}</td>
+                      <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums">
+                        {r.totalScore} / {r.maxScore}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {r.needsReview ? (
+                          <span className="inline-flex items-center gap-1 text-amber-800 font-bold">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Cần kiểm tra</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Đã xác nhận</span>
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleInspectRecord(r)}
+                            className="p-1.5 rounded-lg text-indigo-700 hover:bg-indigo-50 cursor-pointer"
+                            title="Xem phiếu gốc & sửa điểm"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRecord(r.id)}
+                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Xóa kết quả"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Inspection & Essay Update Modal */}
+      {inspectingRecord && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-sm">
+                  Chi tiết bài thi OMR — {inspectingRecord.studentName} (Lớp {inspectingRecord.className})
+                </h4>
+                <p className="text-xs text-slate-300 tabular-nums">
+                  SBD: {inspectingRecord.sbd || '---'} · Mã đề: {inspectingRecord.examCode} · Tổng: {inspectingRecord.totalScore}/{inspectingRecord.maxScore}đ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingRecord(null)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-5">
+              {/* Saved Original Image */}
+              <div className="space-y-2">
+                <span className="text-xs font-bold text-slate-700 block">Ảnh phiếu gốc đã lưu</span>
+                <div className="rounded-xl border border-slate-200 bg-slate-950 min-h-[320px] flex items-center justify-center overflow-hidden">
+                  {inspectingLoading ? (
+                    <RefreshCw className="w-6 h-6 text-white animate-spin" />
+                  ) : inspectingImageUrl ? (
+                    <img
+                      src={inspectingImageUrl}
+                      alt="Ảnh phiếu OMR gốc"
+                      className="w-full h-auto max-h-[480px] object-contain"
+                    />
+                  ) : (
+                    <span className="text-xs text-slate-400 px-4 text-center">
+                      Không có ảnh đính kèm cho lượt chấm này.
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Answers Breakdown + Essay Score Adjustment */}
+              <div className="space-y-4 text-xs">
+                {activeTemplate.includePart3Essay && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                    <span className="font-bold text-slate-800">
+                      Cập nhật điểm Tự luận (Tối đa {activeTemplate.part3MaxScore}đ):
+                    </span>
+                    <input
+                      type="number"
+                      step={0.25}
+                      min={0}
+                      max={activeTemplate.part3MaxScore}
+                      value={editEssayScore}
+                      onChange={(e) => setEditEssayScore(Number(e.target.value) || 0)}
+                      className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold text-right tabular-nums bg-white"
+                    />
+                  </div>
+                )}
+
+                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                  <div className="font-bold text-slate-800">Chi tiết Phần I (Trắc nghiệm):</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {inspectingRecord.part1Results.map((item) => (
+                      <div
+                        key={`insp-p1-${item.questionNumber}`}
+                        className={`p-2 rounded-lg border ${
+                          item.status === 'correct'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : item.status === 'wrong'
+                            ? 'bg-rose-50 border-rose-200 text-rose-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        <div className="font-bold">
+                          C.{item.questionNumber}: {item.selectedOption || 'Trống'}
+                        </div>
+                        {item.correctOption && (
+                          <div className="text-[10px] opacity-80">ĐA: {item.correctOption}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleUpdateInspectedRecord}
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>Cập nhật điểm &amp; Xác nhận đã kiểm tra</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

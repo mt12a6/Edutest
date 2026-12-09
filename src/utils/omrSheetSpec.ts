@@ -1,0 +1,766 @@
+import {
+  OMRKeyVariant,
+  OMROptionLetter,
+  OMRPart1QuestionResult,
+  OMRPart2QuestionResult,
+  OMRPart2ScoringMode,
+  OMRSubKey,
+  OMRTemplateConfig,
+  OMRTrueFalseValue
+} from '../types/omr';
+import { Exam, Question } from '../types';
+
+/**
+ * Canonical A4 coordinate dimensions (aspect 1 : 1.414) shared identically
+ * between the printable SVG OMR sheet and the Computer Vision perspective warpper.
+ */
+export const OMR_CANVAS_W = 1000;
+export const OMR_CANVAS_H = 1414;
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface BubbleSpec<T extends string = string> {
+  label: T;
+  cx: number;
+  cy: number;
+  r: number;
+}
+
+export interface DigitColumnSpec {
+  colIndex: number;
+  boxX: number;
+  boxY: number;
+  bubbles: BubbleSpec<string>[]; // '0'..'9'
+}
+
+export interface Part1RowSpec {
+  questionNumber: number;
+  colIndex: number;
+  rowInCol: number;
+  labelX: number;
+  cy: number;
+  bubbles: BubbleSpec<OMROptionLetter>[]; // A, B, C, D
+}
+
+export interface Part2QuestionBlockSpec {
+  questionNumber: number;
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  rows: Array<{
+    subKey: OMRSubKey;
+    cy: number;
+    bubbles: BubbleSpec<OMRTrueFalseValue>[]; // Đ, S
+  }>;
+}
+
+export interface OMRSheetGeometry {
+  width: number;
+  height: number;
+  fiducials: {
+    tl: Point2D;
+    tr: Point2D;
+    br: Point2D;
+    bl: Point2D;
+    outerSize: number;
+    innerWhiteSize: number;
+    innerCoreSize: number;
+  };
+  orientationBar: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    oppositeBlankRect: { x: number; y: number; w: number; h: number };
+  };
+  headerBox: { x: number; y: number; w: number; h: number };
+  studentInfoBox: { x: number; y: number; w: number; h: number };
+  scoreBox: { x: number; y: number; w: number; h: number };
+  sbdSection: {
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    columns: DigitColumnSpec[];
+  };
+  examCodeSection: {
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    columns: DigitColumnSpec[];
+  };
+  part1Section: {
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    columnBoxes: Array<{ x: number; y: number; w: number; h: number; startQ: number; endQ: number }>;
+    rows: Part1RowSpec[];
+  };
+  part2Section: {
+    visible: boolean;
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    blocks: Part2QuestionBlockSpec[];
+  };
+  part3Section: {
+    visible: boolean;
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    lineSpacing: number;
+  };
+}
+
+export function generateOMRSheetGeometry(config: Pick<
+  OMRTemplateConfig,
+  'sbdDigits' | 'examCodeDigits' | 'part1Count' | 'part2Count' | 'includePart3Essay'
+>): OMRSheetGeometry {
+  const width = OMR_CANVAS_W;
+  const height = OMR_CANVAS_H;
+
+  // 4 nested bullseye corner fiducials (black -> white -> black) with generous white quiet zone
+  const fiducials = {
+    tl: { x: 38, y: 38 },
+    tr: { x: 962, y: 38 },
+    br: { x: 962, y: 1376 },
+    bl: { x: 38, y: 1376 },
+    outerSize: 40,
+    innerWhiteSize: 24,
+    innerCoreSize: 10,
+  };
+
+  // Asymmetric Top-Left Orientation Bar (and blank control area on bottom-right for 0 vs 180 test)
+  const orientationBar = {
+    x: 82,
+    y: 31,
+    w: 62,
+    h: 14,
+    oppositeBlankRect: { x: 856, y: 1369, w: 62, h: 14 },
+  };
+
+  // Top Header banner (content sits cleanly inside x: 70..930, y: 68..1346)
+  const headerBox = { x: 70, y: 68, w: 860, h: 64 };
+
+  // Left Upper Area: Student Info & Teacher Score Summary
+  const studentInfoBox = { x: 70, y: 142, w: 478, h: 162 };
+  const scoreBox = { x: 70, y: 314, w: 478, h: 98 };
+
+  // Right Upper Area: SBD Grid (4 or 6 cols) + Mã đề Grid (3 cols)
+  // Positioned cleanly in x: 560 .. 930, y: 142 .. 412
+  const digitDy = 22.5;
+  const digitBubbleR = 7.8;
+
+  const sbdColsCount = config.sbdDigits === 6 ? 6 : 4;
+  const sbdColStep = config.sbdDigits === 6 ? 25 : 30;
+  const sbdBoxW = config.sbdDigits === 6 ? 184 : 160;
+  const examCodeBoxW = 126;
+
+  // Align right edge at x = 930
+  const examCodeBoxX = 930 - examCodeBoxW; // 804
+  const sbdBoxX = examCodeBoxX - 12 - sbdBoxW; // 608 (for 6 digits) or 632 (for 4 digits)
+  const gridBoxY = 142;
+  const gridBoxH = 270;
+  const firstDigitCenterY = gridBoxY + 58; // leaves header + handwritten digit boxes cleanly on top
+
+  const sbdColumns: DigitColumnSpec[] = [];
+  const sbdStartX = sbdBoxX + (sbdBoxW - (sbdColsCount - 1) * sbdColStep) / 2;
+  for (let c = 0; c < sbdColsCount; c++) {
+    const cx = sbdStartX + c * sbdColStep;
+    const bubbles: BubbleSpec<string>[] = [];
+    for (let d = 0; d <= 9; d++) {
+      bubbles.push({
+        label: String(d),
+        cx,
+        cy: firstDigitCenterY + d * digitDy,
+        r: digitBubbleR,
+      });
+    }
+    sbdColumns.push({
+      colIndex: c,
+      boxX: cx - 10,
+      boxY: gridBoxY + 24,
+      bubbles,
+    });
+  }
+
+  const examCodeColsCount = 3;
+  const examCodeColStep = 31;
+  const examCodeColumns: DigitColumnSpec[] = [];
+  const examCodeStartX = examCodeBoxX + (examCodeBoxW - (examCodeColsCount - 1) * examCodeColStep) / 2;
+  for (let c = 0; c < examCodeColsCount; c++) {
+    const cx = examCodeStartX + c * examCodeColStep;
+    const bubbles: BubbleSpec<string>[] = [];
+    for (let d = 0; d <= 9; d++) {
+      bubbles.push({
+        label: String(d),
+        cx,
+        cy: firstDigitCenterY + d * digitDy,
+        r: digitBubbleR,
+      });
+    }
+    examCodeColumns.push({
+      colIndex: c,
+      boxX: cx - 11,
+      boxY: gridBoxY + 24,
+      bubbles,
+    });
+  }
+
+  // ==================== PART I: MULTIPLE CHOICE A, B, C, D ====================
+  const p1Count = Math.max(0, Math.min(60, Math.round(config.part1Count || 0)));
+  const part1StartY = 424;
+  let part1H = 0;
+  const part1Rows: Part1RowSpec[] = [];
+  const columnBoxes: Array<{ x: number; y: number; w: number; h: number; startQ: number; endQ: number }> = [];
+
+  if (p1Count > 0) {
+    const numCols = p1Count > 40 ? 5 : 4;
+    const rowsPerCol = p1Count > 50 ? 12 : 10;
+    const activeCols = Math.min(numCols, Math.ceil(p1Count / rowsPerCol));
+
+    const areaX = 70;
+    const areaW = 860;
+    const colGap = numCols === 5 ? 12 : 16;
+    const colW = (areaW - colGap * (numCols - 1)) / numCols;
+    const rowDy = rowsPerCol === 12 ? 23.5 : 25.5;
+    const bubbleR = numCols === 5 ? 7.8 : 8.4;
+    const bubbleStep = numCols === 5 ? 24.2 : 28.0;
+    const headerBarH = 34;
+
+    const maxRowsUsed = Math.min(rowsPerCol, p1Count);
+    const colBoxH = headerBarH + 16 + maxRowsUsed * rowDy;
+    part1H = 32 + colBoxH + 10;
+
+    const letters: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
+    for (let c = 0; c < activeCols; c++) {
+      const startQ = c * rowsPerCol + 1;
+      const endQ = Math.min(p1Count, (c + 1) * rowsPerCol);
+      if (startQ > p1Count) break;
+
+      const boxX = areaX + c * (colW + colGap);
+      const boxY = part1StartY + 30;
+      columnBoxes.push({ x: boxX, y: boxY, w: colW, h: colBoxH, startQ, endQ });
+
+      const labelX = boxX + 18;
+      const firstBubbleX = boxX + (numCols === 5 ? 51 : 60);
+
+      for (let q = startQ; q <= endQ; q++) {
+        const rowInCol = q - startQ;
+        const cy = boxY + headerBarH + 10 + rowInCol * rowDy;
+        const bubbles: BubbleSpec<OMROptionLetter>[] = letters.map((letter, idx) => ({
+          label: letter,
+          cx: firstBubbleX + idx * bubbleStep,
+          cy,
+          r: bubbleR,
+        }));
+        part1Rows.push({
+          questionNumber: q,
+          colIndex: c,
+          rowInCol,
+          labelX,
+          cy,
+          bubbles,
+        });
+      }
+    }
+  }
+
+  // ==================== PART II: TRUE / FALSE (Đ/S a,b,c,d) ====================
+  const p2Count = Math.max(0, Math.min(8, Math.round(config.part2Count || 0)));
+  const part2StartY = p1Count > 0 ? part1StartY + part1H + 12 : part1StartY;
+  let part2H = 0;
+  const part2Blocks: Part2QuestionBlockSpec[] = [];
+
+  if (p2Count > 0) {
+    const blocksPerRow = 4;
+    const blockRowsCount = Math.ceil(p2Count / blocksPerRow);
+    const areaX = 70;
+    const areaW = 860;
+    const blockGapX = 16;
+    const blockGapY = 12;
+    const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow; // 203
+    const blockH = 140;
+    const subDy = 24;
+    const tfR = 8.2;
+
+    part2H = 34 + blockRowsCount * blockH + (blockRowsCount - 1) * blockGapY + 10;
+
+    const subKeys: OMRSubKey[] = ['a', 'b', 'c', 'd'];
+    for (let idx = 0; idx < p2Count; idx++) {
+      const rIdx = Math.floor(idx / blocksPerRow);
+      const cIdx = idx % blocksPerRow;
+      const bx = areaX + cIdx * (blockW + blockGapX);
+      const by = part2StartY + 32 + rIdx * (blockH + blockGapY);
+
+      const cxTrue = bx + blockW * 0.48;
+      const cxFalse = bx + blockW * 0.78;
+
+      const rows = subKeys.map((sk, sIdx) => {
+        const cy = by + 44 + sIdx * subDy;
+        return {
+          subKey: sk,
+          cy,
+          bubbles: [
+            { label: 'Đ' as OMRTrueFalseValue, cx: cxTrue, cy, r: tfR },
+            { label: 'S' as OMRTrueFalseValue, cx: cxFalse, cy, r: tfR },
+          ],
+        };
+      });
+
+      part2Blocks.push({
+        questionNumber: idx + 1,
+        boxX: bx,
+        boxY: by,
+        boxW: blockW,
+        boxH: blockH,
+        rows,
+      });
+    }
+  }
+
+  // ==================== PART III: ESSAY ZONE ====================
+  const part3StartY =
+    p2Count > 0
+      ? part2StartY + part2H + 12
+      : p1Count > 0
+      ? part1StartY + part1H + 12
+      : part1StartY;
+  const maxBottomY = 1332;
+  const remainingH = Math.max(0, maxBottomY - part3StartY);
+  const part3Visible = Boolean(config.includePart3Essay) && remainingH >= 90;
+
+  return {
+    width,
+    height,
+    fiducials,
+    orientationBar,
+    headerBox,
+    studentInfoBox,
+    scoreBox,
+    sbdSection: {
+      boxX: sbdBoxX,
+      boxY: gridBoxY,
+      boxW: sbdBoxW,
+      boxH: gridBoxH,
+      columns: sbdColumns,
+    },
+    examCodeSection: {
+      boxX: examCodeBoxX,
+      boxY: gridBoxY,
+      boxW: examCodeBoxW,
+      boxH: gridBoxH,
+      columns: examCodeColumns,
+    },
+    part1Section: {
+      boxX: 70,
+      boxY: part1StartY,
+      boxW: 860,
+      boxH: part1H,
+      columnBoxes,
+      rows: part1Rows,
+    },
+    part2Section: {
+      visible: p2Count > 0,
+      boxX: 70,
+      boxY: part2StartY,
+      boxW: 860,
+      boxH: part2H,
+      blocks: part2Blocks,
+    },
+    part3Section: {
+      visible: part3Visible,
+      boxX: 70,
+      boxY: part3StartY,
+      boxW: 860,
+      boxH: part3Visible ? remainingH : 0,
+      lineSpacing: 32,
+    },
+  };
+}
+
+/**
+ * Generates deterministic shuffled answer key matching ShuffledExamExportModal's algorithm
+ * so OMR grading stays synchronized with printed shuffled EduTest exams (codes 101, 102, 103, 104...).
+ */
+export function buildVariantKeyFromExam(
+  exam: Exam,
+  questions: Question[],
+  code: string
+): OMRKeyVariant {
+  const seed = (exam.id + '_' + code)
+    .split('')
+    .reduce((acc, c) => acc + c.charCodeAt(0), 0);
+
+  const shuffleWithSeed = (list: Question[], sNum: number): Question[] => {
+    if (list.length <= 1) return [...list];
+    const copy = [...list];
+    let m = copy.length;
+    let s = sNum;
+    while (m) {
+      s = (s * 9301 + 49297) % 233280;
+      const i = Math.floor((s / 233280) * m--);
+      const t = copy[m];
+      copy[m] = copy[i];
+      copy[i] = t;
+    }
+    return copy;
+  };
+
+  const p1 = questions.filter((q) => q.type === 'multiple_choice');
+  const p2 = questions.filter((q) => q.type === 'true_false');
+
+  // If code matches exam's own code or '000'/'101' default unshuffled check? Wait: ShuffledExamExportModal shuffles every code including 101.
+  // If user wants original unshuffled exam key, code '001' or direct exam.examCode keeps original order when matching exam.examCode.
+  const useOriginalOrder = Boolean(exam.examCode && exam.examCode === code);
+  const sP1 = useOriginalOrder ? p1 : shuffleWithSeed(p1, seed + 11);
+  const sP2 = useOriginalOrder ? p2 : shuffleWithSeed(p2, seed + 37);
+
+  const part1Keys: Record<number, OMROptionLetter> = {};
+  sP1.forEach((q, idx) => {
+    const letter = (q.correctOption || 'A').toUpperCase();
+    if (letter === 'A' || letter === 'B' || letter === 'C' || letter === 'D') {
+      part1Keys[idx + 1] = letter;
+    } else {
+      part1Keys[idx + 1] = 'A';
+    }
+  });
+
+  const part2Keys: Record<number, Record<OMRSubKey, OMRTrueFalseValue>> = {};
+  sP2.forEach((q, idx) => {
+    const subs: Record<OMRSubKey, OMRTrueFalseValue> = { a: 'Đ', b: 'Đ', c: 'S', d: 'S' };
+    (q.subQuestions || []).forEach((s) => {
+      const k = s.key as OMRSubKey;
+      if (k === 'a' || k === 'b' || k === 'c' || k === 'd') {
+        subs[k] = s.correct ? 'Đ' : 'S';
+      }
+    });
+    part2Keys[idx + 1] = subs;
+  });
+
+  return {
+    code,
+    part1Keys,
+    part2Keys,
+  };
+}
+
+export function createDefaultOMRTemplate(
+  linkedExam?: Exam | null,
+  questions: Question[] = []
+): OMRTemplateConfig {
+  const now = new Date().toISOString();
+
+  if (linkedExam && questions.length > 0) {
+    const p1Qs = questions.filter((q) => q.type === 'multiple_choice');
+    const p2Qs = questions.filter((q) => q.type === 'true_false');
+    const p3Qs = questions.filter((q) => q.type === 'essay');
+
+    const p1Points = p1Qs.reduce((acc, q) => acc + (q.points || 0.25), 0);
+    const p2Points = p2Qs.reduce((acc, q) => acc + (q.points || 1), 0);
+    const p3Points = p3Qs.reduce((acc, q) => acc + (q.points || 1), 0);
+
+    const baseCodes = linkedExam.examCode
+      ? [linkedExam.examCode, '101', '102', '103', '104'].filter(
+          (v, idx, arr) => arr.indexOf(v) === idx
+        )
+      : ['101', '102', '103', '104'];
+
+    const examCodes = baseCodes.map((code) => buildVariantKeyFromExam(linkedExam, questions, code));
+
+    return {
+      id: `omr_tpl_${linkedExam.id}`,
+      title: linkedExam.title,
+      schoolName: 'TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI',
+      subjectName: linkedExam.subjectName || 'Môn học',
+      grade: linkedExam.grade || '10',
+      linkedExamId: linkedExam.id,
+      sbdDigits: 4,
+      examCodeDigits: 3,
+      part1Count: Math.min(60, p1Qs.length || linkedExam.questionCount || 20),
+      part1TotalScore: p1Points > 0 ? Number(p1Points.toFixed(2)) : p2Qs.length === 0 && p3Qs.length === 0 ? 10 : 6,
+      part2Count: Math.min(8, p2Qs.length),
+      part2TotalScore: p2Qs.length > 0 ? Number(p2Points.toFixed(2)) : 0,
+      part2ScoringMode: 'moet_2025',
+      includePart3Essay: p3Qs.length > 0,
+      part3MaxScore: p3Qs.length > 0 ? Number(p3Points.toFixed(2)) : 0,
+      examCodes,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  // Default balanced 2025 VN exam sheet (28 MCQ + 4 T/F + Essay area)
+  const p1Default: Record<number, OMROptionLetter> = {};
+  const letters: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
+  for (let i = 1; i <= 20; i++) {
+    p1Default[i] = letters[(i - 1) % 4];
+  }
+
+  const p2Default: Record<number, Record<OMRSubKey, OMRTrueFalseValue>> = {
+    1: { a: 'Đ', b: 'S', c: 'Đ', d: 'S' },
+    2: { a: 'S', b: 'Đ', c: 'Đ', d: 'S' },
+  };
+
+  return {
+    id: `omr_tpl_${Date.now().toString(36)}`,
+    title: 'Kiểm tra đánh giá định kỳ (OMR)',
+    schoolName: 'TRƯỜNG TIỂU HỌC & THCS NGUYỄN VĂN TRỖI',
+    subjectName: 'Toán học',
+    grade: '9',
+    sbdDigits: 4,
+    examCodeDigits: 3,
+    part1Count: 20,
+    part1TotalScore: 5,
+    part2Count: 2,
+    part2TotalScore: 2,
+    part2ScoringMode: 'moet_2025',
+    includePart3Essay: true,
+    part3MaxScore: 3,
+    examCodes: [
+      { code: '101', part1Keys: { ...p1Default }, part2Keys: { ...p2Default } },
+      {
+        code: '102',
+        part1Keys: Object.fromEntries(
+          Object.entries(p1Default).map(([k, v]) => [
+            Number(k),
+            letters[(letters.indexOf(v) + 1) % 4],
+          ])
+        ),
+        part2Keys: {
+          1: { a: 'S', b: 'Đ', c: 'S', d: 'Đ' },
+          2: { a: 'Đ', b: 'S', c: 'Đ', d: 'S' },
+        },
+      },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
+ * Pure grading calculator from confirmed Part I, Part II, and Part III values.
+ */
+export function computeOMRScoreBreakdown(params: {
+  template: OMRTemplateConfig;
+  examCode: string;
+  part1Answers: Record<number, OMROptionLetter | null>;
+  part2Answers: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>;
+  part1States?: Record<number, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }>;
+  part2States?: Record<number, Record<OMRSubKey, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }>>;
+  part3EssayScore: number;
+}): {
+  matchedVariant: OMRKeyVariant | null;
+  part1Results: OMRPart1QuestionResult[];
+  part2Results: OMRPart2QuestionResult[];
+  part1Score: number;
+  part1Max: number;
+  part2Score: number;
+  part2Max: number;
+  part3EssayScore: number;
+  part3Max: number;
+  totalScore: number;
+  maxScore: number;
+  correctCount: number;
+  wrongCount: number;
+  blankCount: number;
+  multipleCount: number;
+  ambiguousCount: number;
+  needsReview: boolean;
+} {
+  const { template, examCode, part1Answers, part2Answers, part1States, part2States } = params;
+  const matchedVariant =
+    template.examCodes.find((v) => v.code.trim() === examCode.trim()) || null;
+
+  const p1Max = template.part1Count > 0 ? template.part1TotalScore : 0;
+  const p1PerQ = template.part1Count > 0 ? p1Max / template.part1Count : 0;
+
+  let part1Score = 0;
+  let correctCount = 0;
+  let wrongCount = 0;
+  let blankCount = 0;
+  let multipleCount = 0;
+  let ambiguousCount = 0;
+
+  const part1Results: OMRPart1QuestionResult[] = [];
+  for (let q = 1; q <= template.part1Count; q++) {
+    const selected = part1Answers[q] ?? null;
+    const rawState = part1States?.[q]?.state;
+    const correctOption = matchedVariant?.part1Keys?.[q];
+
+    let status: OMRPart1QuestionResult['status'] = 'blank';
+    let earned = 0;
+
+    if (rawState === 'multiple' && selected === null) {
+      status = 'multiple';
+      multipleCount++;
+    } else if (rawState === 'ambiguous' && selected === null) {
+      status = 'ambiguous';
+      ambiguousCount++;
+    } else if (!selected) {
+      status = 'blank';
+      blankCount++;
+    } else if (!correctOption) {
+      status = 'no_key';
+    } else if (selected === correctOption) {
+      status = 'correct';
+      earned = Number(p1PerQ.toFixed(4));
+      part1Score += earned;
+      correctCount++;
+    } else {
+      status = 'wrong';
+      wrongCount++;
+    }
+
+    part1Results.push({
+      questionNumber: q,
+      reading: {
+        state: selected ? 'selected' : rawState || 'blank',
+        value: selected,
+        candidates: selected ? [selected] : [],
+        confidence: selected ? 1 : 0,
+        bubbles: [],
+      },
+      selectedOption: selected,
+      correctOption,
+      status,
+      earnedPoints: Number(earned.toFixed(3)),
+      maxPoints: Number(p1PerQ.toFixed(3)),
+    });
+  }
+
+  const p2Max = template.part2Count > 0 ? template.part2TotalScore : 0;
+  const p2PerQ = template.part2Count > 0 ? p2Max / template.part2Count : 0;
+  let part2Score = 0;
+
+  const subKeys: OMRSubKey[] = ['a', 'b', 'c', 'd'];
+  const part2Results: OMRPart2QuestionResult[] = [];
+
+  for (let q = 1; q <= template.part2Count; q++) {
+    const qAns = part2Answers[q] || { a: null, b: null, c: null, d: null };
+    const qKey = matchedVariant?.part2Keys?.[q];
+    let matchedSubCount = 0;
+    let hasAmbiguousOrMultiple = false;
+
+    const items = {} as OMRPart2QuestionResult['items'];
+    for (const sk of subKeys) {
+      const selected = qAns[sk] ?? null;
+      const rawState = part2States?.[q]?.[sk]?.state;
+      const correctValue = qKey?.[sk];
+
+      let status: OMRPart1QuestionResult['status'] = 'blank';
+      if (rawState === 'multiple' && selected === null) {
+        status = 'multiple';
+        multipleCount++;
+        hasAmbiguousOrMultiple = true;
+      } else if (rawState === 'ambiguous' && selected === null) {
+        status = 'ambiguous';
+        ambiguousCount++;
+        hasAmbiguousOrMultiple = true;
+      } else if (!selected) {
+        status = 'blank';
+        blankCount++;
+      } else if (!correctValue) {
+        status = 'no_key';
+      } else if (selected === correctValue) {
+        status = 'correct';
+        matchedSubCount++;
+      } else {
+        status = 'wrong';
+      }
+
+      items[sk] = {
+        subKey: sk,
+        reading: {
+          state: selected ? 'selected' : rawState || 'blank',
+          value: selected,
+          candidates: selected ? [selected] : [],
+          confidence: selected ? 1 : 0,
+          bubbles: [],
+        },
+        selectedValue: selected,
+        correctValue,
+        status,
+      };
+    }
+
+    const ratio = getTrueFalseRatio(matchedSubCount, template.part2ScoringMode);
+    const earnedQ = Number((p2PerQ * ratio).toFixed(4));
+    part2Score += earnedQ;
+
+    if (qKey) {
+      if (matchedSubCount === 4) correctCount++;
+      else if (matchedSubCount === 0 && Object.values(qAns).every((v) => !v)) {
+        // already counted in blankCount per subitem or untouched
+      } else {
+        wrongCount++;
+      }
+    }
+
+    part2Results.push({
+      questionNumber: q,
+      items,
+      matchedSubCount,
+      earnedPoints: Number(earnedQ.toFixed(3)),
+      maxPoints: Number(p2PerQ.toFixed(3)),
+      hasAmbiguousOrMultiple,
+    });
+  }
+
+  const p3Max = template.includePart3Essay ? Math.max(0, template.part3MaxScore || 0) : 0;
+  const p3Score = template.includePart3Essay
+    ? Math.max(0, Math.min(p3Max, Number(params.part3EssayScore || 0)))
+    : 0;
+
+  const finalP1 = Number(part1Score.toFixed(2));
+  const finalP2 = Number(part2Score.toFixed(2));
+  const finalP3 = Number(p3Score.toFixed(2));
+  const totalScore = Number((finalP1 + finalP2 + finalP3).toFixed(2));
+  const maxScore = Number((p1Max + p2Max + p3Max).toFixed(2));
+
+  return {
+    matchedVariant,
+    part1Results,
+    part2Results,
+    part1Score: finalP1,
+    part1Max: Number(p1Max.toFixed(2)),
+    part2Score: finalP2,
+    part2Max: Number(p2Max.toFixed(2)),
+    part3EssayScore: finalP3,
+    part3Max: Number(p3Max.toFixed(2)),
+    totalScore,
+    maxScore,
+    correctCount,
+    wrongCount,
+    blankCount,
+    multipleCount,
+    ambiguousCount,
+    needsReview: ambiguousCount > 0 || multipleCount > 0 || !matchedVariant,
+  };
+}
+
+export function getTrueFalseRatio(
+  matchedSubCount: number,
+  mode: OMRPart2ScoringMode
+): number {
+  if (mode === 'moet_2025') {
+    if (matchedSubCount >= 4) return 1.0;
+    if (matchedSubCount === 3) return 0.5;
+    if (matchedSubCount === 2) return 0.25;
+    if (matchedSubCount === 1) return 0.1;
+    return 0;
+  }
+  if (matchedSubCount >= 4) return 1.0;
+  if (matchedSubCount === 3) return 0.75;
+  if (matchedSubCount === 2) return 0.5;
+  if (matchedSubCount === 1) return 0.25;
+  return 0;
+}
