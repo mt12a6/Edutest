@@ -170,31 +170,50 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                 Tối đa 60 câu
               </span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {[0, 10, 20, 28, 40, 50].map((cnt) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[0, 12, 16, 20, 24, 28, 32, 40, 50].map((cnt) => (
                 <button
                   key={cnt}
                   type="button"
                   onClick={() => updateField('part1Count', cnt)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors tabular-nums ${
                     template.part1Count === cnt
-                      ? 'bg-slate-900 text-white'
+                      ? 'bg-slate-900 text-white shadow-2xs'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
                   {cnt} câu
                 </button>
               ))}
-              <input
-                type="number"
-                min={0}
-                max={60}
-                value={template.part1Count}
-                onChange={(e) =>
-                  updateField('part1Count', Math.max(0, Math.min(60, Number(e.target.value) || 0)))
-                }
-                className="w-20 px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-200 tabular-nums"
-              />
+              <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() => updateField('part1Count', Math.max(0, template.part1Count - 4))}
+                  className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded cursor-pointer"
+                  title="Giảm 4 câu"
+                >
+                  -4
+                </button>
+                <input
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={template.part1Count}
+                  onChange={(e) =>
+                    updateField('part1Count', Math.max(0, Math.min(60, Number(e.target.value) || 0)))
+                  }
+                  className="w-14 px-1.5 py-1 text-xs font-bold text-center rounded bg-white border border-slate-200 tabular-nums"
+                  aria-label="Nhập số câu trắc nghiệm tùy chỉnh"
+                />
+                <button
+                  type="button"
+                  onClick={() => updateField('part1Count', Math.min(60, template.part1Count + 4))}
+                  className="px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-200 rounded cursor-pointer"
+                  title="Tăng 4 câu"
+                >
+                  +4
+                </button>
+              </div>
             </div>
             {template.part1Count > 0 && (
               <div className="flex items-center justify-between gap-2 text-xs">

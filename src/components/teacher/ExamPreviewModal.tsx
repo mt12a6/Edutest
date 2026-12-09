@@ -14,7 +14,9 @@ import {
   ImageIcon, 
   Sparkles,
   Check,
-  AlertCircle
+  AlertCircle,
+  Camera,
+  FileSpreadsheet
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import { getExamQuestions, toggleExamPublish } from '../../services/db';
@@ -26,6 +28,8 @@ interface ExamPreviewModalProps {
   exam: Exam;
   classes?: SchoolClass[];
   onEditExam?: (exam: Exam, questions: Question[]) => void;
+  onOpenOMRSheet?: (exam: Exam) => void;
+  onOpenOMRScanner?: (exam: Exam) => void;
   onRefreshExams?: () => void;
 }
 
@@ -35,6 +39,8 @@ export const ExamPreviewModal: React.FC<ExamPreviewModalProps> = ({
   exam,
   classes = [],
   onEditExam,
+  onOpenOMRSheet,
+  onOpenOMRScanner,
   onRefreshExams
 }) => {
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -412,7 +418,35 @@ export const ExamPreviewModal: React.FC<ExamPreviewModalProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            {onOpenOMRSheet && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenOMRSheet(exam);
+                }}
+                className="px-3.5 py-2 bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Tạo phiếu OMR (A4)</span>
+              </button>
+            )}
+
+            {onOpenOMRScanner && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenOMRScanner(exam);
+                }}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer transition-colors flex items-center gap-1.5"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Chấm thi OMR</span>
+              </button>
+            )}
+
             {onEditExam && (
               <button
                 onClick={() => {

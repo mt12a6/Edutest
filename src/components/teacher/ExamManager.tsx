@@ -95,9 +95,11 @@ interface ExamManagerProps {
   exams: Exam[];
   classes: SchoolClass[];
   subjects: Subject[];
+  recentlyCreatedExamId?: string | null;
+  onDismissRecentlyCreatedExam?: () => void;
   onOpenWordUpload: () => void;
   onEditExam?: (exam: Exam) => void;
-  onViewResults: (exam: Exam, targetTab?: 'by_class' | 'students' | 'questions' | 'essay_grading') => void;
+  onViewResults: (exam: Exam, targetTab?: 'by_class' | 'students' | 'questions' | 'essay_grading' | 'omr_print' | 'omr_scan') => void;
   onRefreshExams: () => void;
 }
 
@@ -166,6 +168,8 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   exams,
   classes,
   subjects,
+  recentlyCreatedExamId,
+  onDismissRecentlyCreatedExam,
   onOpenWordUpload,
   onEditExam,
   onViewResults,
@@ -210,7 +214,8 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   const [previewExam, setPreviewExam] = useState<Exam | null>(null);
   const [shareExamTarget, setShareExamTarget] = useState<Exam | null>(null);
   const [printTarget, setPrintTarget] = useState<{ exam: Exam; mode: 'exam' | 'answer_key' } | null>(null);
-  const [omrScannerExam, setOmrScannerExam] = useState<Exam | null>(null);
+  const [omrScannerSession, setOmrScannerSession] = useState<{ exam: Exam; tab: 'scan' | 'print' } | null>(null);
+  const [recentlyCreatedTexExam, setRecentlyCreatedTexExam] = useState<Exam | null>(null);
   const [examToDelete, setExamToDelete] = useState<Exam | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -759,11 +764,20 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
 
               <button
                 type="button"
-                onClick={() => { setActiveMenuExamId(null); setOmrScannerExam(exam); }}
+                onClick={() => { setActiveMenuExamId(null); setOmrScannerSession({ exam, tab: 'print' }); }}
+                className="w-full px-3.5 py-1.5 text-left font-medium text-sky-700 hover:bg-sky-50 flex items-center gap-2 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-sky-600" />
+                <span>Tạo &amp; In phiếu chấm OMR (A4)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveMenuExamId(null); setOmrScannerSession({ exam, tab: 'scan' }); }}
                 className="w-full px-3.5 py-1.5 text-left font-medium text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
               >
                 <Camera className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Chấm phiếu OMR offline</span>
+                <span>Chấm thi OMR bằng Camera</span>
               </button>
 
               <button
@@ -874,6 +888,61 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
           <span className="font-medium">{actionError}</span>
         </div>
       )}
+
+      {/* Post-creation 3-in-1 Quick Workflow Banner (Đề thi -> Tạo phiếu OMR -> Chấm OMR) */}
+      {(() => {
+        const recentExam =
+          recentlyCreatedTexExam ||
+          (recentlyCreatedExamId ? exams.find((e) => e.id === recentlyCreatedExamId) || null : null);
+        if (!recentExam) return null;
+        return (
+          <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-50 via-sky-50 to-indigo-50 border border-emerald-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <h4 className="text-sm font-extrabold text-slate-900">
+                  Đã tạo đề thi &ldquo;{recentExam.title}&rdquo; ({recentExam.questionCount || 0} câu)
+                </h4>
+                <p className="text-xs text-slate-600">
+                  Bạn có thể tạo phiếu chấm trắc nghiệm A4 và mở camera chấm thi OMR ngay cho đề này:
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setOmrScannerSession({ exam: recentExam, tab: 'print' })}
+                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Tạo phiếu OMR (A4)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOmrScannerSession({ exam: recentExam, tab: 'scan' })}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>Chấm thi OMR ngay</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRecentlyCreatedTexExam(null);
+                  if (onDismissRecentlyCreatedExam) onDismissRecentlyCreatedExam();
+                }}
+                className="p-2 rounded-xl text-slate-500 hover:bg-white/70 cursor-pointer"
+                title="Đóng thông báo"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 1. Header Toolbar (Gọn gàng, chuẩn SaaS) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
@@ -1253,6 +1322,28 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
 
                 {/* Right Actions: Important actions stand out, rest in 3-dot menu */}
                 <div className="flex items-center gap-1.5 sm:gap-2 justify-end shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 flex-wrap sm:flex-nowrap">
+                  {/* Tạo phiếu chấm OMR A4 */}
+                  <button
+                    type="button"
+                    onClick={() => setOmrScannerSession({ exam, tab: 'print' })}
+                    className="px-2.5 py-1.5 min-h-[36px] rounded-xl text-xs font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0"
+                    title="Tạo & In phiếu trả lời trắc nghiệm OMR khổ A4 theo đúng đề thi này"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-sky-600" />
+                    <span>Phiếu OMR</span>
+                  </button>
+
+                  {/* Chấm thi OMR Camera trực tiếp */}
+                  <button
+                    type="button"
+                    onClick={() => setOmrScannerSession({ exam, tab: 'scan' })}
+                    className="px-2.5 py-1.5 min-h-[36px] rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0"
+                    title="Mở camera chấm trực tiếp phiếu trắc nghiệm OMR cho đề thi này"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Chấm OMR</span>
+                  </button>
+
                   {/* Chấm đề tự luận (Giáo viên & AI) - Nổi bật màu tím */}
                   <button
                     type="button"
@@ -1449,6 +1540,24 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           type="button"
+                          onClick={() => setOmrScannerSession({ exam, tab: 'print' })}
+                          className="px-2 py-1.5 rounded-lg text-xs font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                          title="Tạo & In phiếu trả lời OMR A4 cho đề này"
+                        >
+                          <Printer className="w-3.5 h-3.5 text-sky-600" />
+                          <span className="hidden lg:inline">Phiếu OMR</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOmrScannerSession({ exam, tab: 'scan' })}
+                          className="px-2 py-1.5 rounded-lg text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-all flex items-center gap-1 shadow-2xs cursor-pointer"
+                          title="Chấm phiếu OMR bằng Camera"
+                        >
+                          <Camera className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="hidden lg:inline">Chấm OMR</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onViewResults(exam, 'students')}
                           className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all flex items-center gap-1 shadow-2xs"
                           title="Xem bài làm đầy đủ của học sinh (gồm cả trắc nghiệm và tự luận)"
@@ -1604,8 +1713,26 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                 </div>
 
                 {/* Footer */}
-                <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setOmrScannerSession({ exam, tab: 'print' })}
+                      className="p-1.5 rounded-lg text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      title="Tạo & In phiếu trả lời OMR A4"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-sky-600" />
+                      <span>Phiếu OMR</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOmrScannerSession({ exam, tab: 'scan' })}
+                      className="p-1.5 rounded-lg text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      title="Chấm thi OMR bằng Camera"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Chấm OMR</span>
+                    </button>
                     {onEditExam && (
                       <button
                         type="button"
@@ -1624,15 +1751,6 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                       title="Chia sẻ link & mã QR"
                     >
                       <Share2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onViewResults(exam, 'students')}
-                      className="p-1.5 rounded-lg text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                      title="Xem bài làm học sinh (gồm cả trắc nghiệm lẫn tự luận)"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                      <span className="hidden sm:inline">Bài làm</span>
                     </button>
                     <button
                       type="button"
@@ -1705,6 +1823,8 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
             setPreviewExam(null);
             if (onEditExam) onEditExam(exam);
           }}
+          onOpenOMRSheet={(exam) => setOmrScannerSession({ exam, tab: 'print' })}
+          onOpenOMRScanner={(exam) => setOmrScannerSession({ exam, tab: 'scan' })}
         />
       )}
 
@@ -1727,13 +1847,14 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
         />
       )}
 
-      {/* OMR Scanner Modal */}
-      {omrScannerExam && (
+      {/* OMR Scanner & Sheet Generator Modal */}
+      {omrScannerSession && (
         <OMRScannerModal
-          isOpen={Boolean(omrScannerExam)}
-          exam={omrScannerExam}
+          isOpen={Boolean(omrScannerSession)}
+          exam={omrScannerSession.exam}
+          initialTab={omrScannerSession.tab}
           classes={classes}
-          onClose={() => setOmrScannerExam(null)}
+          onClose={() => setOmrScannerSession(null)}
           onGradedSuccess={() => {
             onRefreshExams();
             showSuccess('Đã cập nhật kết quả chấm bài OMR vào cơ sở dữ liệu!');
@@ -1861,6 +1982,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
         subjects={subjects}
         classes={classes}
         onUploadSuccess={(newExam) => {
+          setRecentlyCreatedTexExam(newExam);
           onRefreshExams();
           showSuccess(`Đã tạo đề thi từ file LaTeX: "${newExam.title}"!`);
         }}

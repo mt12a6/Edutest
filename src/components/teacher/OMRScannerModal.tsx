@@ -8,6 +8,7 @@ interface OMRScannerModalProps {
   onClose: () => void;
   exam: Exam;
   classes: SchoolClass[];
+  initialTab?: 'scan' | 'print' | 'keys' | 'results';
   onGradedSuccess?: () => void;
 }
 
@@ -16,6 +17,7 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
   onClose,
   exam,
   classes,
+  initialTab = 'scan',
   onGradedSuccess,
 }) => {
   if (!isOpen) return null;
@@ -44,9 +46,11 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           <OMRModuleManager
+            key={`${exam.id}-${initialTab}`}
             exams={[exam]}
             classes={classes}
             initialExam={exam}
+            initialSubTab={initialTab}
             onGradedSuccess={onGradedSuccess}
           />
         </div>

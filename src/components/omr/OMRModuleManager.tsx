@@ -27,7 +27,8 @@ import {
 import {
   buildVariantKeyFromExam,
   computeOMRScoreBreakdown,
-  createDefaultOMRTemplate
+  createDefaultOMRTemplate,
+  ensureVariantKeysCoverCounts
 } from '../../utils/omrSheetSpec';
 import {
   deleteOMRGradedResult,
@@ -51,6 +52,7 @@ interface OMRModuleManagerProps {
   exams: Exam[];
   classes: SchoolClass[];
   initialExam?: Exam | null;
+  initialSubTab?: 'scan' | 'print' | 'keys' | 'results';
   onGradedSuccess?: () => void;
 }
 
@@ -58,12 +60,13 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   exams,
   classes,
   initialExam = null,
+  initialSubTab = 'scan',
   onGradedSuccess,
 }) => {
   const { profile, user } = useAuth();
   const graderName = profile?.displayName || user?.displayName || 'Giáo viên';
 
-  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'print' | 'keys' | 'results'>('scan');
+  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'print' | 'keys' | 'results'>(initialSubTab);
   const [templates, setTemplates] = useState<OMRTemplateConfig[]>([]);
   const [activeTemplate, setActiveTemplate] = useState<OMRTemplateConfig | null>(null);
   const [linkedQuestions, setLinkedQuestions] = useState<Question[]>([]);
@@ -136,6 +139,10 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
     };
   }, [initialExam?.id]);
 
+  useEffect(() => {
+    setActiveSubTab(initialSubTab);
+  }, [initialSubTab]);
+
   const handleSelectTemplate = async (tplId: string) => {
     const found = templates.find((t) => t.id === tplId);
     if (!found) return;
@@ -172,6 +179,12 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
     setStatusMessage(`Đã đồng bộ cấu trúc & đáp án mã đề từ "${exam.title}".`);
   };
 
+  const handleResyncLinkedExam = async () => {
+    const linkedId = activeTemplate?.linkedExamId || initialExam?.id;
+    if (!linkedId) return;
+    await handleLinkExam(linkedId);
+  };
+
   const handleCreateStandaloneTemplate = async () => {
     const fresh = createDefaultOMRTemplate(null, []);
     await saveOMRTemplate(fresh);
@@ -184,8 +197,9 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   };
 
   const handlePersistTemplate = async (next: OMRTemplateConfig) => {
-    setActiveTemplate(next);
-    const saved = await saveOMRTemplate(next);
+    const normalized = ensureVariantKeysCoverCounts(next);
+    setActiveTemplate(normalized);
+    const saved = await saveOMRTemplate(normalized);
     setTemplates((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
   };
 
@@ -387,6 +401,18 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                 </option>
               ))}
             </select>
+
+            {(activeTemplate.linkedExamId || initialExam) && (
+              <button
+                type="button"
+                onClick={handleResyncLinkedExam}
+                className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold flex items-center gap-1.5 cursor-pointer"
+                title="Đồng bộ lại số câu hỏi và đáp án mới nhất từ đề thi gốc"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Đồng bộ từ đề</span>
+              </button>
+            )}
 
             <button
               type="button"

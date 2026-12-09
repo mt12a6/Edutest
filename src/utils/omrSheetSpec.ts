@@ -224,14 +224,21 @@ export function generateOMRSheetGeometry(config: Pick<
 
   if (p1Count > 0) {
     const numCols = p1Count > 40 ? 5 : 4;
-    const rowsPerCol = p1Count > 50 ? 12 : 10;
+    const rowsPerCol =
+      p1Count > 40
+        ? Math.max(9, Math.ceil(p1Count / 5))
+        : p1Count >= 12
+        ? Math.ceil(p1Count / 4)
+        : p1Count <= 8
+        ? 4
+        : 3;
     const activeCols = Math.min(numCols, Math.ceil(p1Count / rowsPerCol));
 
     const areaX = 70;
     const areaW = 860;
     const colGap = numCols === 5 ? 12 : 16;
     const colW = (areaW - colGap * (numCols - 1)) / numCols;
-    const rowDy = rowsPerCol === 12 ? 23.5 : 25.5;
+    const rowDy = rowsPerCol >= 12 ? 23.5 : rowsPerCol === 11 ? 24.5 : 25.5;
     const bubbleR = numCols === 5 ? 7.8 : 8.4;
     const bubbleStep = numCols === 5 ? 24.2 : 28.0;
     const headerBarH = 34;
@@ -485,7 +492,7 @@ export function createDefaultOMRTemplate(
       linkedExamId: linkedExam.id,
       sbdDigits: 4,
       examCodeDigits: 3,
-      part1Count: Math.min(60, p1Qs.length || linkedExam.questionCount || 20),
+      part1Count: Math.min(60, p1Qs.length > 0 ? p1Qs.length : linkedExam.questionCount || 20),
       part1TotalScore: p1Points > 0 ? Number(p1Points.toFixed(2)) : p2Qs.length === 0 && p3Qs.length === 0 ? 10 : 6,
       part2Count: Math.min(8, p2Qs.length),
       part2TotalScore: p2Qs.length > 0 ? Number(p2Points.toFixed(2)) : 0,
@@ -498,7 +505,37 @@ export function createDefaultOMRTemplate(
     };
   }
 
-  // Default balanced 2025 VN exam sheet (28 MCQ + 4 T/F + Essay area)
+  // Fallback when linkedExam exists without preloaded questions
+  if (linkedExam) {
+    const count = Math.min(60, Math.max(0, linkedExam.questionCount || 20));
+    const p1Fallback: Record<number, OMROptionLetter> = {};
+    for (let i = 1; i <= count; i++) {
+      p1Fallback[i] = 'A';
+    }
+    const code = linkedExam.examCode || '101';
+    return {
+      id: `omr_tpl_${linkedExam.id}`,
+      title: linkedExam.title,
+      schoolName: 'TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI',
+      subjectName: linkedExam.subjectName || 'Môn học',
+      grade: linkedExam.grade || '10',
+      linkedExamId: linkedExam.id,
+      sbdDigits: 4,
+      examCodeDigits: 3,
+      part1Count: count,
+      part1TotalScore: linkedExam.maxScore || 10,
+      part2Count: 0,
+      part2TotalScore: 0,
+      part2ScoringMode: 'moet_2025',
+      includePart3Essay: false,
+      part3MaxScore: 0,
+      examCodes: [{ code, part1Keys: p1Fallback, part2Keys: {} }],
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  // Default balanced 2025 VN exam sheet (20 MCQ + 2 T/F + Essay area)
   const p1Default: Record<number, OMROptionLetter> = {};
   const letters: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
   for (let i = 1; i <= 20; i++) {
@@ -544,6 +581,25 @@ export function createDefaultOMRTemplate(
     createdAt: now,
     updatedAt: now,
   };
+}
+
+/**
+ * Ensures every examCode variant has entries for 1..part1Count and 1..part2Count
+ * so UI Key Editor defaults and computeOMRScoreBreakdown stay synchronized.
+ */
+export function ensureVariantKeysCoverCounts(template: OMRTemplateConfig): OMRTemplateConfig {
+  const nextCodes = template.examCodes.map((v) => {
+    const p1 = { ...v.part1Keys };
+    for (let q = 1; q <= template.part1Count; q++) {
+      if (!p1[q]) p1[q] = 'A';
+    }
+    const p2 = { ...v.part2Keys };
+    for (let q = 1; q <= template.part2Count; q++) {
+      if (!p2[q]) p2[q] = { a: 'Đ', b: 'Đ', c: 'S', d: 'S' };
+    }
+    return { ...v, part1Keys: p1, part2Keys: p2 };
+  });
+  return { ...template, examCodes: nextCodes };
 }
 
 /**

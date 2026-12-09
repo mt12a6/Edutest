@@ -42,6 +42,7 @@ import { useAuth } from '../../context/AuthContext';
 import { StudentGradingDetailModal } from './StudentGradingDetailModal';
 import { ExamPrintModal } from '../common/ExamPrintModal';
 import { OMRScannerModal } from './OMRScannerModal';
+import { OMRModuleManager } from '../omr/OMRModuleManager';
 import { WordExportModal } from './WordExportModal';
 import { PowerPointExportModal } from './PowerPointExportModal';
 import { MathRenderer } from '../common/MathRenderer';
@@ -50,7 +51,7 @@ import * as XLSX from 'xlsx';
 interface ExamResultsViewerProps {
   exam: Exam;
   classes: SchoolClass[];
-  initialTab?: 'by_class' | 'students' | 'questions' | 'essay_grading';
+  initialTab?: 'by_class' | 'students' | 'questions' | 'essay_grading' | 'omr_print' | 'omr_scan';
   onBack: () => void;
 }
 
@@ -107,8 +108,8 @@ export const ExamResultsViewer: React.FC<ExamResultsViewerProps> = ({
     }
   };
 
-  // Tab: 'students' (Bài làm học sinh - mặc định) | 'essay_grading' | 'by_class' | 'questions'
-  const [activeTab, setActiveTab] = useState<'by_class' | 'students' | 'questions' | 'essay_grading'>(initialTab || 'students');
+  // Tab: 'students' | 'essay_grading' | 'by_class' | 'questions' | 'omr_print' | 'omr_scan'
+  const [activeTab, setActiveTab] = useState<'by_class' | 'students' | 'questions' | 'essay_grading' | 'omr_print' | 'omr_scan'>(initialTab || 'students');
   const [expandedClasses, setExpandedClasses] = useState<Record<string, boolean>>({});
 
   // Essay grading specific filter states
@@ -165,6 +166,10 @@ export const ExamResultsViewer: React.FC<ExamResultsViewerProps> = ({
     window.addEventListener('edutest:score_updated', handleScoreUpdated);
     return () => window.removeEventListener('edutest:score_updated', handleScoreUpdated);
   }, [exam.id]);
+
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab, exam.id]);
 
   // Seed sample submissions for testing essay grading
   const handleGenerateSampleSubmissions = async () => {
@@ -745,12 +750,23 @@ export const ExamResultsViewer: React.FC<ExamResultsViewerProps> = ({
           </button>
 
           <button
-            onClick={() => setShowOMRScanner(true)}
+            type="button"
+            onClick={() => setActiveTab('omr_print')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-300 text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+            title="Tạo & In phiếu trả lời trắc nghiệm chuẩn A4 cho đề thi này"
+          >
+            <Printer className="w-3.5 h-3.5 text-sky-600" />
+            <span>Tạo phiếu OMR (A4)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('omr_scan')}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold shadow-2xs transition-colors cursor-pointer"
-            title="Chấm offline phiếu trắc nghiệm A4"
+            title="Mở camera chấm trực tiếp phiếu OMR A4 cho đề thi này"
           >
             <Camera className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Chấm phiếu OMR</span>
+            <span>Chấm thi OMR</span>
           </button>
 
           {/* Export Excel (.xlsx) with all component scores */}
@@ -1010,6 +1026,32 @@ export const ExamResultsViewer: React.FC<ExamResultsViewerProps> = ({
         >
           <BarChart3 className="w-4 h-4" />
           <span>📈 Phân tích Câu hỏi ({questions.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('omr_print')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer shrink-0 ${
+            activeTab === 'omr_print'
+              ? 'bg-sky-700 text-white shadow-xs'
+              : 'bg-white text-sky-700 hover:bg-sky-50 border border-sky-200'
+          }`}
+        >
+          <Printer className="w-4 h-4" />
+          <span>📝 Tạo phiếu OMR</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('omr_scan')}
+          className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 cursor-pointer shrink-0 ${
+            activeTab === 'omr_scan'
+              ? 'bg-emerald-700 text-white shadow-xs'
+              : 'bg-white text-emerald-700 hover:bg-emerald-50 border border-emerald-200'
+          }`}
+        >
+          <Camera className="w-4 h-4" />
+          <span>📷 Chấm thi OMR</span>
         </button>
       </div>
 
@@ -1920,6 +1962,20 @@ export const ExamResultsViewer: React.FC<ExamResultsViewerProps> = ({
                 })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* TAB 5 & 6: INTEGRATED OMR SHEET CREATOR & LIVE CAMERA GRADING */}
+      {(activeTab === 'omr_print' || activeTab === 'omr_scan') && (
+        <div className="pt-1">
+          <OMRModuleManager
+            key={`embedded-omr-${exam.id}`}
+            exams={[exam]}
+            classes={classes}
+            initialExam={exam}
+            initialSubTab={activeTab === 'omr_print' ? 'print' : 'scan'}
+            onGradedSuccess={fetchData}
+          />
         </div>
       )}
 

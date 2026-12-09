@@ -71,7 +71,8 @@ function MainApp() {
   const [showWordUpload, setShowWordUpload] = useState<boolean>(false);
   const [editingExamSession, setEditingExamSession] = useState<{ exam: Exam; questions: Question[] } | null>(null);
   const [viewingResultsExam, setViewingResultsExam] = useState<Exam | null>(null);
-  const [viewingResultsTab, setViewingResultsTab] = useState<'by_class' | 'students' | 'questions' | 'essay_grading'>('by_class');
+  const [viewingResultsTab, setViewingResultsTab] = useState<'by_class' | 'students' | 'questions' | 'essay_grading' | 'omr_print' | 'omr_scan'>('by_class');
+  const [recentlyCreatedExamId, setRecentlyCreatedExamId] = useState<string | null>(null);
 
   const handleStartEditExam = async (exam: Exam) => {
     try {
@@ -439,6 +440,8 @@ function MainApp() {
               exams={exams}
               classes={classes}
               subjects={subjects}
+              recentlyCreatedExamId={recentlyCreatedExamId}
+              onDismissRecentlyCreatedExam={() => setRecentlyCreatedExamId(null)}
               onOpenWordUpload={() => {
                 setEditingExamSession(null);
                 setShowWordUpload(true);
@@ -641,6 +644,7 @@ function MainApp() {
           onExamCreated={(newExamId) => {
             setShowWordUpload(false);
             setEditingExamSession(null);
+            setRecentlyCreatedExamId(newExamId);
             reloadData();
             setCurrentTab('teacher-exams');
           }}
