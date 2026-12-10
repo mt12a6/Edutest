@@ -158,6 +158,8 @@ export interface OMRImageQuality {
 export interface OMRScanAnalysis {
   detected: boolean;
   orientation: '0' | '90' | '180' | '270';
+  detectedSchemaVersion?: 1 | 2;
+  detectedPart1Cols?: 2 | 4 | 5;
   imageWidth: number;
   imageHeight: number;
   quadCorners: Array<{ x: number; y: number }> | null; // TL, TR, BR, BL in source frame coords

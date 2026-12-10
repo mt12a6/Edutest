@@ -94,12 +94,12 @@ export function analyzeOMRImageData(
   // 2. Mild 3x3 smoothing for threshold stability against mobile ISO/JPEG grain, then Integral + Adaptive Threshold
   const smoothGray = smoothGray3x3(gray, width, height);
   const integral = buildIntegralImage(smoothGray, width, height);
-  const blockRadius = Math.max(10, Math.round(Math.min(width, height) * 0.025));
+  const blockRadius = Math.max(8, Math.round(Math.min(width, height) * 0.018));
   const binary = adaptiveThreshold(smoothGray, integral, width, height, blockRadius, 0.87, 11);
 
   // 3. Detect Nested Bullseye Square Fiducials & select best 4-corner A4 quadrilateral
   let activeBinary = binary;
-  let candidates = detectBullseyeMarkers(activeBinary, width, height);
+  let candidates = detectBullseyeMarkers(activeBinary, smoothGray, width, height);
   let quad = selectBestSheetQuad(candidates, width, height);
 
   // Two-pass rescue for dim / low-contrast mobile captures
@@ -107,7 +107,7 @@ export function analyzeOMRImageData(
     const stretched = contrastStretchGray(smoothGray, p10, p90);
     const integral2 = buildIntegralImage(stretched, width, height);
     const binary2 = adaptiveThreshold(stretched, integral2, width, height, blockRadius, 0.84, 8);
-    const candidates2 = detectBullseyeMarkers(binary2, width, height);
+    const candidates2 = detectBullseyeMarkers(binary2, stretched, width, height);
     const quad2 = selectBestSheetQuad(candidates2, width, height);
     if (quad2 || candidates2.length > candidates.length) {
       activeBinary = binary2;
@@ -123,7 +123,7 @@ export function analyzeOMRImageData(
     skewRatio: 0,
     isTooDark: meanBrightness < 55,
     isTooBright: meanBrightness > 242,
-    isBlurry: blurScore < 10.5,
+    isBlurry: blurScore < 8.5,
     isSkewed: false,
     warnings: [],
   };
@@ -151,9 +151,9 @@ export function analyzeOMRImageData(
     };
   }
 
-  // 5. Refine corner centers using local centroid around each bullseye center & resolve orientation
+  // 5. Refine corner centers using local grayscale core centroid around each bullseye center & resolve orientation
   const refinedCorners = quad.map((pt) =>
-    refineBullseyeCenter(activeBinary, width, height, pt.x, pt.y, pt.size)
+    refineBullseyeCenter(smoothGray, width, height, pt.x, pt.y, pt.size)
   );
 
   const orientationResult = resolveSheetOrientationAndHomography(
@@ -191,16 +191,38 @@ export function analyzeOMRImageData(
   // Measure black reference level from the 4 fiducial centers in canonical coordinates
   const blackRef = measureCanonicalBlackRef(warped, geometry);
 
-  // 7. Read SBD, Mã đề, Phần I, and Phần II bubbles
-  const sbdDigits: OMRRowReading<string>[] = geometry.sbdSection.columns.map((col) =>
-    sampleAndClassifyGroup(warped, col.bubbles, blackRef, { kind: 'vertical_column' })
-  );
+  // Auto-resolve exact printed geometry (handles v1 vs v2 & 2/4/5 col mismatches transparently)
+  const resolved = resolveBestSheetGeometry(warped, config, geometry);
+  const activeGeometry = resolved.geometry;
+
+  // 7. Read SBD, Mã đề, Phần I, Phần II, and Phần III Short Answer with local ring micro-alignment
+  const sbdAllBubbles = activeGeometry.sbdSection.columns.flatMap((c) => c.bubbles);
+  const sbdShift = findLocalRingShift(warped, sbdAllBubbles, 4);
+  const sbdDigits: OMRRowReading<string>[] = activeGeometry.sbdSection.columns.map((col) => {
+    const shifted = applyShiftToBubbles(col.bubbles, sbdShift.dx, sbdShift.dy);
+    const colFineX = findLocalAxisNudge(warped, shifted, 'x', 1.5);
+    return sampleAndClassifyGroup(
+      warped,
+      applyShiftToBubbles(shifted, colFineX, 0),
+      blackRef,
+      { kind: 'vertical_column' }
+    );
+  });
   const sbdValue = sbdDigits.map((r) => (r.state === 'selected' && r.value ? r.value : '?')).join('');
   const sbdNeedsReview = sbdDigits.some((r) => r.state === 'multiple' || r.state === 'ambiguous');
 
-  const examCodeDigits: OMRRowReading<string>[] = geometry.examCodeSection.columns.map((col) =>
-    sampleAndClassifyGroup(warped, col.bubbles, blackRef, { kind: 'vertical_column' })
-  );
+  const codeAllBubbles = activeGeometry.examCodeSection.columns.flatMap((c) => c.bubbles);
+  const codeShift = findLocalRingShift(warped, codeAllBubbles, 4);
+  const examCodeDigits: OMRRowReading<string>[] = activeGeometry.examCodeSection.columns.map((col) => {
+    const shifted = applyShiftToBubbles(col.bubbles, codeShift.dx, codeShift.dy);
+    const colFineX = findLocalAxisNudge(warped, shifted, 'x', 1.5);
+    return sampleAndClassifyGroup(
+      warped,
+      applyShiftToBubbles(shifted, colFineX, 0),
+      blackRef,
+      { kind: 'vertical_column' }
+    );
+  });
   const examCodeValue = examCodeDigits
     .map((r) => (r.state === 'selected' && r.value ? r.value : '?'))
     .join('');
@@ -208,30 +230,52 @@ export function analyzeOMRImageData(
     (r) => r.state === 'multiple' || r.state === 'ambiguous'
   );
 
+  // Align Part I column-by-column (counters lens barrel bow & paper curl across A4 width)
+  const part1ColShifts = new Map<number, { dx: number; dy: number }>();
+  for (let cIdx = 0; cIdx < activeGeometry.part1Section.columnBoxes.length; cIdx++) {
+    const colBubbles = activeGeometry.part1Section.rows
+      .filter((r) => r.colIndex === cIdx)
+      .flatMap((r) => r.bubbles);
+    part1ColShifts.set(cIdx, findLocalRingShift(warped, colBubbles, 6));
+  }
+
   const part1Readings: Record<number, OMRRowReading<OMROptionLetter>> = {};
-  for (const row of geometry.part1Section.rows) {
-    part1Readings[row.questionNumber] = sampleAndClassifyGroup(warped, row.bubbles, blackRef, {
-      kind: 'horizontal_row',
-    });
+  for (const row of activeGeometry.part1Section.rows) {
+    const baseShift = part1ColShifts.get(row.colIndex) || { dx: 0, dy: 0 };
+    const shiftedRow = applyShiftToBubbles(row.bubbles, baseShift.dx, baseShift.dy);
+    const fineDy = findLocalAxisNudge(warped, shiftedRow, 'y', 1.5);
+    part1Readings[row.questionNumber] = sampleAndClassifyGroup(
+      warped,
+      applyShiftToBubbles(shiftedRow, 0, fineDy),
+      blackRef,
+      { kind: 'horizontal_row' }
+    );
   }
 
   const part2Readings: Record<
     number,
     Record<OMRSubKey, OMRRowReading<OMRTrueFalseValue>>
   > = {};
-  for (const block of geometry.part2Section.blocks) {
+  for (const block of activeGeometry.part2Section.blocks) {
+    const blkBubbles = block.rows.flatMap((sr) => sr.bubbles);
+    const blkShift = findLocalRingShift(warped, blkBubbles, 6);
     const qMap = {} as Record<OMRSubKey, OMRRowReading<OMRTrueFalseValue>>;
     for (const subRow of block.rows) {
-      qMap[subRow.subKey] = sampleAndClassifyGroup(warped, subRow.bubbles, blackRef, {
-        kind: 'horizontal_row',
-      });
+      const shiftedSub = applyShiftToBubbles(subRow.bubbles, blkShift.dx, blkShift.dy);
+      const fineDy = findLocalAxisNudge(warped, shiftedSub, 'y', 1.5);
+      qMap[subRow.subKey] = sampleAndClassifyGroup(
+        warped,
+        applyShiftToBubbles(shiftedSub, 0, fineDy),
+        blackRef,
+        { kind: 'horizontal_row' }
+      );
     }
     part2Readings[block.questionNumber] = qMap;
   }
 
   const part3ShortReadings: Record<number, OMRPart3ShortReading> = {};
-  if (geometry.part3ShortSection.visible) {
-    for (const blk of geometry.part3ShortSection.blocks) {
+  if (activeGeometry.part3ShortSection.visible) {
+    for (const blk of activeGeometry.part3ShortSection.blocks) {
       part3ShortReadings[blk.questionNumber] = readShortAnswerBlock(warped, blk, blackRef);
     }
   }
@@ -242,6 +286,8 @@ export function analyzeOMRImageData(
   const partialResult: OMRScanAnalysis = {
     detected: true,
     orientation,
+    detectedSchemaVersion: activeGeometry.metaFlags.schemaVersion,
+    detectedPart1Cols: resolved.detectedPart1Cols,
     imageWidth: width,
     imageHeight: height,
     quadCorners: orderedCorners,
@@ -265,14 +311,14 @@ export function analyzeOMRImageData(
       OMR_CANVAS_W,
       OMR_CANVAS_H,
       partialResult,
-      geometry
+      activeGeometry
     );
     annotatedOverlayDataUrl = renderAnnotatedOriginalOverlayDataUrl(
       data,
       width,
       height,
       partialResult,
-      geometry
+      activeGeometry
     );
   }
 
@@ -365,9 +411,18 @@ function readShortAnswerBlock(
   block: Part3ShortQuestionBlockSpec,
   blackRef: number
 ): OMRPart3ShortReading {
-  const columns = block.columns.map((col) =>
-    sampleAndClassifyGroup(warped, col.bubbles, blackRef, { kind: 'vertical_column' })
-  );
+  const allBubbles = block.columns.flatMap((c) => c.bubbles);
+  const blkShift = findLocalRingShift(warped, allBubbles, 6);
+  const columns = block.columns.map((col) => {
+    const shifted = applyShiftToBubbles(col.bubbles, blkShift.dx, blkShift.dy);
+    const fineX = findLocalAxisNudge(warped, shifted, 'x', 1.5);
+    return sampleAndClassifyGroup(
+      warped,
+      applyShiftToBubbles(shifted, fineX, 0),
+      blackRef,
+      { kind: 'vertical_column' }
+    );
+  });
   const rawChars = columns.map((c) => (c.state === 'selected' && c.value ? c.value : ''));
 
   const hasMultiple = columns.some((c) => c.state === 'multiple');
@@ -583,18 +638,121 @@ function adaptiveThreshold(
 }
 
 /**
+ * Evaluates square concentric bullseye structure directly on smoothed grayscale image:
+ * - Solid outer square frame (including ALL 4 outer corners at ±0.39*s where circles are pure white!)
+ * - Clean white inner square moat
+ * - Solid dark central core
+ * Rejects 100% of hollow bubbles with printed interior characters (A,B,C,D,Đ,S,0..9).
+ */
+function scoreSquareBullseyeCandidate(
+  gray: Uint8Array,
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+  s: number
+): number | null {
+  const half = s * 0.44;
+  if (cx - half < 1 || cx + half >= w - 1 || cy - half < 1 || cy + half >= h - 1) {
+    return null;
+  }
+
+  const sampleMean = (x: number, y: number, r = 1): number => {
+    const xi = Math.round(x);
+    const yi = Math.round(y);
+    let sum = 0;
+    let cnt = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const yy = Math.max(0, Math.min(h - 1, yi + dy));
+      const row = yy * w;
+      for (let dx = -r; dx <= r; dx++) {
+        const xx = Math.max(0, Math.min(w - 1, xi + dx));
+        sum += gray[row + xx];
+        cnt++;
+      }
+    }
+    return sum / Math.max(1, cnt);
+  };
+
+  const patchR = s >= 28 ? 1 : 0;
+
+  // 1. Inner white moat (midpoints ±0.21s and inner moat corners ±0.20s)
+  const moatPts = [
+    sampleMean(cx - 0.21 * s, cy, patchR),
+    sampleMean(cx + 0.21 * s, cy, patchR),
+    sampleMean(cx, cy - 0.21 * s, patchR),
+    sampleMean(cx, cy + 0.21 * s, patchR),
+    sampleMean(cx - 0.20 * s, cy - 0.20 * s, patchR),
+    sampleMean(cx + 0.20 * s, cy - 0.20 * s, patchR),
+    sampleMean(cx + 0.20 * s, cy + 0.20 * s, patchR),
+    sampleMean(cx - 0.20 * s, cy + 0.20 * s, patchR),
+  ];
+  const moatMean = moatPts.reduce((a, b) => a + b, 0) / moatPts.length;
+  const moatMin = Math.min(...moatPts);
+
+  // 2. Inner dark square core (center + tiny cross within ±0.06s)
+  const corePts = [
+    sampleMean(cx, cy, patchR),
+    sampleMean(cx - 0.06 * s, cy, 0),
+    sampleMean(cx + 0.06 * s, cy, 0),
+    sampleMean(cx, cy - 0.06 * s, 0),
+    sampleMean(cx, cy + 0.06 * s, 0),
+  ];
+  const coreMean = corePts.reduce((a, b) => a + b, 0) / corePts.length;
+  const coreMax = Math.max(...corePts);
+
+  if (moatMean - coreMean < 30 || moatMin - coreMax < 12) {
+    return null;
+  }
+
+  // 3. Outer square wall midpoints (±0.40s)
+  const wallPts = [
+    sampleMean(cx - 0.40 * s, cy, patchR),
+    sampleMean(cx + 0.40 * s, cy, patchR),
+    sampleMean(cx, cy - 0.40 * s, patchR),
+    sampleMean(cx, cy + 0.40 * s, patchR),
+  ];
+  const wallsMax = Math.max(...wallPts);
+  const wallsMean = wallPts.reduce((a, b) => a + b, 0) / wallPts.length;
+  if (moatMean - wallsMax < 24) {
+    return null;
+  }
+
+  // 4. Outer square corners (±0.39s, ±0.39s): radius = 0.5515*s (> 0.50*s)
+  // For a SQUARE bullseye all 4 corners are solid dark ink; for ANY circle/bubble all 4 are white paper!
+  const cornerPts = [
+    sampleMean(cx - 0.39 * s, cy - 0.39 * s, patchR),
+    sampleMean(cx + 0.39 * s, cy - 0.39 * s, patchR),
+    sampleMean(cx + 0.39 * s, cy + 0.39 * s, patchR),
+    sampleMean(cx - 0.39 * s, cy + 0.39 * s, patchR),
+  ];
+  const cornersMax = Math.max(...cornerPts);
+  const cornersMean = cornerPts.reduce((a, b) => a + b, 0) / cornerPts.length;
+  if (moatMean - cornersMax < 22) {
+    return null;
+  }
+
+  const contrast =
+    (moatMean - coreMean) * 0.35 +
+    (moatMean - wallsMean) * 0.30 +
+    (moatMean - cornersMean) * 0.35;
+  return contrast / 180;
+}
+
+/**
  * Scans adaptive binary image for concentric nested bullseye squares (D-L-D-L-D)
- * horizontally, vertically, and verifies symmetry + concentric box contrast.
+ * horizontally, vertically, and verifies square-frame geometry on grayscale.
  */
 function detectBullseyeMarkers(
   bin: Uint8Array,
+  smoothGray: Uint8Array,
   w: number,
   h: number
 ): BullseyeCandidate[] {
   const rawHits: BullseyeCandidate[] = [];
-  const stepY = Math.max(2, Math.floor(h / 460));
-  const minMarkerSize = Math.max(10, Math.round(Math.min(w, h) * 0.011));
-  const maxMarkerSize = Math.round(Math.min(w, h) * 0.15);
+  const stepY = Math.max(2, Math.floor(h / 520));
+  const minMarkerSize = Math.max(12, Math.round(Math.min(w, h) * 0.017));
+  const maxMarkerSize = Math.round(Math.min(w, h) * 0.14);
 
   // Run-length scan along horizontal lines
   for (let y = 6; y < h - 6; y += stepY) {
@@ -637,7 +795,6 @@ function detectBullseyeMarkers(
 
       const totalW = d1 + l1 + d2 + l2 + d3;
       if (totalW < minMarkerSize || totalW > maxMarkerSize) {
-        // rewind slightly to x2 so overlapping runs aren't missed
         x = x2;
         continue;
       }
@@ -650,16 +807,16 @@ function detectBullseyeMarkers(
       const rD3 = d3 / totalW;
 
       const ratioValid =
-        rD1 >= 0.08 &&
-        rD1 <= 0.36 &&
-        rD3 >= 0.08 &&
-        rD3 <= 0.36 &&
+        rD1 >= 0.09 &&
+        rD1 <= 0.35 &&
+        rD3 >= 0.09 &&
+        rD3 <= 0.35 &&
         rL1 >= 0.07 &&
-        rL1 <= 0.32 &&
+        rL1 <= 0.30 &&
         rL2 >= 0.07 &&
-        rL2 <= 0.32 &&
-        rD2 >= 0.12 &&
-        rD2 <= 0.44 &&
+        rL2 <= 0.30 &&
+        rD2 >= 0.13 &&
+        rD2 <= 0.42 &&
         Math.abs(d1 - d3) <= Math.max(4, 0.65 * Math.max(d1, d3)) &&
         Math.abs(l1 - l2) <= Math.max(4, 0.65 * Math.max(l1, l2));
 
@@ -668,19 +825,28 @@ function detectBullseyeMarkers(
         const vertCheck = verifyVerticalBullseye(bin, w, h, cx, y, totalW);
         if (vertCheck) {
           const avgSize = (totalW + vertCheck.height) * 0.5;
-          const symmetryErr =
-            Math.abs(d1 - d3) / totalW +
-            Math.abs(l1 - l2) / totalW +
-            Math.abs(totalW - vertCheck.height) / avgSize;
-          rawHits.push({
-            x: cx,
-            y: vertCheck.cy,
-            size: avgSize,
-            score: Math.max(0.1, 1 - symmetryErr),
-          });
+          const squareScore = scoreSquareBullseyeCandidate(
+            smoothGray,
+            w,
+            h,
+            cx,
+            vertCheck.cy,
+            avgSize
+          );
+          if (squareScore !== null) {
+            const symmetryErr =
+              Math.abs(d1 - d3) / totalW +
+              Math.abs(l1 - l2) / totalW +
+              Math.abs(totalW - vertCheck.height) / avgSize;
+            rawHits.push({
+              x: cx,
+              y: vertCheck.cy,
+              size: avgSize,
+              score: Math.max(0.2, 1 - symmetryErr) + squareScore * 1.6,
+            });
+          }
         }
       }
-      // Step back to x2 to check nested sequences starting at d2
       x = x2;
     }
   }
@@ -700,8 +866,8 @@ function detectBullseyeMarkers(
   for (const hit of rawHits) {
     let matched = false;
     for (const cl of clusters) {
-      const dist = Math.hypot(hit.x - cl.sumX / cl.count, hit.y - cl.sumY / cl.count);
-      if (dist < Math.max(14, cl.lastSize * 0.65)) {
+      const distVal = Math.hypot(hit.x - cl.sumX / cl.count, hit.y - cl.sumY / cl.count);
+      if (distVal < Math.max(14, cl.lastSize * 0.65)) {
         cl.sumX += hit.x * hit.score;
         cl.sumY += hit.y * hit.score;
         cl.sumSize += hit.size * hit.score;
@@ -729,12 +895,12 @@ function detectBullseyeMarkers(
   }
 
   return clusters
-    .filter((c) => c.count >= 2 || c.sumScore > 0.65)
+    .filter((c) => c.count >= 2 || c.sumScore > 1.2)
     .map((c) => ({
       x: c.sumX / c.sumScore,
       y: c.sumY / c.sumScore,
       size: c.sumSize / c.sumScore,
-      score: c.sumScore + Math.min(3, c.count * 0.25),
+      score: c.sumScore / Math.max(1, c.count) + Math.min(3, c.count * 0.35),
     }))
     .sort((a, b) => b.score - a.score);
 }
@@ -799,15 +965,25 @@ function verifyVerticalBullseye(
 }
 
 function refineBullseyeCenter(
-  bin: Uint8Array,
+  smoothGray: Uint8Array,
   w: number,
   h: number,
   cx: number,
   cy: number,
   size: number
 ): BullseyeCandidate {
-  // Refine by taking centroid of the inner dark core within radius 0.25 * size
-  const r = Math.max(3, Math.round(size * 0.24));
+  // Estimate local white moat reference around 0.21 * size so thresholding never gets biased by desk edges
+  const moatR = size * 0.21;
+  const moatSamples = [
+    smoothGray[Math.max(0, Math.min(h - 1, Math.round(cy))) * w + Math.max(0, Math.min(w - 1, Math.round(cx - moatR)))],
+    smoothGray[Math.max(0, Math.min(h - 1, Math.round(cy))) * w + Math.max(0, Math.min(w - 1, Math.round(cx + moatR)))],
+    smoothGray[Math.max(0, Math.min(h - 1, Math.round(cy - moatR))) * w + Math.max(0, Math.min(w - 1, Math.round(cx)))],
+    smoothGray[Math.max(0, Math.min(h - 1, Math.round(cy + moatR))) * w + Math.max(0, Math.min(w - 1, Math.round(cx)))],
+  ];
+  const moatMean = moatSamples.reduce((a, b) => a + b, 0) / 4;
+
+  // Refine sub-pixel center by dark-weighted centroid of the inner core (within 0.18 * size, well inside the 0.30*size moat)
+  const r = Math.max(2, Math.round(size * 0.17));
   const x0 = Math.max(0, Math.round(cx) - r);
   const x1 = Math.min(w - 1, Math.round(cx) + r);
   const y0 = Math.max(0, Math.round(cy) - r);
@@ -815,19 +991,20 @@ function refineBullseyeCenter(
 
   let sx = 0;
   let sy = 0;
-  let cnt = 0;
+  let sumW = 0;
   for (let yy = y0; yy <= y1; yy++) {
     const row = yy * w;
     for (let xx = x0; xx <= x1; xx++) {
-      if (bin[row + xx] === 1) {
-        sx += xx;
-        sy += yy;
-        cnt++;
+      const diff = moatMean - smoothGray[row + xx];
+      if (diff > 28) {
+        sx += xx * diff;
+        sy += yy * diff;
+        sumW += diff;
       }
     }
   }
-  if (cnt >= 4) {
-    return { x: sx / cnt, y: sy / cnt, size, score: 1 };
+  if (sumW > 0) {
+    return { x: sx / sumW, y: sy / sumW, size, score: 1 };
   }
   return { x: cx, y: cy, size, score: 1 };
 }
@@ -838,7 +1015,22 @@ function selectBestSheetQuad(
   imgH: number
 ): BullseyeCandidate[] | null {
   if (candidates.length < 4) return null;
-  const top = candidates.slice(0, 12);
+
+  // Ensure candidates from all 4 image quadrants are included even if one region has noisy high counts
+  const midX = imgW * 0.5;
+  const midY = imgH * 0.5;
+  const poolSet = new Set<BullseyeCandidate>();
+  for (const c of candidates.slice(0, 8)) poolSet.add(c);
+  const qPickers = [
+    candidates.filter((c) => c.x <= midX && c.y <= midY).slice(0, 3),
+    candidates.filter((c) => c.x >= midX && c.y <= midY).slice(0, 3),
+    candidates.filter((c) => c.x >= midX && c.y >= midY).slice(0, 3),
+    candidates.filter((c) => c.x <= midX && c.y >= midY).slice(0, 3),
+  ];
+  for (const list of qPickers) {
+    for (const c of list) poolSet.add(c);
+  }
+  const top = Array.from(poolSet).slice(0, 20);
   const minArea = imgW * imgH * 0.04;
 
   let bestScore = -1;
@@ -871,6 +1063,11 @@ function selectBestSheetQuad(
           const longSide = Math.max(pair1, pair2);
           if (shortSide < 40) continue;
 
+          // Canonical bullseye outerSize = 40 vs shortSpan = 924 -> ratio = 0.0433
+          const avgMarkerSize = sizes.reduce((a, b) => a + b, 0) / 4;
+          const sizeRatio = avgMarkerSize / shortSide;
+          if (sizeRatio < 0.022 || sizeRatio > 0.095) continue;
+
           const aspect = longSide / shortSide;
           // Canonical fiducial box is (962-38)=924 by (1376-38)=1338 -> ratio 1.448
           if (aspect < 1.08 || aspect > 1.92) continue;
@@ -880,8 +1077,10 @@ function selectBestSheetQuad(
           if (oppRatio1 > 1.75 || oppRatio2 > 1.75) continue;
 
           const aspectPenalty = Math.abs(aspect - 1.448);
+          const sizeRatioPenalty = Math.abs(sizeRatio - 0.0433) * 18;
           const markerBonus = pts.reduce((s, p) => s + p.score, 0);
-          const totalScore = (area / (imgW * imgH)) * 12 + markerBonus * 0.4 - aspectPenalty * 2.2;
+          const totalScore =
+            (area / (imgW * imgH)) * 12 + markerBonus * 0.45 - aspectPenalty * 2.2 - sizeRatioPenalty;
 
           if (totalScore > bestScore) {
             bestScore = totalScore;
@@ -1014,6 +1213,29 @@ function resolveSheetOrientationAndHomography(
     // Top-left Orientation Bar is dark (low luma), opposite blank is white (high luma)
     const barContrast = blankMean - barMean;
 
+    // Secondary orientation guard: SBD/Mã đề title banner at top-right vs opposite bottom-left blank area
+    const codeBannerMean = sampleCanonicalRectMean(
+      gray,
+      imgW,
+      imgH,
+      invH,
+      geometry.examCodeSection.boxX + 8,
+      geometry.examCodeSection.boxY + 4,
+      geometry.examCodeSection.boxW - 16,
+      14
+    );
+    const oppBottomLeftMean = sampleCanonicalRectMean(
+      gray,
+      imgW,
+      imgH,
+      invH,
+      74,
+      OMR_CANVAS_H - geometry.examCodeSection.boxY - 18,
+      geometry.examCodeSection.boxW - 16,
+      14
+    );
+    const bannerContrast = (oppBottomLeftMean - codeBannerMean) * 0.25;
+
     const topEdge = dist(candidateCorners[0], candidateCorners[1]);
     const rightEdge = dist(candidateCorners[1], candidateCorners[2]);
     const botEdge = dist(candidateCorners[2], candidateCorners[3]);
@@ -1021,7 +1243,7 @@ function resolveSheetOrientationAndHomography(
 
     const aspect = ((leftEdge + rightEdge) * 0.5) / Math.max(1, (topEdge + botEdge) * 0.5);
     const aspectBonus = aspect >= 1.1 && aspect <= 1.85 ? 25 : -100;
-    const totalScore = barContrast + aspectBonus;
+    const totalScore = barContrast + bannerContrast + aspectBonus;
 
     if (totalScore > bestContrast) {
       bestContrast = totalScore;
@@ -1247,9 +1469,284 @@ function measureCanonicalBlackRef(warped: Uint8Array, geometry: OMRSheetGeometry
 }
 
 /**
+ * Auto-detects printed sheet layout (v1 vs v2, and Part I columns 2/4/5) against the warped image
+ * using the dark SBD/Mã đề title banners and actual printed Part I bubble ring outlines.
+ */
+function resolveBestSheetGeometry(
+  warped: Uint8Array,
+  config: Pick<
+    OMRTemplateConfig,
+    'sbdDigits' | 'examCodeDigits' | 'part1Count' | 'part2Count' | 'includePart3Essay'
+  > & Partial<Pick<OMRTemplateConfig, 'schemaVersion' | 'part3ShortCount' | 'sheetLayout'>>,
+  requestedGeom: OMRSheetGeometry
+): { geometry: OMRSheetGeometry; detectedPart1Cols: 2 | 4 | 5 } {
+  const candidates: Array<{
+    geom: OMRSheetGeometry;
+    cols: 2 | 4 | 5;
+    isRequested: boolean;
+  }> = [];
+
+  const reqCols: 2 | 4 | 5 =
+    requestedGeom.part1Section.columnBoxes.length === 5
+      ? 5
+      : requestedGeom.part1Section.columnBoxes.length === 2
+      ? 2
+      : 4;
+  candidates.push({ geom: requestedGeom, cols: reqCols, isRequested: true });
+
+  const p3ShortCount = config.part3ShortCount || 0;
+  const p1Count = config.part1Count || 0;
+  const reqSchema = requestedGeom.metaFlags.schemaVersion;
+
+  if (p3ShortCount === 0) {
+    const altSchema: 1 | 2 = reqSchema === 2 ? 1 : 2;
+    candidates.push({
+      geom: generateOMRSheetGeometry({ ...config, schemaVersion: altSchema }),
+      cols: reqCols,
+      isRequested: false,
+    });
+  }
+
+  if (p1Count > 0 && p1Count <= 30) {
+    const altCols: 2 | 4 = reqCols === 2 ? 4 : 2;
+    candidates.push({
+      geom: generateOMRSheetGeometry({
+        ...config,
+        schemaVersion: 2,
+        sheetLayout: { ...(config.sheetLayout || {}), part1Cols: altCols },
+      }),
+      cols: altCols,
+      isRequested: false,
+    });
+    if (p3ShortCount === 0 && altCols === 4) {
+      candidates.push({
+        geom: generateOMRSheetGeometry({
+          ...config,
+          schemaVersion: 1,
+          sheetLayout: { ...(config.sheetLayout || {}), part1Cols: 4 },
+        }),
+        cols: 4,
+        isRequested: false,
+      });
+    }
+  } else if (p1Count > 30 && p1Count <= 40) {
+    const altCols: 4 | 5 = reqCols === 5 ? 4 : 5;
+    candidates.push({
+      geom: generateOMRSheetGeometry({
+        ...config,
+        sheetLayout: { ...(config.sheetLayout || {}), part1Cols: altCols },
+      }),
+      cols: altCols,
+      isRequested: false,
+    });
+  }
+
+  if (candidates.length === 1) {
+    return { geometry: requestedGeom, detectedPart1Cols: reqCols };
+  }
+
+  let bestScore = -1e9;
+  let best = candidates[0];
+
+  for (const cand of candidates) {
+    const s = scoreGeometryAlignment(warped, cand.geom) + (cand.isRequested ? 3.5 : 0);
+    if (s > bestScore) {
+      bestScore = s;
+      best = cand;
+    }
+  }
+
+  return { geometry: best.geom, detectedPart1Cols: best.cols };
+}
+
+function scoreGeometryAlignment(warped: Uint8Array, geom: OMRSheetGeometry): number {
+  let score = 0;
+
+  // 1. SBD & Mã đề dark title banner contrast vs empty paper strip right above/below header
+  const sampleBanner = (bx: number, by: number, bw: number) => {
+    let darkSum = 0;
+    let cnt = 0;
+    const y0 = Math.round(by + 5);
+    const y1 = Math.round(by + 16);
+    for (let y = y0; y <= y1; y += 3) {
+      const row = y * OMR_CANVAS_W;
+      for (let x = Math.round(bx + 12); x <= Math.round(bx + bw - 12); x += 8) {
+        if (x >= 0 && x < OMR_CANVAS_W && y >= 0 && y < OMR_CANVAS_H) {
+          darkSum += warped[row + x];
+          cnt++;
+        }
+      }
+    }
+    return cnt > 0 ? 255 - darkSum / cnt : 0;
+  };
+
+  score += sampleBanner(geom.sbdSection.boxX, geom.sbdSection.boxY, geom.sbdSection.boxW) * 0.12;
+  score += sampleBanner(geom.examCodeSection.boxX, geom.examCodeSection.boxY, geom.examCodeSection.boxW) * 0.12;
+
+  // 2. Ring outline alignment across SBD first col + Part I sample bubbles
+  const sampleBubbles: BubbleSpec<string>[] = [];
+  if (geom.sbdSection.columns[0]) {
+    sampleBubbles.push(...geom.sbdSection.columns[0].bubbles.slice(0, 5));
+  }
+  const step = Math.max(1, Math.floor(geom.part1Section.rows.length / 8));
+  for (let i = 0; i < geom.part1Section.rows.length; i += step) {
+    sampleBubbles.push(...geom.part1Section.rows[i].bubbles);
+  }
+  if (sampleBubbles.length > 0) {
+    const shift = findLocalRingShift(warped, sampleBubbles, 2.5);
+    score += evaluateRingContrast(warped, sampleBubbles, shift.dx, shift.dy);
+  }
+
+  return score;
+}
+
+const RING_COS = [1, 0.7071, 0, -0.7071, -1, -0.7071, 0, 0.7071];
+const RING_SIN = [0, 0.7071, 1, 0.7071, 0, -0.7071, -1, -0.7071];
+
+// Rotationally symmetric 25-point normalized disk offsets (invariant to fractional subpixel coordinates)
+const BUBBLE_CORE_OFFSETS: ReadonlyArray<readonly [number, number]> = (() => {
+  const pts: Array<[number, number]> = [[0, 0]];
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI) / 3;
+    pts.push([0.38 * Math.cos(a), 0.38 * Math.sin(a)]);
+  }
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    pts.push([0.66 * Math.cos(a), 0.66 * Math.sin(a)]);
+  }
+  for (let i = 0; i < 10; i++) {
+    const a = (i * Math.PI) / 5;
+    pts.push([0.92 * Math.cos(a), 0.92 * Math.sin(a)]);
+  }
+  return pts;
+})();
+
+function evaluateRingContrast(
+  warped: Uint8Array,
+  bubbles: BubbleSpec<string>[],
+  dx: number,
+  dy: number
+): number {
+  if (bubbles.length === 0) return 0;
+  const maxCheck = Math.min(bubbles.length, 32);
+  const stride = Math.max(1, Math.floor(bubbles.length / maxCheck));
+
+  let ringSum = 0;
+  let outSum = 0;
+  let cnt = 0;
+
+  for (let i = 0; i < bubbles.length; i += stride) {
+    const b = bubbles[i];
+    const cx = b.cx + dx;
+    const cy = b.cy + dy;
+    const rOn = b.r;
+    const rOut = Math.min(b.r + 2.5, b.r * 1.38);
+
+    for (let k = 0; k < 8; k++) {
+      const rx = Math.round(cx + RING_COS[k] * rOn);
+      const ry = Math.round(cy + RING_SIN[k] * rOn);
+      const ox = Math.round(cx + RING_COS[k] * rOut);
+      const oy = Math.round(cy + RING_SIN[k] * rOut);
+      if (
+        rx >= 1 && rx < OMR_CANVAS_W - 1 && ry >= 1 && ry < OMR_CANVAS_H - 1 &&
+        ox >= 1 && ox < OMR_CANVAS_W - 1 && oy >= 1 && oy < OMR_CANVAS_H - 1
+      ) {
+        // Take local min around stroke pixel (handles 1px sub-pixel anti-aliasing cleanly)
+        const pCenter = warped[ry * OMR_CANVAS_W + rx];
+        const pIn = warped[Math.round(cy + RING_SIN[k] * (rOn - 0.8)) * OMR_CANVAS_W + Math.round(cx + RING_COS[k] * (rOn - 0.8))];
+        ringSum += Math.min(pCenter, pIn);
+        outSum += warped[oy * OMR_CANVAS_W + ox];
+        cnt++;
+      }
+    }
+  }
+
+  return cnt > 0 ? (outSum - ringSum) / cnt : 0;
+}
+
+function findLocalRingShift(
+  warped: Uint8Array,
+  bubbles: BubbleSpec<string>[],
+  maxShift = 4
+): { dx: number; dy: number } {
+  if (bubbles.length === 0) return { dx: 0, dy: 0 };
+
+  let bestDx = 0;
+  let bestDy = 0;
+  let bestScore = evaluateRingContrast(warped, bubbles, 0, 0);
+
+  // Coarse 2px grid
+  const bound = Math.round(maxShift);
+  for (let dy = -bound; dy <= bound; dy += 2) {
+    for (let dx = -bound; dx <= bound; dx += 2) {
+      if (dx === 0 && dy === 0) continue;
+      const sc = evaluateRingContrast(warped, bubbles, dx, dy) - 0.35 * (dx * dx + dy * dy);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  // Fine 1px refinement around best coarse shift
+  const cDx = bestDx;
+  const cDy = bestDy;
+  for (let dy = cDy - 1; dy <= cDy + 1; dy += 1) {
+    for (let dx = cDx - 1; dx <= cDx + 1; dx += 1) {
+      if (Math.abs(dx) > maxShift || Math.abs(dy) > maxShift) continue;
+      const sc = evaluateRingContrast(warped, bubbles, dx, dy) - 0.35 * (dx * dx + dy * dy);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  return { dx: bestDx, dy: bestDy };
+}
+
+function findLocalAxisNudge(
+  warped: Uint8Array,
+  bubbles: BubbleSpec<string>[],
+  axis: 'x' | 'y',
+  maxNudge = 1.5
+): number {
+  if (bubbles.length === 0) return 0;
+  let bestOffset = 0;
+  let bestScore = evaluateRingContrast(warped, bubbles, 0, 0);
+  for (let d = -maxNudge; d <= maxNudge + 1e-6; d += 0.75) {
+    if (Math.abs(d) < 0.1) continue;
+    const dx = axis === 'x' ? d : 0;
+    const dy = axis === 'y' ? d : 0;
+    const sc = evaluateRingContrast(warped, bubbles, dx, dy) - 0.8 * d * d;
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestOffset = d;
+    }
+  }
+  return bestOffset;
+}
+
+function applyShiftToBubbles<T extends string>(
+  bubbles: BubbleSpec<T>[],
+  dx: number,
+  dy: number
+): BubbleSpec<T>[] {
+  if (dx === 0 && dy === 0) return bubbles;
+  return bubbles.map((b) => ({
+    ...b,
+    cx: b.cx + dx,
+    cy: b.cy + dy,
+  }));
+}
+
+/**
  * Samples local white paper baseline around the bubble group (eliminating shadow bias),
- * measures fill density & dark-pixel ratio inside each bubble's core (r * 0.68),
- * and classifies into: selected / blank / multiple / ambiguous.
+ * measures mean, median (immune to thin printed interior letters A/B/C/D/0..9/Đ/S),
+ * and dark-pixel ratio inside each bubble's core (r * 0.62, strictly inside border stroke),
+ * then classifies into: selected / blank / multiple / ambiguous using both absolute & relative signals.
  */
 function sampleAndClassifyGroup<T extends string>(
   warped: Uint8Array,
@@ -1280,7 +1777,6 @@ function sampleAndClassifyGroup<T extends string>(
   for (let yy = minY; yy <= maxY; yy += 3) {
     const rowOff = yy * OMR_CANVAS_W;
     for (let xx = minX; xx <= maxX; xx += 3) {
-      // Skip inside bubble circles
       let insideAny = false;
       for (let k = 0; k < bubbles.length; k++) {
         const dx = xx - bubbles[k].cx;
@@ -1303,14 +1799,13 @@ function sampleAndClassifyGroup<T extends string>(
   }
 
   // 2. Measure each bubble core using PER-BUBBLE local annular paper background
-  // so directional shadows / mobile flash gradients across SBD or rows cannot skew fill scores
   const measurements: OMRBubbleMeasurement[] = bubbles.map((b) => {
     const ringInner2 = (b.r * 1.32) * (b.r * 1.32);
-    const ringOuter2 = (b.r * 2.35) * (b.r * 2.35);
-    const rx0 = Math.max(2, Math.floor(b.cx - b.r * 2.35));
-    const rx1 = Math.min(OMR_CANVAS_W - 3, Math.ceil(b.cx + b.r * 2.35));
-    const ry0 = Math.max(2, Math.floor(b.cy - b.r * 2.35));
-    const ry1 = Math.min(OMR_CANVAS_H - 3, Math.ceil(b.cy + b.r * 2.35));
+    const ringOuter2 = (b.r * 2.30) * (b.r * 2.30);
+    const rx0 = Math.max(2, Math.floor(b.cx - b.r * 2.30));
+    const rx1 = Math.min(OMR_CANVAS_W - 3, Math.ceil(b.cx + b.r * 2.30));
+    const ry0 = Math.max(2, Math.floor(b.cy - b.r * 2.30));
+    const ry1 = Math.min(OMR_CANVAS_H - 3, Math.ceil(b.cy + b.r * 2.30));
     const localRing: number[] = [];
 
     for (let yy = ry0; yy <= ry1; yy += 2) {
@@ -1344,42 +1839,49 @@ function sampleAndClassifyGroup<T extends string>(
     }
 
     const dynamicRange = Math.max(38, localPaperWhite - blackRef);
-    const darkPixelCutoff = localPaperWhite - dynamicRange * 0.42;
+    const darkPixelCutoff = localPaperWhite - dynamicRange * 0.30;
 
-    const coreR = b.r * 0.68;
-    const coreR2 = coreR * coreR;
-    const xStart = Math.max(0, Math.floor(b.cx - coreR));
-    const xEnd = Math.min(OMR_CANVAS_W - 1, Math.ceil(b.cx + coreR));
-    const yStart = Math.max(0, Math.floor(b.cy - coreR));
-    const yEnd = Math.min(OMR_CANVAS_H - 1, Math.ceil(b.cy + coreR));
-
+    // Keep coreR strictly inside the printed black circle border (r - 1.1) and sample
+    // symmetrically using continuous bilinear interpolation to prevent subpixel aliasing
+    const coreR = Math.max(2.2, Math.min(b.r - 1.1, b.r * 0.62));
     let sumVal = 0;
     let darkCount = 0;
-    let totalCount = 0;
+    const coreVals: number[] = [];
 
-    for (let yy = yStart; yy <= yEnd; yy++) {
-      const dy = yy - b.cy;
-      const rowOff = yy * OMR_CANVAS_W;
-      for (let xx = xStart; xx <= xEnd; xx++) {
-        const dx = xx - b.cx;
-        if (dx * dx + dy * dy <= coreR2) {
-          const val = warped[rowOff + xx];
-          sumVal += val;
-          if (val < darkPixelCutoff) darkCount++;
-          totalCount++;
-        }
+    for (let k = 0; k < BUBBLE_CORE_OFFSETS.length; k++) {
+      const sx = b.cx + BUBBLE_CORE_OFFSETS[k][0] * coreR;
+      const sy = b.cy + BUBBLE_CORE_OFFSETS[k][1] * coreR;
+      if (sx >= 0 && sx < OMR_CANVAS_W - 1 && sy >= 0 && sy < OMR_CANVAS_H - 1) {
+        const val = bilinearGray(warped, OMR_CANVAS_W, sx, sy);
+        sumVal += val;
+        coreVals.push(val);
+        if (val < darkPixelCutoff) darkCount++;
       }
     }
 
-    if (totalCount === 0) {
+    if (coreVals.length === 0) {
       return { label: b.label, cx: b.cx, cy: b.cy, r: b.r, fillScore: 0, coreDarkRatio: 0 };
     }
 
-    const coreMean = sumVal / totalCount;
-    const normDarkness = Math.max(0, Math.min(1, (localPaperWhite - coreMean) / dynamicRange));
-    const coreDarkRatio = darkCount / totalCount;
-    // Smooth weighted fill score: prevents binary step jumps on faint smudges while locking dark ink strongly
-    const fillScore = Math.max(0, Math.min(1, 0.65 * normDarkness + 0.35 * coreDarkRatio));
+    coreVals.sort((a, c) => a - c);
+    const medianVal = coreVals[Math.floor(coreVals.length * 0.52)];
+    const p68Val = coreVals[Math.floor(coreVals.length * 0.68)];
+    const coreMean = sumVal / coreVals.length;
+    const normMeanDarkness = Math.max(0, Math.min(1, (localPaperWhite - coreMean) / dynamicRange));
+    const normMedianDarkness = Math.max(0, Math.min(1, (localPaperWhite - medianVal) / dynamicRange));
+    const normP68Darkness = Math.max(0, Math.min(1, (localPaperWhite - p68Val) / dynamicRange));
+    const coreDarkRatio = darkCount / coreVals.length;
+    // p52 + p68 reject thin printed interior letters (A,B,C,D,Đ,S,0..9) even in tiny P3S bubbles while boosting pencil/pen fills
+    const fillScore = Math.max(
+      0,
+      Math.min(
+        1,
+        0.30 * normMeanDarkness +
+          0.35 * normMedianDarkness +
+          0.20 * normP68Darkness +
+          0.15 * coreDarkRatio
+      )
+    );
 
     return {
       label: b.label,
@@ -1391,24 +1893,73 @@ function sampleAndClassifyGroup<T extends string>(
     };
   });
 
-  // 3. Classify group cleanly without guessing ambiguous bubbles
+  // 3. Classify group using both absolute density & group unfilled baseline
   const sorted = [...measurements].sort((a, b) => b.fillScore - a.fillScore);
   const top1 = sorted[0];
   const top2 = sorted[1];
+  const minScore = sorted[sorted.length - 1].fillScore;
 
-  const MARKED_HIGH = 0.38;
-  const MARKED_LOW = 0.175;
-  const MIN_GAP = 0.12;
+  // Estimate unfilled baseline in this specific row/column:
+  // For 10/12-bubble columns use median unfilled (~45% from top); for 4-bubble rows use 3rd-highest; for 2-bubble use lower.
+  const baseline =
+    sorted.length >= 8
+      ? sorted[Math.floor(sorted.length * 0.50)].fillScore
+      : sorted.length >= 4
+      ? sorted[Math.floor(sorted.length * 0.72)].fillScore
+      : minScore;
 
-  const highCandidates = sorted.filter((m) => m.fillScore >= MARKED_HIGH).map((m) => m.label as T);
-  const lowCandidates = sorted.filter((m) => m.fillScore >= MARKED_LOW).map((m) => m.label as T);
+  const excess1 = top1.fillScore - baseline;
+  const excess2 = top2 ? top2.fillScore - baseline : 0;
 
-  if (top1.fillScore < MARKED_LOW) {
+  const MARKED_HIGH = 0.27;
+  const MARKED_LOW = 0.165;
+  const MIN_EXCESS = 0.13;
+  const MIN_GAP = 0.11;
+
+  // For 2-bubble groups (Đ/S), if BOTH are strongly filled, minScore itself is >= 0.40
+  if (sorted.length <= 2 && minScore >= 0.40) {
+    const allLabels = sorted.map((m) => m.label as T);
+    return {
+      state: 'multiple',
+      value: null,
+      candidates: allLabels,
+      confidence: 0.2,
+      bubbles: measurements,
+      reason: `Tô nhiều ô (${allLabels.join(', ')})`,
+    };
+  }
+
+  // A bubble is genuinely marked only if it clearly stands out above the group's unfilled baseline
+  // OR reaches dense saturation in small groups where multiple bubbles may shift the baseline.
+  const highCandidates = sorted
+    .filter((m) => {
+      const ex = m.fillScore - baseline;
+      const exMin = m.fillScore - minScore;
+      if (sorted.length <= 2) {
+        return m.fillScore >= 0.40 || (m.fillScore >= 0.29 && ex >= 0.14);
+      }
+      return (
+        (m.fillScore >= 0.30 && ex >= 0.14) ||
+        (m.fillScore >= 0.55 && exMin >= 0.18)
+      );
+    })
+    .map((m) => m.label as T);
+
+  const lowCandidates = sorted
+    .filter((m) => m.fillScore >= MARKED_LOW && m.fillScore - baseline >= 0.08)
+    .map((m) => m.label as T);
+
+  if (
+    top1.fillScore < MARKED_LOW ||
+    (excess1 < 0.095 && (sorted.length > 2 ? top1.fillScore < 0.44 : top1.fillScore < 0.26))
+  ) {
     return {
       state: 'blank',
       value: null,
       candidates: [],
-      confidence: Number(Math.min(1, (MARKED_LOW - top1.fillScore) / MARKED_LOW + 0.5).toFixed(2)),
+      confidence: Number(
+        Math.min(1, Math.max(0.6, (0.14 - Math.min(0.14, Math.max(0, excess1))) / 0.14 + 0.65)).toFixed(2)
+      ),
       bubbles: measurements,
     };
   }
@@ -1425,12 +1976,18 @@ function sampleAndClassifyGroup<T extends string>(
   }
 
   const gap = top2 ? top1.fillScore - top2.fillScore : top1.fillScore;
+  const top2IsUnmarked =
+    !top2 ||
+    (excess2 < 0.10 && top2.fillScore < 0.42) ||
+    (gap >= 0.34 && top1.fillScore >= 0.62 && top2.fillScore < 0.42 && excess2 < 0.15);
+
   if (
     top1.fillScore >= MARKED_HIGH &&
+    excess1 >= MIN_EXCESS &&
     gap >= MIN_GAP &&
-    (!top2 || top2.fillScore < MARKED_LOW + 0.06)
+    top2IsUnmarked
   ) {
-    const conf = Math.max(0.55, Math.min(1, gap / 0.35));
+    const conf = Math.max(0.58, Math.min(1, gap / 0.32));
     return {
       state: 'selected',
       value: top1.label as T,
@@ -1447,7 +2004,7 @@ function sampleAndClassifyGroup<T extends string>(
     confidence: 0.35,
     bubbles: measurements,
     reason:
-      top1.fillScore < MARKED_HIGH
+      top1.fillScore < MARKED_HIGH || excess1 < MIN_EXCESS
         ? `Tô mờ ô ${top1.label} (${Math.round(top1.fillScore * 100)}%) — cần GV kiểm tra`
         : `Hai ô ${top1.label} & ${top2?.label} có độ đậm gần nhau — cần GV kiểm tra`,
   };

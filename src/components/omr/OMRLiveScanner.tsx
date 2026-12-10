@@ -125,6 +125,48 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     ]
   );
 
+  useEffect(() => {
+    if (
+      template.examCodes.length > 0 &&
+      !template.examCodes.some((v) => v.code === examCodeInput)
+    ) {
+      setExamCodeInput(template.examCodes[0].code);
+    }
+  }, [template.id, template.examCodes, examCodeInput]);
+
+  const resolveDisplayGeometry = (analysis: OMRScanAnalysis | null) => {
+    if (!analysis || (!analysis.detectedSchemaVersion && !analysis.detectedPart1Cols)) {
+      return geometry;
+    }
+    const currentCols: 2 | 4 | 5 =
+      geometry.part1Section.columnBoxes.length === 5
+        ? 5
+        : geometry.part1Section.columnBoxes.length === 2
+        ? 2
+        : 4;
+    const sameSchema =
+      !analysis.detectedSchemaVersion ||
+      analysis.detectedSchemaVersion === geometry.metaFlags.schemaVersion;
+    const sameCols =
+      !analysis.detectedPart1Cols || analysis.detectedPart1Cols === currentCols;
+    if (sameSchema && sameCols) {
+      return geometry;
+    }
+    return generateOMRSheetGeometry({
+      schemaVersion: analysis.detectedSchemaVersion ?? template.schemaVersion,
+      sbdDigits: template.sbdDigits,
+      examCodeDigits: template.examCodeDigits,
+      part1Count: template.part1Count,
+      part2Count: template.part2Count,
+      part3ShortCount: template.part3ShortCount,
+      includePart3Essay: template.includePart3Essay,
+      sheetLayout: {
+        ...(template.sheetLayout || {}),
+        part1Cols: analysis.detectedPart1Cols ?? template.sheetLayout?.part1Cols,
+      },
+    });
+  };
+
   // Load class student roster for auto SBD -> student name lookup
   useEffect(() => {
     if (!selectedClass || selectedClass === 'Khác') {
@@ -454,13 +496,19 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
             setLiveAnalysis(analysis);
 
             if (overlayCtx) {
+              const liveCode =
+                analysis.examCodeValue && !analysis.examCodeValue.includes('?')
+                  ? analysis.examCodeValue
+                  : examCodeInput;
+              const liveKey =
+                template.examCodes.find((v) => v.code === liveCode) || matchedKeyForLive;
               drawOMROverlayHUD(
                 overlayCtx,
                 overlay.width,
                 overlay.height,
                 analysis,
-                geometry,
-                matchedKeyForLive
+                resolveDisplayGeometry(analysis),
+                liveKey
               );
             }
 
@@ -506,7 +554,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
             overlay.width,
             overlay.height,
             lockedAnalysis,
-            geometry,
+            resolveDisplayGeometry(lockedAnalysis),
             matchedKeyForLive
           );
         }
@@ -520,7 +568,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       cancelled = true;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [cameraActive, lockedAnalysis, template, geometry, autoLockEnabled, matchedKeyForLive, selectedClass, graderName, classStudents]);
+  }, [cameraActive, lockedAnalysis, template, geometry, autoLockEnabled, matchedKeyForLive, examCodeInput, selectedClass, graderName, classStudents]);
 
   const handleManualSnapshot = () => {
     const video = videoRef.current;
@@ -764,7 +812,11 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </label>
           {activeAnalysis && (
             <span className="tabular-nums text-[11px] text-slate-500">
-              {activeAnalysis.processingMs} ms · Góc: {activeAnalysis.markerCentersFound}/4
+              {activeAnalysis.processingMs} ms · Góc:{' '}
+              {activeAnalysis.quadCorners
+                ? 4
+                : Math.min(4, activeAnalysis.markerCentersFound)}
+              /4
             </span>
           )}
         </div>

@@ -610,8 +610,10 @@ export function buildVariantKeyFromExam(
   const p2 = questions.filter((q) => q.type === 'true_false');
   const p3Short = questions.filter((q) => q.type === 'fill_blank');
 
-  // If code matches exam's own code, preserve original order; otherwise use deterministic seeded shuffle.
-  const useOriginalOrder = Boolean(exam.examCode && exam.examCode === code);
+  // If code matches exam's own code or trialCode, preserve original order; otherwise use deterministic seeded shuffle.
+  const useOriginalOrder = Boolean(
+    (exam.examCode && exam.examCode === code) || (exam.trialCode && exam.trialCode === code)
+  );
   const sP1 = useOriginalOrder ? p1 : shuffleWithSeed(p1, seed + 11);
   const sP2 = useOriginalOrder ? p2 : shuffleWithSeed(p2, seed + 37);
   const sP3Short = useOriginalOrder ? p3Short : shuffleWithSeed(p3Short, seed + 53);
