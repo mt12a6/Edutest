@@ -486,6 +486,7 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
       examCode: output.examCode,
       part1Edits: output.part1Edits,
       part2Edits: output.part2Edits,
+      part3ShortEdits: output.part3ShortEdits,
       part3Score: 0,
       notes: output.gradedRecord.notes || '',
       gradedRecord: output.gradedRecord,
@@ -806,7 +807,15 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
     patch: Partial<
       Pick<
         OMRBatchQueueItem,
-        'sbd' | 'studentName' | 'className' | 'examCode' | 'part1Edits' | 'part2Edits' | 'part3Score' | 'notes'
+        | 'sbd'
+        | 'studentName'
+        | 'className'
+        | 'examCode'
+        | 'part1Edits'
+        | 'part2Edits'
+        | 'part3ShortEdits'
+        | 'part3Score'
+        | 'notes'
       >
     >
   ) => {
@@ -827,6 +836,8 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
       examCode: nextItem.examCode || '__UNREADABLE__',
       part1Answers: nextItem.part1Edits,
       part2Answers: nextItem.part2Edits,
+      part3ShortAnswers: nextItem.part3ShortEdits,
+      part3ShortReadings: nextItem.analysis?.part3ShortReadings,
       part3EssayScore: nextItem.part3Score,
     });
 
@@ -848,10 +859,13 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
       examCode: nextItem.examCode || '---',
       part1Results: breakdown.part1Results,
       part2Results: breakdown.part2Results,
+      part3ShortResults: breakdown.part3ShortResults,
       part1Score: breakdown.part1Score,
       part1Max: breakdown.part1Max,
       part2Score: breakdown.part2Score,
       part2Max: breakdown.part2Max,
+      part3ShortScore: breakdown.part3ShortScore,
+      part3ShortMax: breakdown.part3ShortMax,
       part3EssayScore: breakdown.part3EssayScore,
       part3Max: breakdown.part3Max,
       totalScore: breakdown.totalScore,
@@ -1780,6 +1794,57 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                               );
                             })}
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Part III Short Answer Override Grid */}
+                {(template.part3ShortCount || 0) > 0 && inspectingItem.gradedRecord && (
+                  <div className="space-y-2">
+                    <div className="font-bold text-slate-800">
+                      Phần III: Trả lời ngắn ({inspectingItem.gradedRecord.part3ShortScore || 0}/
+                      {inspectingItem.gradedRecord.part3ShortMax || 0}đ)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[170px] overflow-y-auto pr-1">
+                      {(inspectingItem.gradedRecord.part3ShortResults || []).map((sr) => (
+                        <div
+                          key={`b-p3s-${sr.questionNumber}`}
+                          className={`p-2 rounded-xl border space-y-1 ${
+                            sr.status === 'correct'
+                              ? 'bg-emerald-50 border-emerald-200'
+                              : sr.status === 'wrong'
+                              ? 'bg-rose-50 border-rose-200'
+                              : sr.status === 'manual_pending' || sr.status === 'ambiguous' || sr.status === 'multiple'
+                              ? 'bg-amber-50 border-amber-300'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex justify-between font-bold text-[11px]">
+                            <span>Câu {sr.questionNumber}</span>
+                            <span className="opacity-80">
+                              {sr.status === 'correct'
+                                ? `Đúng (+${sr.earnedPoints}đ)`
+                                : sr.acceptableAnswers[0]
+                                ? `ĐA: ${sr.acceptableAnswers[0]}`
+                                : ''}
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            value={inspectingItem.part3ShortEdits?.[sr.questionNumber] ?? sr.enteredAnswer}
+                            onChange={(e) =>
+                              updateInspectingItemFields({
+                                part3ShortEdits: {
+                                  ...(inspectingItem.part3ShortEdits || {}),
+                                  [sr.questionNumber]: e.target.value,
+                                },
+                              })
+                            }
+                            placeholder="Trống"
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white font-mono font-bold text-[11px]"
+                          />
                         </div>
                       ))}
                     </div>

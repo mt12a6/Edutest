@@ -5,14 +5,41 @@ export type OMRSubKey = 'a' | 'b' | 'c' | 'd';
 export type OMRPart2ScoringMode = 'moet_2025' | 'equal';
 export type OMRSheetFontFamily = 'Arial' | 'Times New Roman';
 
+export type OMRShortAnswerDataType = 'integer' | 'negative' | 'decimal' | 'short_text' | 'pattern';
+export type OMRShortAnswerScoringMode = 'exact_key' | 'acceptable_list' | 'numeric_tolerance' | 'manual';
+
+export interface OMRShortAnswerKey {
+  acceptableAnswers: string[];
+  dataType?: OMRShortAnswerDataType;
+  scoringMode?: OMRShortAnswerScoringMode;
+  maxChars?: number;
+  tolerance?: number;
+  caseSensitive?: boolean;
+  points?: number;
+}
+
+export interface OMRSheetLayoutConfig {
+  paperSize?: 'A4' | 'A5';
+  style?: 'minimal' | 'standard';
+  density?: 'compact' | 'comfortable';
+  part1Cols?: 2 | 4 | 5;
+  shortBoxChars?: number;
+  showEssaySection?: boolean;
+  showScoreBox?: boolean;
+  showSignature?: boolean;
+  showBubbleGuide?: boolean;
+}
+
 export interface OMRKeyVariant {
   code: string; // e.g. '101', '102', '103'
   part1Keys: Record<number, OMROptionLetter>; // 1..part1Count -> 'A'|'B'|'C'|'D'
   part2Keys: Record<number, Record<OMRSubKey, OMRTrueFalseValue>>; // 1..part2Count -> { a: 'Đ'|'S', ... }
+  part3ShortKeys?: Record<number, OMRShortAnswerKey>; // 1..part3ShortCount -> short answer config
 }
 
 export interface OMRTemplateConfig {
   id: string;
+  schemaVersion?: 1 | 2;
   title: string;
   schoolName: string;
   subjectName: string;
@@ -26,9 +53,12 @@ export interface OMRTemplateConfig {
   part2Count: number; // 0..8
   part2TotalScore: number; // e.g. 4.0 or 0.0
   part2ScoringMode: OMRPart2ScoringMode;
+  part3ShortCount?: number; // 0..8
+  part3ShortTotalScore?: number; // e.g. 3.0 or 0.0
   includePart3Essay: boolean;
   part3MaxScore: number; // e.g. 0..10
   essayPromptNote?: string;
+  sheetLayout?: OMRSheetLayoutConfig;
   examCodes: OMRKeyVariant[];
   createdBy?: string;
   createdAt: string;
@@ -90,6 +120,29 @@ export interface OMRPart2QuestionResult {
   hasAmbiguousOrMultiple: boolean;
 }
 
+export interface OMRPart3ShortReading {
+  questionNumber: number;
+  columns: OMRRowReading<string>[]; // per character column ('-', '.', '0'..'9')
+  recognizedText: string; // e.g. '-12.5' or '' if blank
+  rawChars: string[];
+  state: OMRCellReadState;
+  confidence: number;
+  needsManualReview: boolean;
+  reason?: string;
+}
+
+export interface OMRPart3ShortQuestionResult {
+  questionNumber: number;
+  reading: OMRPart3ShortReading;
+  enteredAnswer: string;
+  acceptableAnswers: string[];
+  dataType?: OMRShortAnswerDataType;
+  scoringMode?: OMRShortAnswerScoringMode;
+  status: 'correct' | 'wrong' | 'blank' | 'ambiguous' | 'multiple' | 'manual_pending' | 'no_key';
+  earnedPoints: number;
+  maxPoints: number;
+}
+
 export interface OMRImageQuality {
   meanBrightness: number; // 0..255
   contrastSpread: number; // stddev / range
@@ -104,7 +157,7 @@ export interface OMRImageQuality {
 
 export interface OMRScanAnalysis {
   detected: boolean;
-  orientation: '0' | '180';
+  orientation: '0' | '90' | '180' | '270';
   imageWidth: number;
   imageHeight: number;
   quadCorners: Array<{ x: number; y: number }> | null; // TL, TR, BR, BL in source frame coords
@@ -118,6 +171,7 @@ export interface OMRScanAnalysis {
   examCodeNeedsReview: boolean;
   part1Readings: Record<number, OMRRowReading<OMROptionLetter>>;
   part2Readings: Record<number, Record<OMRSubKey, OMRRowReading<OMRTrueFalseValue>>>;
+  part3ShortReadings?: Record<number, OMRPart3ShortReading>;
   warpedPreviewDataUrl?: string; // canonical 1000x1414 rectified preview or compressed original
   annotatedOverlayDataUrl?: string;
   failureReason?: string;
@@ -135,10 +189,13 @@ export interface OMRGradedRecord {
   examCode: string;
   part1Results: OMRPart1QuestionResult[];
   part2Results: OMRPart2QuestionResult[];
+  part3ShortResults?: OMRPart3ShortQuestionResult[];
   part1Score: number;
   part1Max: number;
   part2Score: number;
   part2Max: number;
+  part3ShortScore?: number;
+  part3ShortMax?: number;
   part3EssayScore: number;
   part3Max: number;
   totalScore: number;
@@ -200,6 +257,7 @@ export interface OMRBatchQueueItem {
   examCode: string;
   part1Edits: Record<number, OMROptionLetter | null>;
   part2Edits: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>;
+  part3ShortEdits?: Record<number, string>;
   part3Score: number;
   notes: string;
   gradedRecord?: OMRGradedRecord;

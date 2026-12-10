@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { OMRTemplateConfig } from '../../types/omr';
-import { generateOMRSheetGeometry } from '../../utils/omrSheetSpec';
+import { generateOMRSheetGeometry, SHORT_ANSWER_BUBBLE_CHARS } from '../../utils/omrSheetSpec';
 
 export interface OMRSheetPrefill {
   studentName?: string;
@@ -32,6 +32,9 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         part1Count: template.part1Count,
         part2Count: template.part2Count,
         includePart3Essay: template.includePart3Essay,
+        schemaVersion: template.schemaVersion,
+        part3ShortCount: template.part3ShortCount,
+        sheetLayout: template.sheetLayout,
       }),
     [
       template.sbdDigits,
@@ -39,6 +42,9 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       template.part1Count,
       template.part2Count,
       template.includePart3Essay,
+      template.schemaVersion,
+      template.part3ShortCount,
+      template.sheetLayout,
     ]
   );
 
@@ -92,6 +98,30 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
     return lines;
   }, [geom.part3Section]);
 
+  const paperSize = geom.metaFlags.paperSize;
+  const isCompactHeader = geom.headerBox.h <= 54;
+  const headerLine1Y = geom.headerBox.y + (isCompactHeader ? 20 : 24);
+  const headerLine2Y = geom.headerBox.y + (isCompactHeader ? 40 : 47);
+
+  const summaryParts: string[] = [];
+  if (template.part1Count > 0) summaryParts.push(`P.I: ${template.part1Count} câu`);
+  if (template.part2Count > 0) summaryParts.push(`P.II: ${template.part2Count} câu Đ/S`);
+  if ((template.part3ShortCount || 0) > 0) {
+    summaryParts.push(`P.III: ${template.part3ShortCount} câu TL ngắn`);
+  }
+  if (geom.part3Section.visible) {
+    summaryParts.push(
+      `${geom.metaFlags.essaySectionLabel === 'PHẦN IV' ? 'P.IV' : 'P.III'}: Tự luận`
+    );
+  }
+
+  const scoreLabels =
+    (template.part3ShortCount || 0) > 0 && geom.part3Section.visible
+      ? ['ĐIỂM P.I', 'ĐIỂM P.II', 'TL NGẮN', 'TỰ LUẬN', 'TỔNG ĐIỂM']
+      : (template.part3ShortCount || 0) > 0
+      ? ['ĐIỂM P.I', 'ĐIỂM P.II', 'ĐIỂM TL NGẮN', 'TỔNG ĐIỂM']
+      : ['ĐIỂM PHẦN I', 'ĐIỂM PHẦN II', 'ĐIỂM TỰ LUẬN', 'TỔNG ĐIỂM'];
+
   return (
     <svg
       viewBox={`0 0 ${geom.width} ${geom.height}`}
@@ -99,11 +129,16 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       className={className}
       style={
         forPrint
-          ? { width: '210mm', height: '297mm', display: 'block', background: '#ffffff' }
+          ? {
+              width: paperSize === 'A5' ? '148mm' : '210mm',
+              height: paperSize === 'A5' ? '210mm' : '297mm',
+              display: 'block',
+              background: '#ffffff',
+            }
           : { width: '100%', height: 'auto', display: 'block', background: '#ffffff' }
       }
     >
-      {/* Pure white A4 background */}
+      {/* Pure white canonical background */}
       <rect x={0} y={0} width={geom.width} height={geom.height} fill="#ffffff" />
 
       {/* 4 Nested Bullseye Fiducial Anchors */}
@@ -129,7 +164,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fill="#475569"
         fontFamily={fontStack}
       >
-        PHIẾU OMR CHUẨN A4 · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP
+        PHIẾU OMR CHUẨN {paperSize} · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP
       </text>
 
       {/* Top Header Banner */}
@@ -145,8 +180,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       />
       <text
         x={geom.headerBox.x + 16}
-        y={geom.headerBox.y + 24}
-        fontSize={13}
+        y={headerLine1Y}
+        fontSize={isCompactHeader ? 12 : 13}
         fontWeight={800}
         fill="#0f172a"
         fontFamily={fontStack}
@@ -155,8 +190,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       </text>
       <text
         x={geom.headerBox.x + 16}
-        y={geom.headerBox.y + 47}
-        fontSize={16}
+        y={headerLine2Y}
+        fontSize={isCompactHeader ? 14.5 : 16}
         fontWeight={900}
         fill="#0f172a"
         fontFamily={fontStack}
@@ -165,8 +200,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       </text>
       <text
         x={geom.headerBox.x + geom.headerBox.w - 16}
-        y={geom.headerBox.y + 24}
-        fontSize={12}
+        y={headerLine1Y}
+        fontSize={11.5}
         fontWeight={700}
         fill="#334155"
         textAnchor="end"
@@ -176,15 +211,14 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       </text>
       <text
         x={geom.headerBox.x + geom.headerBox.w - 16}
-        y={geom.headerBox.y + 47}
-        fontSize={11}
+        y={headerLine2Y}
+        fontSize={10.5}
         fontWeight={600}
         fill="#475569"
         textAnchor="end"
         fontFamily={fontStack}
       >
-        P.I: {template.part1Count} câu · P.II: {template.part2Count} câu Đ/S
-        {template.includePart3Essay ? ' · P.III: Tự luận' : ''}
+        {summaryParts.join(' · ')}
       </text>
 
       {/* Student Information Box */}
@@ -217,138 +251,214 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         THÔNG TIN THÍ SINH
       </text>
 
-      <text
-        x={geom.studentInfoBox.x + 14}
-        y={geom.studentInfoBox.y + 52}
-        fontSize={12.5}
-        fontWeight={600}
-        fill="#1e293b"
-        fontFamily={fontStack}
-      >
-        Họ và tên: {prefill?.studentName || '..............................................................................'}
-      </text>
-      <text
-        x={geom.studentInfoBox.x + 14}
-        y={geom.studentInfoBox.y + 82}
-        fontSize={12.5}
-        fontWeight={600}
-        fill="#1e293b"
-        fontFamily={fontStack}
-      >
-        Lớp: {prefill?.className || '....................'}     Phòng thi: ..............     Ngày: ....../....../20....
-      </text>
-      <text
-        x={geom.studentInfoBox.x + 14}
-        y={geom.studentInfoBox.y + 112}
-        fontSize={12}
-        fontWeight={600}
-        fill="#334155"
-        fontFamily={fontStack}
-      >
-        Chữ ký thí sinh: .............................   Giám thị coi thi: .............................
-      </text>
+      {(() => {
+        const isTallMinimal = !geom.metaFlags.showScoreBox && geom.studentInfoBox.h >= 220;
+        const nameY = geom.studentInfoBox.y + (isTallMinimal ? 58 : 52);
+        const classY = geom.studentInfoBox.y + (isTallMinimal ? 96 : 82);
+        const sigY = geom.studentInfoBox.y + (isTallMinimal ? 136 : 112);
+        const guideDividerY =
+          geom.studentInfoBox.y +
+          (isTallMinimal
+            ? geom.studentInfoBox.h - 46
+            : geom.metaFlags.showSignature
+            ? 126
+            : 102);
+        const guideY = guideDividerY + 18;
 
-      {/* Bubble filling rule guide */}
-      <line
-        x1={geom.studentInfoBox.x + 12}
-        y1={geom.studentInfoBox.y + 126}
-        x2={geom.studentInfoBox.x + geom.studentInfoBox.w - 12}
-        y2={geom.studentInfoBox.y + 126}
-        stroke="#cbd5e1"
-        strokeWidth={1}
-      />
-      <circle cx={geom.studentInfoBox.x + 26} cy={geom.studentInfoBox.y + 144} r={7.5} fill="#0f172a" />
-      <text
-        x={geom.studentInfoBox.x + 40}
-        y={geom.studentInfoBox.y + 148}
-        fontSize={10.5}
-        fontWeight={700}
-        fill="#0f172a"
-        fontFamily={fontStack}
-      >
-        Tô kín đậm hết ô tròn (bút chì 2B hoặc bút mực đậm)
-      </text>
-      <circle
-        cx={geom.studentInfoBox.x + 332}
-        cy={geom.studentInfoBox.y + 144}
-        r={7.5}
-        fill="#ffffff"
-        stroke="#334155"
-        strokeWidth={1.4}
-      />
-      <path
-        d={`M ${geom.studentInfoBox.x + 327} ${geom.studentInfoBox.y + 139} L ${geom.studentInfoBox.x + 337} ${geom.studentInfoBox.y + 149} M ${geom.studentInfoBox.x + 337} ${geom.studentInfoBox.y + 139} L ${geom.studentInfoBox.x + 327} ${geom.studentInfoBox.y + 149}`}
-        stroke="#dc2626"
-        strokeWidth={1.6}
-      />
-      <text
-        x={geom.studentInfoBox.x + 345}
-        y={geom.studentInfoBox.y + 148}
-        fontSize={10.5}
-        fontWeight={600}
-        fill="#475569"
-        fontFamily={fontStack}
-      >
-        Không gạch chéo / tô mờ
-      </text>
-
-      {/* Teacher Score Summary Box */}
-      <rect
-        x={geom.scoreBox.x}
-        y={geom.scoreBox.y}
-        width={geom.scoreBox.w}
-        height={geom.scoreBox.h}
-        rx={6}
-        fill="#ffffff"
-        stroke="#0f172a"
-        strokeWidth={1.4}
-      />
-      <line
-        x1={geom.scoreBox.x}
-        y1={geom.scoreBox.y + 26}
-        x2={geom.scoreBox.x + geom.scoreBox.w}
-        y2={geom.scoreBox.y + 26}
-        stroke="#0f172a"
-        strokeWidth={1.1}
-      />
-      {/* 4 vertical sub-columns for score recording */}
-      {[1, 2, 3].map((k) => {
-        const vx = geom.scoreBox.x + (geom.scoreBox.w / 4) * k;
         return (
-          <line
-            key={`sc-div-${k}`}
-            x1={vx}
-            y1={geom.scoreBox.y}
-            x2={vx}
-            y2={geom.scoreBox.y + geom.scoreBox.h}
-            stroke="#94a3b8"
-            strokeWidth={1}
-          />
+          <>
+            <text
+              x={geom.studentInfoBox.x + 14}
+              y={nameY}
+              fontSize={12.5}
+              fontWeight={600}
+              fill="#1e293b"
+              fontFamily={fontStack}
+            >
+              Họ và tên:{' '}
+              {prefill?.studentName ||
+                '..............................................................................'}
+            </text>
+            <text
+              x={geom.studentInfoBox.x + 14}
+              y={classY}
+              fontSize={12.5}
+              fontWeight={600}
+              fill="#1e293b"
+              fontFamily={fontStack}
+            >
+              Lớp: {prefill?.className || '....................'}     Phòng thi: ..............     Ngày: ....../....../20....
+            </text>
+
+            {isTallMinimal && !geom.metaFlags.showSignature && (
+              <>
+                <text
+                  x={geom.studentInfoBox.x + 14}
+                  y={geom.studentInfoBox.y + 134}
+                  fontSize={12}
+                  fontWeight={600}
+                  fill="#334155"
+                  fontFamily={fontStack}
+                >
+                  Kỳ kiểm tra: {(template.title || 'Đánh giá định kỳ').slice(0, 44)}
+                </text>
+                <text
+                  x={geom.studentInfoBox.x + 14}
+                  y={geom.studentInfoBox.y + 168}
+                  fontSize={11.5}
+                  fontWeight={600}
+                  fill="#475569"
+                  fontFamily={fontStack}
+                >
+                  Ghi chú thí sinh: .......................................................................
+                </text>
+              </>
+            )}
+
+            {geom.metaFlags.showSignature && (
+              <text
+                x={geom.studentInfoBox.x + 14}
+                y={sigY}
+                fontSize={12}
+                fontWeight={600}
+                fill="#334155"
+                fontFamily={fontStack}
+              >
+                Chữ ký thí sinh: .............................   Giám thị coi thi: .............................
+              </text>
+            )}
+
+            {geom.metaFlags.showBubbleGuide ? (
+              <>
+                <line
+                  x1={geom.studentInfoBox.x + 12}
+                  y1={guideDividerY}
+                  x2={geom.studentInfoBox.x + geom.studentInfoBox.w - 12}
+                  y2={guideDividerY}
+                  stroke="#cbd5e1"
+                  strokeWidth={1}
+                />
+                <circle
+                  cx={geom.studentInfoBox.x + 26}
+                  cy={guideY}
+                  r={7.5}
+                  fill="#0f172a"
+                />
+                <text
+                  x={geom.studentInfoBox.x + 40}
+                  y={guideY + 4}
+                  fontSize={10.5}
+                  fontWeight={700}
+                  fill="#0f172a"
+                  fontFamily={fontStack}
+                >
+                  Tô kín đậm hết ô tròn (bút chì 2B hoặc bút mực đậm)
+                </text>
+                <circle
+                  cx={geom.studentInfoBox.x + 332}
+                  cy={guideY}
+                  r={7.5}
+                  fill="#ffffff"
+                  stroke="#334155"
+                  strokeWidth={1.4}
+                />
+                <path
+                  d={`M ${geom.studentInfoBox.x + 327} ${guideY - 5} L ${
+                    geom.studentInfoBox.x + 337
+                  } ${guideY + 5} M ${geom.studentInfoBox.x + 337} ${guideY - 5} L ${
+                    geom.studentInfoBox.x + 327
+                  } ${guideY + 5}`}
+                  stroke="#dc2626"
+                  strokeWidth={1.6}
+                />
+                <text
+                  x={geom.studentInfoBox.x + 345}
+                  y={guideY + 4}
+                  fontSize={10.5}
+                  fontWeight={600}
+                  fill="#475569"
+                  fontFamily={fontStack}
+                >
+                  Không gạch chéo / tô mờ
+                </text>
+              </>
+            ) : (
+              <text
+                x={geom.studentInfoBox.x + 14}
+                y={geom.studentInfoBox.y + geom.studentInfoBox.h - 14}
+                fontSize={10}
+                fontWeight={600}
+                fill="#64748b"
+                fontFamily={fontStack}
+              >
+                Lưu ý: Tô kín đậm hết ô tròn (SBD, Mã đề, Đáp án). Không đánh dấu (X), không tẩy xóa rách giấy.
+              </text>
+            )}
+          </>
         );
-      })}
-      {['ĐIỂM PHẦN I', 'ĐIỂM PHẦN II', 'ĐIỂM TỰ LUẬN', 'TỔNG ĐIỂM'].map((lbl, idx) => (
-        <text
-          key={lbl}
-          x={geom.scoreBox.x + (geom.scoreBox.w / 4) * (idx + 0.5)}
-          y={geom.scoreBox.y + 17}
-          fontSize={10}
-          fontWeight={800}
-          fill="#0f172a"
-          textAnchor="middle"
-          fontFamily={fontStack}
-        >
-          {lbl}
-        </text>
-      ))}
-      <text
-        x={geom.scoreBox.x + 10}
-        y={geom.scoreBox.y + 88}
-        fontSize={9}
-        fill="#64748b"
-        fontFamily={fontStack}
-      >
-        (Phần dành cho Giám khảo / Máy chấm OMR ghi điểm)
-      </text>
+      })()}
+
+      {/* Teacher Score Summary Box (optional in Adaptive v2) */}
+      {geom.metaFlags.showScoreBox && geom.scoreBox.h > 0 && (
+        <g>
+          <rect
+            x={geom.scoreBox.x}
+            y={geom.scoreBox.y}
+            width={geom.scoreBox.w}
+            height={geom.scoreBox.h}
+            rx={6}
+            fill="#ffffff"
+            stroke="#0f172a"
+            strokeWidth={1.4}
+          />
+          <line
+            x1={geom.scoreBox.x}
+            y1={geom.scoreBox.y + 26}
+            x2={geom.scoreBox.x + geom.scoreBox.w}
+            y2={geom.scoreBox.y + 26}
+            stroke="#0f172a"
+            strokeWidth={1.1}
+          />
+          {Array.from({ length: scoreLabels.length - 1 }).map((_, idx) => {
+            const k = idx + 1;
+            const vx = geom.scoreBox.x + (geom.scoreBox.w / scoreLabels.length) * k;
+            return (
+              <line
+                key={`sc-div-${k}`}
+                x1={vx}
+                y1={geom.scoreBox.y}
+                x2={vx}
+                y2={geom.scoreBox.y + geom.scoreBox.h}
+                stroke="#94a3b8"
+                strokeWidth={1}
+              />
+            );
+          })}
+          {scoreLabels.map((lbl, idx) => (
+            <text
+              key={lbl}
+              x={geom.scoreBox.x + (geom.scoreBox.w / scoreLabels.length) * (idx + 0.5)}
+              y={geom.scoreBox.y + 17}
+              fontSize={scoreLabels.length === 5 ? 9.2 : 10}
+              fontWeight={800}
+              fill="#0f172a"
+              textAnchor="middle"
+              fontFamily={fontStack}
+            >
+              {lbl}
+            </text>
+          ))}
+          <text
+            x={geom.scoreBox.x + 10}
+            y={geom.scoreBox.y + geom.scoreBox.h - 10}
+            fontSize={9}
+            fill="#64748b"
+            fontFamily={fontStack}
+          >
+            (Phần dành cho Giám khảo / Máy chấm OMR ghi điểm)
+          </text>
+        </g>
+      )}
 
       {/* SBD Grid */}
       <rect
@@ -748,7 +858,120 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         </g>
       )}
 
-      {/* ==================== PART III: ESSAY ZONE ==================== */}
+      {/* ==================== PART III: SHORT ANSWER MATRIX ==================== */}
+      {geom.part3ShortSection.visible && (
+        <g>
+          <text
+            x={geom.part3ShortSection.boxX}
+            y={geom.part3ShortSection.boxY + 18}
+            fontSize={12.5}
+            fontWeight={900}
+            fill="#0f172a"
+            fontFamily={fontStack}
+          >
+            PHẦN III. Câu trắc nghiệm trả lời ngắn (Tô dấu &apos;-&apos;, &apos;.&apos;, hoặc chữ số 0–9 vào từng cột)
+          </text>
+
+          {geom.part3ShortSection.blocks.map((block) => {
+            const firstCol = block.columns[0];
+            return (
+              <g key={`p3s-blk-${block.questionNumber}`}>
+                <rect
+                  x={block.boxX}
+                  y={block.boxY}
+                  width={block.boxW}
+                  height={block.boxH}
+                  rx={5}
+                  fill="#ffffff"
+                  stroke="#0f172a"
+                  strokeWidth={1.35}
+                />
+                <rect
+                  x={block.boxX}
+                  y={block.boxY}
+                  width={block.boxW}
+                  height={18}
+                  rx={4}
+                  fill="#f1f5f9"
+                  stroke="#0f172a"
+                  strokeWidth={0.95}
+                />
+                <text
+                  x={block.boxX + block.boxW / 2}
+                  y={block.boxY + 13}
+                  fontSize={10.5}
+                  fontWeight={900}
+                  fill="#0f172a"
+                  textAnchor="middle"
+                  fontFamily={fontStack}
+                >
+                  Câu {block.questionNumber}
+                </text>
+
+                {/* Row gutter character labels */}
+                {firstCol &&
+                  SHORT_ANSWER_BUBBLE_CHARS.map((ch, rIdx) => {
+                    const b = firstCol.bubbles[rIdx];
+                    if (!b) return null;
+                    return (
+                      <text
+                        key={`p3s-gl-${block.questionNumber}-${ch}`}
+                        x={block.boxX + 14}
+                        y={b.cy + 3}
+                        fontSize={8.5}
+                        fontWeight={700}
+                        fill="#475569"
+                        textAnchor="middle"
+                        fontFamily={fontStack}
+                      >
+                        {ch === '.' ? ',' : ch}
+                      </text>
+                    );
+                  })}
+
+                {block.columns.map((col) => (
+                  <g key={`p3s-c-${block.questionNumber}-${col.charIndex}`}>
+                    <rect
+                      x={col.boxX}
+                      y={block.charBoxY}
+                      width={block.charBoxW}
+                      height={block.charBoxH}
+                      fill="#f8fafc"
+                      stroke="#475569"
+                      strokeWidth={0.95}
+                    />
+                    {col.bubbles.map((b) => (
+                      <g key={`p3s-b-${block.questionNumber}-${col.charIndex}-${b.label}`}>
+                        <circle
+                          cx={b.cx}
+                          cy={b.cy}
+                          r={b.r}
+                          fill="#ffffff"
+                          stroke="#1e293b"
+                          strokeWidth={1.15}
+                        />
+                        <text
+                          x={b.cx}
+                          y={b.cy + 2.7}
+                          fontSize={b.r >= 5.5 ? 7.6 : 6.9}
+                          fontWeight={600}
+                          fill="#7f8ea3"
+                          textAnchor="middle"
+                          fontFamily={fontStack}
+                        >
+                          {b.label}
+                        </text>
+                      </g>
+                    ))}
+                  </g>
+                ))}
+              </g>
+            );
+          })}
+        </g>
+      )}
+
+      {/* ==================== ESSAY ZONE (PHẦN III hoặc PHẦN IV) ==================== */}
       {geom.part3Section.visible && (
         <g>
           <rect
@@ -779,7 +1002,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             fill="#0f172a"
             fontFamily={fontStack}
           >
-            PHẦN III. TỰ LUẬN (Thí sinh làm bài trực tiếp vào phần giấy dưới đây)
+            {geom.metaFlags.essaySectionLabel}. TỰ LUẬN (Thí sinh làm bài trực tiếp vào phần giấy dưới đây)
           </text>
           {essayLines.map((ly, idx) => (
             <line

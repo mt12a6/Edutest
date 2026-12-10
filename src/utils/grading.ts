@@ -1,4 +1,4 @@
-import { Question, Exam, TrueFalseItem } from '../types';
+import { Question, Exam, ShortAnswerConfig, TrueFalseItem } from '../types';
 
 /**
  * Normalizes text for comparison:
@@ -84,85 +84,139 @@ export function isMultipleChoiceCorrect(
   return false;
 }
 
+export interface ShortAnswerEvaluationResult {
+  isCorrect: boolean;
+  needsManualReview: boolean;
+  matchedCandidate?: string;
+  normalizedStudentAnswer: string;
+}
+
 /**
- * Robustly checks if a Fill-in-the-blank / Short answer is correct.
- * Handles:
- * - Comma vs Dot decimal separators (3.5 === 3,5)
- * - Numeric equivalence (3.50 === 3.5)
- * - Fractions (7/2 === 3.5)
- * - Prefixes like 'x = 3', 'Đáp số: 3'
- * - Mathematical formatting: spaces around operators
+ * Evaluates a Short Answer ("Trả lời ngắn" / fill_blank) response cleanly according to scoringMode & dataType.
+ * Separates raw answer normalization from rule-based grading.
  */
-export function isFillBlankCorrect(
+export function evaluateShortAnswer(
   studentAns: any,
-  acceptableAnswers?: string[],
-  correctOption?: string,
-  sampleAnswer?: string
-): boolean {
-  if (studentAns === undefined || studentAns === null || studentAns === '') return false;
+  params: {
+    acceptableAnswers?: string[];
+    correctOption?: string;
+    sampleAnswer?: string;
+    shortAnswerConfig?: ShortAnswerConfig;
+  }
+): ShortAnswerEvaluationResult {
+  if (studentAns === undefined || studentAns === null || studentAns === '') {
+    return { isCorrect: false, needsManualReview: false, normalizedStudentAnswer: '' };
+  }
 
   const rawStudent = String(studentAns).trim();
-  if (!rawStudent) return false;
+  if (!rawStudent) {
+    return { isCorrect: false, needsManualReview: false, normalizedStudentAnswer: '' };
+  }
+
+  const cfg = params.shortAnswerConfig;
+  const scoringMode = cfg?.scoringMode || 'acceptable_list';
+  const caseSensitive = Boolean(cfg?.caseSensitive);
+  const tolerance =
+    scoringMode === 'numeric_tolerance'
+      ? Math.max(0, Number(cfg?.tolerance ?? 0.01))
+      : 0.00001;
 
   const cleanVal = (val: string) => {
-    return val
+    let s = val
       .trim()
-      .toLowerCase()
       .replace(/[\$\`]/g, '')
-      .replace(/^(đáp số|kết quả|đáp án|nghiệm|x\s*=|y\s*=|z\s*=|k\s*=)\s*[:.\-–]?\s*/i, '')
-      .replace(/\s+/g, '');
+      .replace(/^(đáp số|kết quả|đáp án|nghiệm|x\s*=|y\s*=|z\s*=|k\s*=)\s*[:.\-–]?\s*/i, '');
+    if (!caseSensitive) s = s.toLowerCase();
+    return cfg?.dataType === 'short_text' ? s.replace(/\s+/g, ' ').trim() : s.replace(/\s+/g, '');
   };
 
   const normStudent = cleanVal(rawStudent);
+
+  if (scoringMode === 'manual') {
+    return {
+      isCorrect: false,
+      needsManualReview: true,
+      normalizedStudentAnswer: normStudent,
+    };
+  }
+
+  const candidates: string[] = [];
+  if (Array.isArray(params.acceptableAnswers)) {
+    candidates.push(...params.acceptableAnswers);
+  }
+  if (params.correctOption) candidates.push(params.correctOption);
+  if (params.sampleAnswer) candidates.push(params.sampleAnswer);
+
+  const nonEmptyCandidates = candidates.map((c) => String(c || '').trim()).filter(Boolean);
+  if (nonEmptyCandidates.length === 0) {
+    return { isCorrect: false, needsManualReview: false, normalizedStudentAnswer: normStudent };
+  }
+
+  // Exact key mode uses only the primary key (first non-empty answer)
+  const targetCandidates =
+    scoringMode === 'exact_key' ? [nonEmptyCandidates[0]] : nonEmptyCandidates;
+
   const studentComma = normStudent.includes('.') ? normStudent.replace('.', ',') : normStudent;
   const studentDot = normStudent.includes(',') ? normStudent.replace(',', '.') : normStudent;
-
-  // Build list of candidate answers
-  const candidates: string[] = [];
-  if (Array.isArray(acceptableAnswers)) {
-    candidates.push(...acceptableAnswers);
-  }
-  if (correctOption) candidates.push(correctOption);
-  if (sampleAnswer) candidates.push(sampleAnswer);
-
-  if (candidates.length === 0) return false;
-
   const studentNum = Number(studentDot);
   const isStudentNumeric = !isNaN(studentNum) && normStudent !== '';
 
-  return candidates.some(cand => {
-    if (!cand) return false;
-    const normCand = cleanVal(String(cand));
-    if (!normCand) return false;
+  for (const cand of targetCandidates) {
+    const normCand = cleanVal(cand);
+    if (!normCand) continue;
 
-    // String matches
-    if (normCand === normStudent || normCand === studentComma || normCand === studentDot) {
-      return true;
+    if (cfg?.dataType === 'integer') {
+      const sInt = Number(studentDot);
+      const cInt = Number(normCand.replace(',', '.'));
+      if (!isNaN(sInt) && !isNaN(cInt) && Number.isInteger(sInt) && sInt === cInt) {
+        return { isCorrect: true, needsManualReview: false, matchedCandidate: cand, normalizedStudentAnswer: normStudent };
+      }
     }
 
-    // Numeric match
-    if (isStudentNumeric) {
+    if (normCand === normStudent || (cfg?.dataType !== 'short_text' && (normCand === studentComma || normCand === studentDot))) {
+      return { isCorrect: true, needsManualReview: false, matchedCandidate: cand, normalizedStudentAnswer: normStudent };
+    }
+
+    if (isStudentNumeric && cfg?.dataType !== 'short_text') {
       const candDot = normCand.includes(',') ? normCand.replace(',', '.') : normCand;
       const candNum = Number(candDot);
-      if (!isNaN(candNum) && Math.abs(studentNum - candNum) < 0.00001) {
-        return true;
+      if (!isNaN(candNum) && Math.abs(studentNum - candNum) <= tolerance) {
+        return { isCorrect: true, needsManualReview: false, matchedCandidate: cand, normalizedStudentAnswer: normStudent };
       }
 
-      // Fraction match e.g. 7/2 vs 3.5
       if (normCand.includes('/')) {
         const parts = normCand.split('/');
         if (parts.length === 2) {
           const num = Number(parts[0]);
           const den = Number(parts[1]);
-          if (!isNaN(num) && !isNaN(den) && den !== 0 && Math.abs(studentNum - (num / den)) < 0.00001) {
-            return true;
+          if (!isNaN(num) && !isNaN(den) && den !== 0 && Math.abs(studentNum - num / den) <= tolerance) {
+            return { isCorrect: true, needsManualReview: false, matchedCandidate: cand, normalizedStudentAnswer: normStudent };
           }
         }
       }
     }
+  }
 
-    return false;
-  });
+  return { isCorrect: false, needsManualReview: false, normalizedStudentAnswer: normStudent };
+}
+
+/**
+ * Robustly checks if a Fill-in-the-blank / Short answer is correct.
+ * Preserves existing 4-arg signature while supporting optional ShortAnswerConfig.
+ */
+export function isFillBlankCorrect(
+  studentAns: any,
+  acceptableAnswers?: string[],
+  correctOption?: string,
+  sampleAnswer?: string,
+  shortAnswerConfig?: ShortAnswerConfig
+): boolean {
+  return evaluateShortAnswer(studentAns, {
+    acceptableAnswers,
+    correctOption,
+    sampleAnswer,
+    shortAnswerConfig,
+  }).isCorrect;
 }
 
 /**
@@ -253,7 +307,13 @@ export function isQuestionCorrect(q: Question, studentAnswers: Record<string, an
   }
 
   if (qType === 'fill_blank') {
-    return isFillBlankCorrect(studentChoice, q.acceptableAnswers, q.correctOption, q.sampleAnswer);
+    return isFillBlankCorrect(
+      studentChoice,
+      q.acceptableAnswers,
+      q.correctOption,
+      q.sampleAnswer,
+      q.shortAnswerConfig
+    );
   }
 
   if (qType === 'essay') {
@@ -471,13 +531,22 @@ export function calculateExamSubmissionBreakdown(
         };
       }
     } else if (qType === 'fill_blank') {
-      const isCorrect = isFillBlankCorrect(
-        studentAns,
-        q.acceptableAnswers,
-        q.correctOption,
-        q.sampleAnswer
-      );
-      if (isCorrect) {
+      const shortRes = evaluateShortAnswer(studentAns, {
+        acceptableAnswers: q.acceptableAnswers,
+        correctOption: q.correctOption,
+        sampleAnswer: q.sampleAnswer,
+        shortAnswerConfig: q.shortAnswerConfig,
+      });
+      if (shortRes.needsManualReview) {
+        hasPendingEssay = true;
+        questionScores[q.id] = {
+          earned: 0,
+          max: qWeight,
+          isCorrect: false,
+          isAnswered: true,
+          status: 'pending'
+        };
+      } else if (shortRes.isCorrect) {
         p.earnedPoints += qWeight;
         p.correctCount += 1;
         totalCorrect += 1;

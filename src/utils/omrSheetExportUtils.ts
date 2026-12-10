@@ -21,7 +21,7 @@ import {
 } from 'docx';
 import { OMRGradedRecord, OMRTemplateConfig } from '../types/omr';
 import { OMRSheetPrefill, OMRSheetSvg } from '../components/omr/OMRSheetSvg';
-import { generateOMRSheetGeometry } from './omrSheetSpec';
+import { generateOMRSheetGeometry, SHORT_ANSWER_BUBBLE_CHARS } from './omrSheetSpec';
 
 function sanitizeFileSlug(text: string): string {
   return (text || 'Phieu_OMR')
@@ -90,16 +90,21 @@ export async function exportOMRSheetToPdf(
   onProgress?: (current: number, total: number) => void
 ): Promise<void> {
   const targetPages = pages.length > 0 ? pages : [{}];
+  const paperSize = template.sheetLayout?.paperSize || 'A4';
+  const pdfFormat = paperSize === 'A5' ? 'a5' : 'a4';
+  const pageW = paperSize === 'A5' ? 148 : 210;
+  const pageH = paperSize === 'A5' ? 210 : 297;
+
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: 'a4',
+    format: pdfFormat,
     compress: true,
   });
 
-  // 2100 x 2970 (~254 DPI A4) ensures ultra-crisp text, bubbles, and bullseye edges
-  const RENDER_W = 2100;
-  const RENDER_H = 2970;
+  // ~254 DPI ensures ultra-crisp text, bubbles, and bullseye edges
+  const RENDER_W = paperSize === 'A5' ? 1480 : 2100;
+  const RENDER_H = paperSize === 'A5' ? 2100 : 2970;
 
   for (let i = 0; i < targetPages.length; i++) {
     onProgress?.(i + 1, targetPages.length);
@@ -110,13 +115,13 @@ export async function exportOMRSheetToPdf(
       })
     );
     const pngDataUrl = await renderSvgMarkupToPngDataUrl(svgMarkup, RENDER_W, RENDER_H);
-    if (i > 0) pdf.addPage('a4', 'portrait');
-    pdf.addImage(pngDataUrl, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
+    if (i > 0) pdf.addPage(pdfFormat, 'portrait');
+    pdf.addImage(pngDataUrl, 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
     // Yield briefly so UI remains responsive on large class batches
     await new Promise((r) => setTimeout(r, 0));
   }
 
-  const slug = sanitizeFileSlug(template.title || 'Phieu_OMR_A4');
+  const slug = sanitizeFileSlug(template.title || `Phieu_OMR_${paperSize}`);
   pdf.save(`Phieu_OMR_${slug}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
@@ -214,7 +219,11 @@ export async function exportOMRSheetToDocx(
     part1Count: template.part1Count,
     part2Count: template.part2Count,
     includePart3Essay: template.includePart3Essay,
+    schemaVersion: template.schemaVersion,
+    part3ShortCount: template.part3ShortCount,
+    sheetLayout: template.sheetLayout,
   });
+  const paperSize = geom.metaFlags.paperSize;
 
   // Pre-render crisp PNGs once per export for instant generation & small .docx file size
   const bullseyeBytes = createBullseyePngBytes();
@@ -228,12 +237,12 @@ export async function exportOMRSheetToDocx(
     return bubbleCache.get(key)!;
   };
 
-  // Convert A4 1000x1414 -> Word EMU / px anchored positions (210mm x 297mm -> 793.7 x 1122.5 px at 96dpi)
-  const PAGE_PX_W = 794;
-  const PAGE_PX_H = 1123;
-  const FID_SIZE_PX = 28;
-  const FID_OFFSET_X = 24;
-  const FID_OFFSET_Y = 22;
+  // Convert canonical 1000x1414 -> Word EMU / px anchored positions
+  const PAGE_PX_W = paperSize === 'A5' ? 559 : 794;
+  const PAGE_PX_H = paperSize === 'A5' ? 794 : 1123;
+  const FID_SIZE_PX = paperSize === 'A5' ? 20 : 28;
+  const FID_OFFSET_X = paperSize === 'A5' ? 18 : 24;
+  const FID_OFFSET_Y = paperSize === 'A5' ? 16 : 22;
 
   const floatingAnchorParagraph = new Paragraph({
     spacing: { before: 0, after: 0 },
@@ -340,7 +349,7 @@ export async function exportOMRSheetToDocx(
       alignment: AlignmentType.RIGHT,
       spacing: { before: 0, after: 80 },
       children: [
-        makeRun('PHIẾU OMR CHUẨN A4 · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP', {
+        makeRun(`PHIẾU OMR CHUẨN ${paperSize} · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP`, {
           bold: true,
           size: 14,
           color: '475569',
@@ -348,6 +357,18 @@ export async function exportOMRSheetToDocx(
       ],
     })
   );
+
+  const summaryDocxParts: string[] = [];
+  if (template.part1Count > 0) summaryDocxParts.push(`P.I: ${template.part1Count} câu`);
+  if (template.part2Count > 0) summaryDocxParts.push(`P.II: ${template.part2Count} câu Đ/S`);
+  if ((template.part3ShortCount || 0) > 0) {
+    summaryDocxParts.push(`P.III: ${template.part3ShortCount} câu TL ngắn`);
+  }
+  if (geom.part3Section.visible) {
+    summaryDocxParts.push(
+      `${geom.metaFlags.essaySectionLabel === 'PHẦN IV' ? 'P.IV' : 'P.III'}: Tự luận`
+    );
+  }
 
   // 1. Header Banner Table (Editable in Word)
   const headerTable = new Table({
@@ -410,12 +431,7 @@ export async function exportOMRSheetToDocx(
                 alignment: AlignmentType.RIGHT,
                 spacing: { after: 0 },
                 children: [
-                  makeRun(
-                    `P.I: ${template.part1Count} câu · P.II: ${template.part2Count} câu Đ/S${
-                      template.includePart3Essay ? ' · P.III: Tự luận' : ''
-                    }`,
-                    { size: 16, color: '475569' }
-                  ),
+                  makeRun(summaryDocxParts.join(' · '), { size: 16, color: '475569' }),
                 ],
               }),
             ],
@@ -584,23 +600,32 @@ export async function exportOMRSheetToDocx(
                   ),
                 ],
               }),
-              new Paragraph({
-                spacing: { after: 60 },
-                children: [
-                  makeRun(
-                    'Chữ ký thí sinh: ...........................   Giám thị coi thi: ...........................',
-                    { size: 17, color: '334155' }
-                  ),
-                ],
-              }),
+              ...(geom.metaFlags.showSignature
+                ? [
+                    new Paragraph({
+                      spacing: { after: 60 },
+                      children: [
+                        makeRun(
+                          'Chữ ký thí sinh: ...........................   Giám thị coi thi: ...........................',
+                          { size: 17, color: '334155' }
+                        ),
+                      ],
+                    }),
+                  ]
+                : []),
               new Paragraph({
                 spacing: { after: 0 },
                 children: [
-                  makeRun('Lưu ý: Tô kín đậm hết ô tròn bằng bút chì 2B hoặc bút mực đậm, không gạch chéo.', {
-                    bold: true,
-                    size: 15,
-                    color: '475569',
-                  }),
+                  makeRun(
+                    geom.metaFlags.showBubbleGuide
+                      ? 'Lưu ý: Tô kín đậm hết ô tròn bằng bút chì 2B hoặc bút mực đậm, không gạch chéo.'
+                      : 'Lưu ý: Tô kín đậm hết ô tròn (SBD, Mã đề, Đáp án). Không đánh dấu (X), không tẩy xóa.',
+                    {
+                      bold: true,
+                      size: 15,
+                      color: '475569',
+                    }
+                  ),
                 ],
               }),
             ],
@@ -609,6 +634,14 @@ export async function exportOMRSheetToDocx(
       }),
     ],
   });
+
+  const scoreDocxLabels =
+    (template.part3ShortCount || 0) > 0 && geom.part3Section.visible
+      ? ['ĐIỂM P.I', 'ĐIỂM P.II', 'TL NGẮN', 'TỰ LUẬN', 'TỔNG ĐIỂM']
+      : (template.part3ShortCount || 0) > 0
+      ? ['ĐIỂM P.I', 'ĐIỂM P.II', 'ĐIỂM TL NGẮN', 'TỔNG ĐIỂM']
+      : ['ĐIỂM PHẦN I', 'ĐIỂM PHẦN II', 'ĐIỂM TỰ LUẬN', 'TỔNG ĐIỂM'];
+  const scoreColPct = Math.floor(100 / scoreDocxLabels.length);
 
   const scoreTable = new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
@@ -623,27 +656,27 @@ export async function exportOMRSheetToDocx(
     },
     rows: [
       new TableRow({
-        children: ['ĐIỂM PHẦN I', 'ĐIỂM PHẦN II', 'ĐIỂM TỰ LUẬN', 'TỔNG ĐIỂM'].map(
+        children: scoreDocxLabels.map(
           (lbl) =>
             new TableCell({
-              width: { size: 25, type: WidthType.PERCENTAGE },
+              width: { size: scoreColPct, type: WidthType.PERCENTAGE },
               shading: { fill: 'F8FAFC' },
-              margins: { top: 45, bottom: 45, left: 40, right: 40 },
+              margins: { top: 45, bottom: 45, left: 30, right: 30 },
               children: [
                 new Paragraph({
                   alignment: AlignmentType.CENTER,
-                  children: [makeRun(lbl, { bold: true, size: 15 })],
+                  children: [makeRun(lbl, { bold: true, size: 14 })],
                 }),
               ],
             })
         ),
       }),
       new TableRow({
-        children: [0, 1, 2, 3].map(
+        children: scoreDocxLabels.map(
           () =>
             new TableCell({
-              width: { size: 25, type: WidthType.PERCENTAGE },
-              margins: { top: 220, bottom: 220, left: 40, right: 40 },
+              width: { size: scoreColPct, type: WidthType.PERCENTAGE },
+              margins: { top: 220, bottom: 220, left: 30, right: 30 },
               children: [new Paragraph({ children: [makeRun(' ')] })],
             })
         ),
@@ -666,6 +699,14 @@ export async function exportOMRSheetToDocx(
     Boolean(prefill?.preFillExamCodeBubbles)
   );
 
+  const leftTopChildren: (Paragraph | Table)[] = [studentInfoTable];
+  if (geom.metaFlags.showScoreBox) {
+    leftTopChildren.push(
+      new Paragraph({ spacing: { before: 70, after: 0 }, children: [] }),
+      scoreTable
+    );
+  }
+
   const topSplitTable = new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
     layout: TableLayoutType.FIXED,
@@ -683,11 +724,7 @@ export async function exportOMRSheetToDocx(
           new TableCell({
             width: { size: 54, type: WidthType.PERCENTAGE },
             margins: { top: 0, bottom: 0, left: 0, right: 90 },
-            children: [
-              studentInfoTable,
-              new Paragraph({ spacing: { before: 70, after: 0 }, children: [] }),
-              scoreTable,
-            ],
+            children: leftTopChildren,
           }),
           new TableCell({
             width: { size: 29, type: WidthType.PERCENTAGE },
@@ -986,9 +1023,174 @@ export async function exportOMRSheetToDocx(
     }
   }
 
-  // 5. Part III: Essay Area
-  if (template.includePart3Essay) {
-    const lineCount = geom.part3Section.boxH > 260 ? 8 : 5;
+  // 5. Part III (Short Answer Matrix)
+  if (geom.part3ShortSection.visible) {
+    bodyChildren.push(
+      new Paragraph({
+        spacing: { before: 120, after: 60 },
+        children: [
+          makeRun(
+            "PHẦN III. Câu trắc nghiệm trả lời ngắn (Tô dấu '-', '.', hoặc chữ số 0–9 vào từng cột)",
+            {
+              bold: true,
+              size: 20,
+            }
+          ),
+        ],
+      })
+    );
+
+    const shortCharCount = Math.max(4, Math.min(6, Math.round(template.sheetLayout?.shortBoxChars || 4)));
+    const shortBlocksPerRow = 4;
+    const shortColPct = Math.floor(86 / shortCharCount);
+    const shortBlockTables: Table[] = [];
+
+    for (const blk of geom.part3ShortSection.blocks) {
+      const sRows: TableRow[] = [
+        new TableRow({
+          children: [
+            new TableCell({
+              columnSpan: shortCharCount + 1,
+              shading: { fill: 'F1F5F9' },
+              borders: { top: thinBorder, bottom: thinBorder, left: noBorder, right: noBorder },
+              margins: { top: 30, bottom: 30, left: 30, right: 30 },
+              children: [
+                new Paragraph({
+                  alignment: AlignmentType.CENTER,
+                  children: [makeRun(`Câu ${blk.questionNumber}`, { bold: true, size: 16 })],
+                }),
+              ],
+            }),
+          ],
+        }),
+        new TableRow({
+          children: [
+            new TableCell({
+              width: { size: 14, type: WidthType.PERCENTAGE },
+              borders: { top: noBorder, bottom: lightBorder, left: noBorder, right: noBorder },
+              children: [new Paragraph({ children: [makeRun(' ', { size: 14 })] })],
+            }),
+            ...Array.from({ length: shortCharCount }).map(
+              () =>
+                new TableCell({
+                  width: { size: shortColPct, type: WidthType.PERCENTAGE },
+                  shading: { fill: 'F8FAFC' },
+                  borders: {
+                    top: lightBorder,
+                    bottom: thinBorder,
+                    left: lightBorder,
+                    right: lightBorder,
+                  },
+                  margins: { top: 24, bottom: 24, left: 10, right: 10 },
+                  children: [
+                    new Paragraph({
+                      alignment: AlignmentType.CENTER,
+                      children: [makeRun(' ', { size: 15 })],
+                    }),
+                  ],
+                })
+            ),
+          ],
+        }),
+        ...SHORT_ANSWER_BUBBLE_CHARS.map((ch) =>
+          new TableRow({
+            children: [
+              new TableCell({
+                width: { size: 14, type: WidthType.PERCENTAGE },
+                borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
+                margins: { top: 8, bottom: 8, left: 16, right: 8 },
+                verticalAlign: VerticalAlign.CENTER,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [
+                      makeRun(ch === '.' ? ',' : ch, { bold: true, size: 13, color: '475569' }),
+                    ],
+                  }),
+                ],
+              }),
+              ...Array.from({ length: shortCharCount }).map(
+                () =>
+                  new TableCell({
+                    width: { size: shortColPct, type: WidthType.PERCENTAGE },
+                    borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
+                    margins: { top: 8, bottom: 8, left: 6, right: 6 },
+                    verticalAlign: VerticalAlign.CENTER,
+                    children: [
+                      new Paragraph({
+                        alignment: AlignmentType.CENTER,
+                        children: [
+                          new ImageRun({
+                            type: 'png',
+                            data: getBubbleBytes(ch, false),
+                            transformation: { width: 11, height: 11 },
+                          }),
+                        ],
+                      }),
+                    ],
+                  })
+              ),
+            ],
+          })
+        ),
+      ];
+
+      shortBlockTables.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          layout: TableLayoutType.FIXED,
+          borders: {
+            top: thinBorder,
+            bottom: thinBorder,
+            left: thinBorder,
+            right: thinBorder,
+            insideHorizontal: noBorder,
+            insideVertical: noBorder,
+          },
+          rows: sRows,
+        })
+      );
+    }
+
+    for (let rIdx = 0; rIdx < shortBlockTables.length; rIdx += shortBlocksPerRow) {
+      const slice = shortBlockTables.slice(rIdx, rIdx + shortBlocksPerRow);
+      const wPct = Math.floor(100 / slice.length);
+      bodyChildren.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          layout: TableLayoutType.FIXED,
+          borders: {
+            top: noBorder,
+            bottom: noBorder,
+            left: noBorder,
+            right: noBorder,
+            insideHorizontal: noBorder,
+            insideVertical: noBorder,
+          },
+          rows: [
+            new TableRow({
+              children: slice.map((tbl, idx) =>
+                new TableCell({
+                  width: { size: wPct, type: WidthType.PERCENTAGE },
+                  margins: {
+                    top: 0,
+                    bottom: 60,
+                    left: idx === 0 ? 0 : 40,
+                    right: idx === slice.length - 1 ? 0 : 40,
+                  },
+                  children: [tbl],
+                })
+              ),
+            }),
+          ],
+        })
+      );
+    }
+  }
+
+  // 6. Essay Area (PHẦN III hoặc PHẦN IV)
+  if (geom.part3Section.visible) {
+    const lineCount = geom.part3Section.boxH > 260 ? 8 : 4;
     const dottedLine =
       '................................................................................................................................................';
     bodyChildren.push(new Paragraph({ spacing: { before: 90, after: 0 }, children: [] }));
@@ -1014,7 +1216,7 @@ export async function exportOMRSheetToDocx(
                   new Paragraph({
                     children: [
                       makeRun(
-                        'PHẦN III. TỰ LUẬN (Thí sinh làm bài trực tiếp vào phần giấy dưới đây)',
+                        `${geom.metaFlags.essaySectionLabel}. TỰ LUẬN (Thí sinh làm bài trực tiếp vào phần giấy dưới đây)`,
                         { bold: true, size: 18 }
                       ),
                     ],
@@ -1059,15 +1261,15 @@ export async function exportOMRSheetToDocx(
         properties: {
           page: {
             size: {
-              width: 11906, // 210mm in twips
-              height: 16838, // 297mm in twips
+              width: paperSize === 'A5' ? 8391 : 11906,
+              height: paperSize === 'A5' ? 11906 : 16838,
             },
             margin: {
-              top: 720, // 12.7mm
-              bottom: 620,
-              left: 720,
-              right: 720,
-              header: 280,
+              top: paperSize === 'A5' ? 540 : 720,
+              bottom: paperSize === 'A5' ? 480 : 620,
+              left: paperSize === 'A5' ? 540 : 720,
+              right: paperSize === 'A5' ? 540 : 720,
+              header: 260,
             },
           },
         },
@@ -1081,9 +1283,8 @@ export async function exportOMRSheetToDocx(
     ],
   });
 
-  // Ensure Header is built using proper Header class from docx if available; wait — let's double check docx v9 Header export!
   const blob = await Packer.toBlob(doc);
-  const slug = sanitizeFileSlug(template.title || 'Phieu_OMR_A4');
+  const slug = sanitizeFileSlug(template.title || `Phieu_OMR_${paperSize}`);
   triggerBlobDownload(blob, `Phieu_OMR_${slug}_${new Date().toISOString().slice(0, 10)}.docx`);
 }
 
@@ -1213,15 +1414,20 @@ export async function exportBatchResultsReportPdf(
     // Table header
     const cols = [
       { label: 'STT', w: 58, align: 'center' as const },
-      { label: 'SBD', w: 105, align: 'left' as const },
-      { label: 'Họ và tên thí sinh', w: 280, align: 'left' as const },
-      { label: 'Lớp', w: 92, align: 'center' as const },
-      { label: 'Mã đề', w: 85, align: 'center' as const },
-      { label: 'P.I', w: 80, align: 'right' as const },
-      { label: 'P.II', w: 80, align: 'right' as const },
-      { label: 'P.III', w: 80, align: 'right' as const },
-      { label: 'Tổng điểm', w: 112, align: 'right' as const },
-      { label: 'Trạng thái', w: contentW - (58 + 105 + 280 + 92 + 85 + 80 + 80 + 80 + 112), align: 'center' as const },
+      { label: 'SBD', w: 100, align: 'left' as const },
+      { label: 'Họ và tên thí sinh', w: 220, align: 'left' as const },
+      { label: 'Lớp', w: 88, align: 'center' as const },
+      { label: 'Mã đề', w: 80, align: 'center' as const },
+      { label: 'P.I', w: 72, align: 'right' as const },
+      { label: 'P.II', w: 72, align: 'right' as const },
+      { label: 'TL Ngắn', w: 72, align: 'right' as const },
+      { label: 'Tự luận', w: 72, align: 'right' as const },
+      { label: 'Tổng điểm', w: 108, align: 'right' as const },
+      {
+        label: 'Trạng thái',
+        w: contentW - (58 + 100 + 220 + 88 + 80 + 72 + 72 + 72 + 72 + 108),
+        align: 'center' as const,
+      },
     ];
 
     ctx.fillStyle = '#0f172a';
@@ -1258,11 +1464,12 @@ export async function exportBatchResultsReportPdf(
       const vals = [
         String(stt),
         r.sbd || '---',
-        (r.studentName || 'Chưa rõ').slice(0, 28),
+        (r.studentName || 'Chưa rõ').slice(0, 24),
         r.className || '---',
         r.examCode || '---',
         r.part1Score.toFixed(2),
         r.part2Score.toFixed(2),
+        (r.part3ShortScore || 0).toFixed(2),
         r.part3EssayScore.toFixed(2),
         `${r.totalScore.toFixed(2)}/${r.maxScore}`,
         r.needsReview ? 'Cần kiểm tra' : 'Đã chấm',
@@ -1272,15 +1479,15 @@ export async function exportBatchResultsReportPdf(
       vals.forEach((v, cIdx) => {
         const col = cols[cIdx];
         ctx.fillStyle =
-          cIdx === 8
+          cIdx === 9
             ? '#047857'
-            : cIdx === 9
+            : cIdx === 10
             ? r.needsReview
               ? '#b45309'
               : '#15803d'
             : '#0f172a';
         ctx.font =
-          cIdx === 8 || cIdx === 2
+          cIdx === 9 || cIdx === 2
             ? 'bold 15px Arial, Helvetica, sans-serif'
             : '15px Arial, Helvetica, sans-serif';
         const tx =

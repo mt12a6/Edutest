@@ -85,6 +85,18 @@ export interface Exam {
 
 export type QuestionType = 'multiple_choice' | 'true_false' | 'fill_blank' | 'essay';
 
+export type ShortAnswerDataType = 'integer' | 'negative' | 'decimal' | 'short_text' | 'pattern';
+export type ShortAnswerScoringMode = 'exact_key' | 'acceptable_list' | 'numeric_tolerance' | 'manual';
+
+export interface ShortAnswerConfig {
+  maxChars?: number; // 1..8 character boxes (default 4 on OMR/paper)
+  dataType?: ShortAnswerDataType;
+  scoringMode?: ShortAnswerScoringMode;
+  tolerance?: number; // e.g., 0.01 for numeric_tolerance
+  caseSensitive?: boolean;
+  unitNote?: string;
+}
+
 export interface TrueFalseItem {
   key: 'a' | 'b' | 'c' | 'd';
   text: string;
@@ -116,8 +128,9 @@ export interface Question {
   correctOption?: 'A' | 'B' | 'C' | 'D';
   // True / False fields (Format thi THPT mới gồm 4 ý a, b, c, d)
   subQuestions?: TrueFalseItem[];
-  // Fill-in-the-blank fields (Điền kết quả)
+  // Fill-in-the-blank / Short Answer fields (Trả lời ngắn)
   acceptableAnswers?: string[]; // e.g. ["3.5", "7/2", "3,5"]
+  shortAnswerConfig?: ShortAnswerConfig;
   // Essay fields (Tự luận)
   sampleAnswer?: string;
   rubric?: string;
@@ -260,6 +273,7 @@ export interface ParsedDocxQuestion {
   correctOption?: 'A' | 'B' | 'C' | 'D';
   subQuestions?: TrueFalseItem[];
   acceptableAnswers?: string[];
+  shortAnswerConfig?: ShortAnswerConfig;
   sampleAnswer?: string;
   explanation?: string;
   points: number;

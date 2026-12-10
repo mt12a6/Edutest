@@ -161,6 +161,16 @@ export async function saveOMRGradedResult(
         d: { ...p2.items.d, reading: { ...p2.items.d.reading, bubbles: [] } },
       },
     })),
+    part3ShortResults: (savedRecord.part3ShortResults || []).map((sr) => ({
+      ...sr,
+      reading: {
+        ...sr.reading,
+        columns: (sr.reading?.columns || []).map((col) => ({
+          ...col,
+          bubbles: [],
+        })),
+      },
+    })),
   };
 
   // 1. Persist locally first for instant reliability
@@ -268,6 +278,7 @@ async function syncOMRToExamResults(
   if (linkedQuestions && linkedQuestions.length > 0) {
     const p1Qs = linkedQuestions.filter((q) => q.type === 'multiple_choice');
     const p2Qs = linkedQuestions.filter((q) => q.type === 'true_false');
+    const p3ShortQs = linkedQuestions.filter((q) => q.type === 'fill_blank');
     record.part1Results.forEach((r, idx) => {
       const targetQ = p1Qs[idx];
       if (targetQ && r.selectedOption) {
@@ -283,6 +294,12 @@ async function syncOMRToExamResults(
           c: r.items.c.selectedValue === 'Đ' ? true : r.items.c.selectedValue === 'S' ? false : null,
           d: r.items.d.selectedValue === 'Đ' ? true : r.items.d.selectedValue === 'S' ? false : null,
         };
+      }
+    });
+    (record.part3ShortResults || []).forEach((r, idx) => {
+      const targetQ = p3ShortQs[idx];
+      if (targetQ && r.enteredAnswer) {
+        answersMap[targetQ.id] = r.enteredAnswer;
       }
     });
   } else {
@@ -312,7 +329,7 @@ async function syncOMRToExamResults(
     answers: answersMap,
     status: 'completed',
     hasEssay: record.part3Max > 0,
-    objectiveScore: Number((record.part1Score + record.part2Score).toFixed(2)),
+    objectiveScore: Number((record.part1Score + record.part2Score + (record.part3ShortScore || 0)).toFixed(2)),
     hasEssayGraded: record.part3Max > 0,
     essayScore: record.part3EssayScore,
     essayGradedBy: record.gradedBy,
@@ -331,6 +348,16 @@ async function syncOMRToExamResults(
         max: record.part2Max,
         count: record.part2Results.length,
       },
+      part3:
+        (record.part3ShortMax || 0) > 0
+          ? {
+              earned: record.part3ShortScore || 0,
+              max: record.part3ShortMax || 0,
+              count: record.part3ShortResults?.length || 0,
+              correctCount:
+                record.part3ShortResults?.filter((r) => r.status === 'correct').length || 0,
+            }
+          : undefined,
       part4: {
         earned: record.part3EssayScore,
         max: record.part3Max,

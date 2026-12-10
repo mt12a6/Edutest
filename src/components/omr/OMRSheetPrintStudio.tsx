@@ -13,7 +13,12 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { SchoolClass, PlickersStudent } from '../../types';
-import { OMRPart2ScoringMode, OMRSheetFontFamily, OMRTemplateConfig } from '../../types/omr';
+import {
+  OMRPart2ScoringMode,
+  OMRSheetFontFamily,
+  OMRSheetLayoutConfig,
+  OMRTemplateConfig,
+} from '../../types/omr';
 import { OMRSheetPrefill, OMRSheetSvg } from './OMRSheetSvg';
 import { getPlickersStudents } from '../../services/db';
 import { exportOMRSheetToDocx, exportOMRSheetToPdf } from '../../utils/omrSheetExportUtils';
@@ -140,7 +145,47 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
   const updateField = <K extends keyof OMRTemplateConfig>(key: K, value: OMRTemplateConfig[K]) => {
     onUpdateTemplate({
       ...template,
+      schemaVersion: key === 'part3ShortCount' && Number(value) > 0 ? 2 : template.schemaVersion,
       [key]: value,
+    });
+  };
+
+  const layoutCfg: OMRSheetLayoutConfig = template.sheetLayout || {};
+  const paperSize: 'A4' | 'A5' = layoutCfg.paperSize || 'A4';
+  const layoutStyle: 'minimal' | 'standard' =
+    layoutCfg.style || (template.schemaVersion === 2 || (template.part3ShortCount || 0) > 0 ? 'minimal' : 'standard');
+  const showScoreBox =
+    layoutCfg.showScoreBox !== undefined ? layoutCfg.showScoreBox : layoutStyle === 'standard';
+  const showSignature =
+    layoutCfg.showSignature !== undefined ? layoutCfg.showSignature : layoutStyle === 'standard';
+  const showBubbleGuide =
+    layoutCfg.showBubbleGuide !== undefined ? layoutCfg.showBubbleGuide : layoutStyle === 'standard';
+
+  const updateLayoutField = <K extends keyof OMRSheetLayoutConfig>(
+    key: K,
+    value: OMRSheetLayoutConfig[K]
+  ) => {
+    onUpdateTemplate({
+      ...template,
+      schemaVersion: 2,
+      sheetLayout: {
+        ...layoutCfg,
+        [key]: value,
+      },
+    });
+  };
+
+  const applyLayoutPreset = (style: 'minimal' | 'standard') => {
+    onUpdateTemplate({
+      ...template,
+      schemaVersion: 2,
+      sheetLayout: {
+        ...layoutCfg,
+        style,
+        showScoreBox: style === 'standard',
+        showSignature: style === 'standard',
+        showBubbleGuide: style === 'standard',
+      },
     });
   };
 
@@ -150,9 +195,9 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
       <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-5 shadow-xs">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div>
-            <h3 className="text-base font-bold text-slate-900">Thiết kế Phiếu Trả Lời A4</h3>
+            <h3 className="text-base font-bold text-slate-900">Thiết kế Phiếu Trả Lời Thông Minh</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tự động gắn 4 dấu định vị chuẩn để camera iPhone nhận diện chính xác
+              Tự co giãn theo số câu, hỗ trợ Trả lời ngắn và khổ {paperSize}
             </p>
           </div>
           <Sliders className="w-5 h-5 text-emerald-600 shrink-0" />
@@ -353,7 +398,65 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
             )}
           </div>
 
-          {/* Phần III Tự luận & SBD */}
+          {/* Phần III: Trả lời ngắn */}
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-800">
+                Phần III: Trả lời ngắn ({template.part3ShortCount || 0} câu)
+              </label>
+              <span className="text-xs text-slate-500 tabular-nums">Tô &apos;-&apos;, &apos;.&apos;, 0–9</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[0, 2, 4, 6, 8].map((cnt) => (
+                <button
+                  key={cnt}
+                  type="button"
+                  onClick={() => updateField('part3ShortCount', cnt)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    (template.part3ShortCount || 0) === cnt
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {cnt} câu
+                </button>
+              ))}
+            </div>
+            {(template.part3ShortCount || 0) > 0 && (
+              <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                <div>
+                  <span className="block text-slate-600 mb-1">Tổng điểm TL ngắn</span>
+                  <input
+                    type="number"
+                    step={0.25}
+                    min={0}
+                    max={20}
+                    value={template.part3ShortTotalScore ?? 2}
+                    onChange={(e) =>
+                      updateField('part3ShortTotalScore', Math.max(0, Number(e.target.value) || 0))
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold tabular-nums"
+                  />
+                </div>
+                <div>
+                  <span className="block text-slate-600 mb-1">Số ô ký tự / câu</span>
+                  <select
+                    value={layoutCfg.shortBoxChars || 4}
+                    onChange={(e) =>
+                      updateLayoutField('shortBoxChars', Number(e.target.value) as 4 | 5 | 6)
+                    }
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-200 font-medium bg-white"
+                  >
+                    <option value={4}>4 ký tự (chuẩn Bộ GD)</option>
+                    <option value={5}>5 ký tự</option>
+                    <option value={6}>6 ký tự</option>
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Tự luận & SBD */}
           <div className="space-y-3 pt-2 border-t border-slate-100">
             <div className="flex items-center justify-between">
               <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
@@ -363,7 +466,9 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                   onChange={(e) => updateField('includePart3Essay', e.target.checked)}
                   className="w-4 h-4 rounded accent-emerald-600"
                 />
-                <span>Phần III: Bố trí khu vực Tự luận trên giấy</span>
+                <span>
+                  {(template.part3ShortCount || 0) > 0 ? 'Phần IV' : 'Phần III'}: Bố trí khu vực Tự luận trên giấy
+                </span>
               </label>
               {template.includePart3Essay && (
                 <div className="flex items-center gap-1.5 text-xs">
@@ -401,6 +506,109 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+
+          {/* Smart Adaptive Layout Customization */}
+          <div className="space-y-2.5 pt-2 border-t border-slate-100 bg-slate-50/70 p-3 rounded-xl border border-slate-200/70">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800">Tùy biến bố cục phiếu thông minh</span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => applyLayoutPreset('minimal')}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                    layoutStyle === 'minimal'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  Tối giản
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyLayoutPreset('standard')}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                    layoutStyle === 'standard'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  Truyền thống
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                <span className="text-slate-600 font-medium">Khổ giấy:</span>
+                <div className="flex gap-1">
+                  {(['A4', 'A5'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => updateLayoutField('paperSize', sz)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                        paperSize === sz ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {template.part1Count > 0 && template.part1Count <= 30 && (
+                <div className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                  <span className="text-slate-600 font-medium">Cột P.I:</span>
+                  <div className="flex gap-1">
+                    {([2, 4] as const).map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => updateLayoutField('part1Cols', c)}
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
+                          (layoutCfg.part1Cols || 4) === c
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {c} cột
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-0.5 text-[11px]">
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                <input
+                  type="checkbox"
+                  checked={showScoreBox}
+                  onChange={(e) => updateLayoutField('showScoreBox', e.target.checked)}
+                  className="accent-emerald-600"
+                />
+                <span>Khung ghi điểm</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                <input
+                  type="checkbox"
+                  checked={showSignature}
+                  onChange={(e) => updateLayoutField('showSignature', e.target.checked)}
+                  className="accent-emerald-600"
+                />
+                <span>Dòng chữ ký</span>
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
+                <input
+                  type="checkbox"
+                  checked={showBubbleGuide}
+                  onChange={(e) => updateLayoutField('showBubbleGuide', e.target.checked)}
+                  className="accent-emerald-600"
+                />
+                <span>Hình minh họa tô ô</span>
+              </label>
             </div>
           </div>
         </div>
@@ -574,21 +782,22 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
           </div>
 
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            Hỗ trợ mọi máy in hệ thống (USB, mạng LAN, Wi-Fi). Khi in, hãy giữ tỉ lệ <strong>100% / Actual Size</strong> và khổ giấy <strong>A4</strong> để không cắt mất 4 dấu định vị góc.
+            Hỗ trợ mọi máy in hệ thống (USB, mạng LAN, Wi-Fi). Khi in, hãy giữ tỉ lệ <strong>100% / Actual Size</strong> và khổ giấy <strong>{paperSize}</strong> để không cắt mất 4 dấu định vị góc.
           </p>
         </div>
       </div>
 
-      {/* Right Live A4 Preview */}
+      {/* Right Live Preview */}
       <div className="lg:col-span-7 space-y-3">
         <div className="flex items-center justify-between px-1 text-xs text-slate-600">
           <span className="font-semibold">
-            Xem trước khổ giấy A4 chuẩn (210mm × 297mm · Font: {template.fontFamily || 'Arial'})
+            Xem trước khổ giấy {paperSize} chuẩn ({paperSize === 'A5' ? '148mm × 210mm' : '210mm × 297mm'} · Font: {template.fontFamily || 'Arial'})
           </span>
           <span className="tabular-nums">
             Tổng thang điểm: {(
               (template.part1Count > 0 ? template.part1TotalScore : 0) +
               (template.part2Count > 0 ? template.part2TotalScore : 0) +
+              ((template.part3ShortCount || 0) > 0 ? template.part3ShortTotalScore ?? 2 : 0) +
               (template.includePart3Essay ? template.part3MaxScore : 0)
             ).toFixed(2)} đ
           </span>
@@ -607,7 +816,7 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
           <div className="px-4 sm:px-6 py-3 bg-slate-900 text-white border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <span className="text-sm font-bold">
-                Xem trước mẫu phiếu A4 ({previewPageIndex + 1}/{pagesToPrint.length})
+                Xem trước mẫu phiếu {paperSize} ({previewPageIndex + 1}/{pagesToPrint.length})
               </span>
               {pagesToPrint.length > 1 && (
                 <div className="inline-flex items-center gap-1 bg-slate-800 rounded-lg p-1 text-xs">
@@ -683,11 +892,11 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
               }
               @media print {
                 @page {
-                  size: A4 portrait;
+                  size: ${paperSize} portrait;
                   margin: 0;
                 }
                 html, body {
-                  width: 210mm !important;
+                  width: ${paperSize === 'A5' ? '148mm' : '210mm'} !important;
                   margin: 0 !important;
                   padding: 0 !important;
                   background: #ffffff !important;
@@ -698,13 +907,13 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                 #omr-print-portal {
                   display: block !important;
                   position: static !important;
-                  width: 210mm !important;
+                  width: ${paperSize === 'A5' ? '148mm' : '210mm'} !important;
                   margin: 0 !important;
                   padding: 0 !important;
                 }
                 .omr-a4-page {
-                  width: 210mm;
-                  height: 297mm;
+                  width: ${paperSize === 'A5' ? '148mm' : '210mm'};
+                  height: ${paperSize === 'A5' ? '210mm' : '297mm'};
                   margin: 0;
                   padding: 0;
                   page-break-after: always;

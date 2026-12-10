@@ -4,11 +4,17 @@ import {
   OMRPart1QuestionResult,
   OMRPart2QuestionResult,
   OMRPart2ScoringMode,
+  OMRPart3ShortQuestionResult,
+  OMRPart3ShortReading,
+  OMRShortAnswerKey,
   OMRSubKey,
   OMRTemplateConfig,
   OMRTrueFalseValue
 } from '../types/omr';
 import { Exam, Question } from '../types';
+import { evaluateShortAnswer } from './grading';
+
+export const SHORT_ANSWER_BUBBLE_CHARS = ['-', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 
 /**
  * Canonical A4 coordinate dimensions (aspect 1 : 1.414) shared identically
@@ -55,6 +61,23 @@ export interface Part2QuestionBlockSpec {
     subKey: OMRSubKey;
     cy: number;
     bubbles: BubbleSpec<OMRTrueFalseValue>[]; // Đ, S
+  }>;
+}
+
+export interface Part3ShortQuestionBlockSpec {
+  questionNumber: number;
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  charBoxW: number;
+  charBoxH: number;
+  charBoxY: number;
+  columns: Array<{
+    charIndex: number;
+    boxX: number;
+    cx: number;
+    bubbles: BubbleSpec<string>[]; // '-', '.', '0'..'9'
   }>;
 }
 
@@ -110,6 +133,14 @@ export interface OMRSheetGeometry {
     boxH: number;
     blocks: Part2QuestionBlockSpec[];
   };
+  part3ShortSection: {
+    visible: boolean;
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    blocks: Part3ShortQuestionBlockSpec[];
+  };
   part3Section: {
     visible: boolean;
     boxX: number;
@@ -118,14 +149,29 @@ export interface OMRSheetGeometry {
     boxH: number;
     lineSpacing: number;
   };
+  metaFlags: {
+    schemaVersion: 1 | 2;
+    showScoreBox: boolean;
+    showSignature: boolean;
+    showBubbleGuide: boolean;
+    essaySectionLabel: 'PHẦN III' | 'PHẦN IV';
+    paperSize: 'A4' | 'A5';
+    style: 'minimal' | 'standard';
+  };
 }
 
 export function generateOMRSheetGeometry(config: Pick<
   OMRTemplateConfig,
   'sbdDigits' | 'examCodeDigits' | 'part1Count' | 'part2Count' | 'includePart3Essay'
->): OMRSheetGeometry {
+> & Partial<Pick<OMRTemplateConfig, 'schemaVersion' | 'part3ShortCount' | 'sheetLayout'>>): OMRSheetGeometry {
   const width = OMR_CANVAS_W;
   const height = OMR_CANVAS_H;
+
+  const p1Count = Math.max(0, Math.min(60, Math.round(config.part1Count || 0)));
+  const p2Count = Math.max(0, Math.min(8, Math.round(config.part2Count || 0)));
+  const p3ShortCount = Math.max(0, Math.min(8, Math.round(config.part3ShortCount || 0)));
+  const layout = config.sheetLayout || {};
+  const useAdaptiveV2 = config.schemaVersion === 2 || p3ShortCount > 0;
 
   // 4 nested bullseye corner fiducials (black -> white -> black) with generous white quiet zone
   const fiducials = {
@@ -147,17 +193,36 @@ export function generateOMRSheetGeometry(config: Pick<
     oppositeBlankRect: { x: 856, y: 1369, w: 62, h: 14 },
   };
 
-  // Top Header banner (content sits cleanly inside x: 70..930, y: 68..1346)
-  const headerBox = { x: 70, y: 68, w: 860, h: 64 };
+  // Top Header banner (content sits cleanly inside x: 70..930, y: 64..1346)
+  const style: 'minimal' | 'standard' = layout.style || (useAdaptiveV2 ? 'minimal' : 'standard');
+  const paperSize: 'A4' | 'A5' = layout.paperSize || 'A4';
+  const showScoreBox = useAdaptiveV2 ? Boolean(layout.showScoreBox ?? (style === 'standard')) : true;
+  const showSignature = useAdaptiveV2 ? Boolean(layout.showSignature ?? (style === 'standard')) : true;
+  const showBubbleGuide = useAdaptiveV2 ? Boolean(layout.showBubbleGuide ?? (style === 'standard')) : true;
 
-  // Left Upper Area: Student Info & Teacher Score Summary
-  const studentInfoBox = { x: 70, y: 142, w: 478, h: 162 };
-  const scoreBox = { x: 70, y: 314, w: 478, h: 98 };
+  const headerBox = useAdaptiveV2
+    ? { x: 70, y: 64, w: 860, h: 52 }
+    : { x: 70, y: 68, w: 860, h: 64 };
+
+  // Left Upper Area: Student Info & optional Teacher Score Summary
+  const gridBoxY = useAdaptiveV2 ? 124 : 142;
+  const gridBoxH = useAdaptiveV2 ? 252 : 270;
+
+  const studentInfoBox = !useAdaptiveV2
+    ? { x: 70, y: 142, w: 478, h: 162 }
+    : showScoreBox
+    ? { x: 70, y: gridBoxY, w: 478, h: 162 }
+    : { x: 70, y: gridBoxY, w: 478, h: gridBoxH };
+
+  const scoreBox = !useAdaptiveV2
+    ? { x: 70, y: 314, w: 478, h: 98 }
+    : showScoreBox
+    ? { x: 70, y: gridBoxY + 170, w: 478, h: gridBoxH - 170 }
+    : { x: 70, y: gridBoxY + gridBoxH, w: 478, h: 0 };
 
   // Right Upper Area: SBD Grid (4 or 6 cols) + Mã đề Grid (3 cols)
-  // Positioned cleanly in x: 560 .. 930, y: 142 .. 412
-  const digitDy = 22.5;
-  const digitBubbleR = 7.8;
+  const digitDy = useAdaptiveV2 ? 20.5 : 22.5;
+  const digitBubbleR = useAdaptiveV2 ? 7.6 : 7.8;
 
   const sbdColsCount = config.sbdDigits === 6 ? 6 : 4;
   const sbdColStep = config.sbdDigits === 6 ? 25 : 30;
@@ -167,9 +232,7 @@ export function generateOMRSheetGeometry(config: Pick<
   // Align right edge at x = 930
   const examCodeBoxX = 930 - examCodeBoxW; // 804
   const sbdBoxX = examCodeBoxX - 12 - sbdBoxW; // 608 (for 6 digits) or 632 (for 4 digits)
-  const gridBoxY = 142;
-  const gridBoxH = 270;
-  const firstDigitCenterY = gridBoxY + 58; // leaves header + handwritten digit boxes cleanly on top
+  const firstDigitCenterY = gridBoxY + (useAdaptiveV2 ? 52 : 58); // leaves header + handwritten digit boxes cleanly on top
 
   const sbdColumns: DigitColumnSpec[] = [];
   const sbdStartX = sbdBoxX + (sbdBoxW - (sbdColsCount - 1) * sbdColStep) / 2;
@@ -215,18 +278,34 @@ export function generateOMRSheetGeometry(config: Pick<
     });
   }
 
+  // ==================== ADAPTIVE BUDGET CHECK FOR V2 ====================
+  const essayEnabled =
+    layout.showEssaySection !== undefined ? layout.showEssaySection : Boolean(config.includePart3Essay);
+  const shortRowCount = p3ShortCount > 0 ? Math.ceil(p3ShortCount / 4) : 0;
+  const isTightStack =
+    useAdaptiveV2 &&
+    ((p1Count >= 28 && (p2Count > 0 || p3ShortCount > 0)) ||
+      shortRowCount === 2 && (p1Count > 16 || p2Count > 4 || essayEnabled));
+
   // ==================== PART I: MULTIPLE CHOICE A, B, C, D ====================
-  const p1Count = Math.max(0, Math.min(60, Math.round(config.part1Count || 0)));
-  const part1StartY = 424;
+  const part1StartY = useAdaptiveV2 ? 388 : 424;
   let part1H = 0;
   const part1Rows: Part1RowSpec[] = [];
   const columnBoxes: Array<{ x: number; y: number; w: number; h: number; startQ: number; endQ: number }> = [];
 
   if (p1Count > 0) {
-    const numCols = p1Count > 40 ? 5 : 4;
+    const requestedCols = layout.part1Cols;
+    const numCols =
+      p1Count > 40 || requestedCols === 5
+        ? 5
+        : requestedCols === 2 && p1Count <= 30 && useAdaptiveV2
+        ? 2
+        : 4;
     const rowsPerCol =
-      p1Count > 40
-        ? Math.max(9, Math.ceil(p1Count / 5))
+      numCols === 5
+        ? Math.max(8, Math.ceil(p1Count / 5))
+        : numCols === 2
+        ? Math.ceil(p1Count / 2)
         : p1Count >= 12
         ? Math.ceil(p1Count / 4)
         : p1Count <= 8
@@ -236,16 +315,24 @@ export function generateOMRSheetGeometry(config: Pick<
 
     const areaX = 70;
     const areaW = 860;
-    const colGap = numCols === 5 ? 12 : 16;
+    const colGap = numCols === 5 ? 12 : numCols === 2 ? 28 : 16;
     const colW = (areaW - colGap * (numCols - 1)) / numCols;
-    const rowDy = rowsPerCol >= 12 ? 23.5 : rowsPerCol === 11 ? 24.5 : 25.5;
-    const bubbleR = numCols === 5 ? 7.8 : 8.4;
-    const bubbleStep = numCols === 5 ? 24.2 : 28.0;
-    const headerBarH = 34;
+    const rowDy = isTightStack
+      ? rowsPerCol >= 11
+        ? 19.6
+        : 21.0
+      : rowsPerCol >= 12
+      ? 23.5
+      : rowsPerCol === 11
+      ? 24.5
+      : 25.5;
+    const bubbleR = numCols === 5 ? 7.6 : isTightStack ? 7.8 : 8.4;
+    const bubbleStep = numCols === 5 ? 24.2 : numCols === 2 ? 44.0 : 28.0;
+    const headerBarH = isTightStack ? 28 : 34;
 
     const maxRowsUsed = Math.min(rowsPerCol, p1Count);
-    const colBoxH = headerBarH + 16 + maxRowsUsed * rowDy;
-    part1H = 32 + colBoxH + 10;
+    const colBoxH = headerBarH + (isTightStack ? 10 : 16) + maxRowsUsed * rowDy;
+    part1H = (isTightStack ? 26 : 32) + colBoxH + (isTightStack ? 6 : 10);
 
     const letters: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
     for (let c = 0; c < activeCols; c++) {
@@ -254,15 +341,15 @@ export function generateOMRSheetGeometry(config: Pick<
       if (startQ > p1Count) break;
 
       const boxX = areaX + c * (colW + colGap);
-      const boxY = part1StartY + 30;
+      const boxY = part1StartY + (isTightStack ? 24 : 30);
       columnBoxes.push({ x: boxX, y: boxY, w: colW, h: colBoxH, startQ, endQ });
 
-      const labelX = boxX + 18;
-      const firstBubbleX = boxX + (numCols === 5 ? 51 : 60);
+      const labelX = boxX + (numCols === 2 ? 36 : 18);
+      const firstBubbleX = boxX + (numCols === 5 ? 51 : numCols === 2 ? 120 : 60);
 
       for (let q = startQ; q <= endQ; q++) {
         const rowInCol = q - startQ;
-        const cy = boxY + headerBarH + 10 + rowInCol * rowDy;
+        const cy = boxY + headerBarH + (isTightStack ? 6 : 10) + rowInCol * rowDy;
         const bubbles: BubbleSpec<OMROptionLetter>[] = letters.map((letter, idx) => ({
           label: letter,
           cx: firstBubbleX + idx * bubbleStep,
@@ -282,8 +369,8 @@ export function generateOMRSheetGeometry(config: Pick<
   }
 
   // ==================== PART II: TRUE / FALSE (Đ/S a,b,c,d) ====================
-  const p2Count = Math.max(0, Math.min(8, Math.round(config.part2Count || 0)));
-  const part2StartY = p1Count > 0 ? part1StartY + part1H + 12 : part1StartY;
+  const sectionGap = isTightStack ? 8 : 12;
+  const part2StartY = p1Count > 0 ? part1StartY + part1H + sectionGap : part1StartY;
   let part2H = 0;
   const part2Blocks: Part2QuestionBlockSpec[] = [];
 
@@ -293,26 +380,26 @@ export function generateOMRSheetGeometry(config: Pick<
     const areaX = 70;
     const areaW = 860;
     const blockGapX = 16;
-    const blockGapY = 12;
+    const blockGapY = isTightStack ? 8 : 12;
     const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow; // 203
-    const blockH = 140;
-    const subDy = 24;
-    const tfR = 8.2;
+    const blockH = isTightStack ? 120 : 140;
+    const subDy = isTightStack ? 20.5 : 24;
+    const tfR = isTightStack ? 7.6 : 8.2;
 
-    part2H = 34 + blockRowsCount * blockH + (blockRowsCount - 1) * blockGapY + 10;
+    part2H = (isTightStack ? 26 : 34) + blockRowsCount * blockH + (blockRowsCount - 1) * blockGapY + (isTightStack ? 6 : 10);
 
     const subKeys: OMRSubKey[] = ['a', 'b', 'c', 'd'];
     for (let idx = 0; idx < p2Count; idx++) {
       const rIdx = Math.floor(idx / blocksPerRow);
       const cIdx = idx % blocksPerRow;
       const bx = areaX + cIdx * (blockW + blockGapX);
-      const by = part2StartY + 32 + rIdx * (blockH + blockGapY);
+      const by = part2StartY + (isTightStack ? 24 : 32) + rIdx * (blockH + blockGapY);
 
       const cxTrue = bx + blockW * 0.48;
       const cxFalse = bx + blockW * 0.78;
 
       const rows = subKeys.map((sk, sIdx) => {
-        const cy = by + 44 + sIdx * subDy;
+        const cy = by + (isTightStack ? 36 : 44) + sIdx * subDy;
         return {
           subKey: sk,
           cy,
@@ -334,16 +421,96 @@ export function generateOMRSheetGeometry(config: Pick<
     }
   }
 
-  // ==================== PART III: ESSAY ZONE ====================
-  const part3StartY =
+  // ==================== PART III (SHORT ANSWER): -, ., 0..9 MATRIX ====================
+  const part3ShortStartY =
     p2Count > 0
-      ? part2StartY + part2H + 12
+      ? part2StartY + part2H + sectionGap
       : p1Count > 0
-      ? part1StartY + part1H + 12
+      ? part1StartY + part1H + sectionGap
+      : part1StartY;
+  let part3ShortH = 0;
+  const part3ShortBlocks: Part3ShortQuestionBlockSpec[] = [];
+
+  if (p3ShortCount > 0) {
+    const blocksPerRow = 4;
+    const blockRowsCount = Math.ceil(p3ShortCount / blocksPerRow);
+    const areaX = 70;
+    const areaW = 860;
+    const blockGapX = 16;
+    const blockGapY = isTightStack ? 8 : 12;
+    const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow; // 203
+    const shortChars = Math.max(4, Math.min(6, Math.round(layout.shortBoxChars || 4)));
+
+    const maxBottomBound = essayEnabled ? 1236 : 1338;
+    const headerAllowance = 28;
+    const availForBlocks = Math.max(190, maxBottomBound - part3ShortStartY - headerAllowance - (blockRowsCount - 1) * blockGapY);
+    const targetBlockH = Math.min(blockRowsCount === 1 ? 260 : 235, Math.floor(availForBlocks / blockRowsCount));
+
+    const charBoxH = targetBlockH >= 230 ? 22 : 19;
+    const charBoxTopOffset = 22;
+    const bubbleStartOffset = charBoxTopOffset + charBoxH + (targetBlockH >= 230 ? 15 : 13);
+    const shortDy = Math.max(12.2, Math.min(16.2, (targetBlockH - bubbleStartOffset - 10) / 11));
+    const shortBubbleR = shortDy >= 15 ? 6.0 : shortDy >= 13.5 ? 5.5 : 5.1;
+    const blockH = Math.round(bubbleStartOffset + 11 * shortDy + 10);
+
+    part3ShortH = 26 + blockRowsCount * blockH + (blockRowsCount - 1) * blockGapY + 8;
+
+    const colStep = shortChars === 4 ? 36 : shortChars === 5 ? 30 : 25.5;
+    const charBoxW = Math.min(25, colStep - 4);
+    const colAreaLeftPad = 30;
+    const colAreaW = blockW - colAreaLeftPad - 8;
+
+    for (let idx = 0; idx < p3ShortCount; idx++) {
+      const rIdx = Math.floor(idx / blocksPerRow);
+      const cIdx = idx % blocksPerRow;
+      const bx = areaX + cIdx * (blockW + blockGapX);
+      const by = part3ShortStartY + 26 + rIdx * (blockH + blockGapY);
+
+      const firstColCenterX = bx + colAreaLeftPad + (colAreaW - (shortChars - 1) * colStep) / 2;
+      const columns: Part3ShortQuestionBlockSpec['columns'] = [];
+
+      for (let c = 0; c < shortChars; c++) {
+        const cx = firstColCenterX + c * colStep;
+        const bubbles: BubbleSpec<string>[] = SHORT_ANSWER_BUBBLE_CHARS.map((ch, rowIdx) => ({
+          label: ch,
+          cx,
+          cy: by + bubbleStartOffset + rowIdx * shortDy,
+          r: shortBubbleR,
+        }));
+        columns.push({
+          charIndex: c,
+          boxX: cx - charBoxW / 2,
+          cx,
+          bubbles,
+        });
+      }
+
+      part3ShortBlocks.push({
+        questionNumber: idx + 1,
+        boxX: bx,
+        boxY: by,
+        boxW: blockW,
+        boxH: blockH,
+        charBoxW,
+        charBoxH,
+        charBoxY: by + charBoxTopOffset,
+        columns,
+      });
+    }
+  }
+
+  // ==================== ESSAY ZONE (PHẦN III hoặc PHẦN IV) ====================
+  const part3StartY =
+    p3ShortCount > 0
+      ? part3ShortStartY + part3ShortH + sectionGap
+      : p2Count > 0
+      ? part2StartY + part2H + sectionGap
+      : p1Count > 0
+      ? part1StartY + part1H + sectionGap
       : part1StartY;
   const maxBottomY = 1332;
   const remainingH = Math.max(0, maxBottomY - part3StartY);
-  const part3Visible = Boolean(config.includePart3Essay) && remainingH >= 90;
+  const part3Visible = essayEnabled && remainingH >= 75;
 
   return {
     width,
@@ -383,13 +550,30 @@ export function generateOMRSheetGeometry(config: Pick<
       boxH: part2H,
       blocks: part2Blocks,
     },
+    part3ShortSection: {
+      visible: p3ShortCount > 0,
+      boxX: 70,
+      boxY: part3ShortStartY,
+      boxW: 860,
+      boxH: part3ShortH,
+      blocks: part3ShortBlocks,
+    },
     part3Section: {
       visible: part3Visible,
       boxX: 70,
       boxY: part3StartY,
       boxW: 860,
       boxH: part3Visible ? remainingH : 0,
-      lineSpacing: 32,
+      lineSpacing: remainingH >= 200 ? 32 : 28,
+    },
+    metaFlags: {
+      schemaVersion: useAdaptiveV2 ? 2 : 1,
+      showScoreBox,
+      showSignature,
+      showBubbleGuide,
+      essaySectionLabel: p3ShortCount > 0 ? 'PHẦN IV' : 'PHẦN III',
+      paperSize,
+      style,
     },
   };
 }
@@ -424,12 +608,13 @@ export function buildVariantKeyFromExam(
 
   const p1 = questions.filter((q) => q.type === 'multiple_choice');
   const p2 = questions.filter((q) => q.type === 'true_false');
+  const p3Short = questions.filter((q) => q.type === 'fill_blank');
 
-  // If code matches exam's own code or '000'/'101' default unshuffled check? Wait: ShuffledExamExportModal shuffles every code including 101.
-  // If user wants original unshuffled exam key, code '001' or direct exam.examCode keeps original order when matching exam.examCode.
+  // If code matches exam's own code, preserve original order; otherwise use deterministic seeded shuffle.
   const useOriginalOrder = Boolean(exam.examCode && exam.examCode === code);
   const sP1 = useOriginalOrder ? p1 : shuffleWithSeed(p1, seed + 11);
   const sP2 = useOriginalOrder ? p2 : shuffleWithSeed(p2, seed + 37);
+  const sP3Short = useOriginalOrder ? p3Short : shuffleWithSeed(p3Short, seed + 53);
 
   const part1Keys: Record<number, OMROptionLetter> = {};
   sP1.forEach((q, idx) => {
@@ -453,10 +638,29 @@ export function buildVariantKeyFromExam(
     part2Keys[idx + 1] = subs;
   });
 
+  const part3ShortKeys: Record<number, OMRShortAnswerKey> = {};
+  sP3Short.forEach((q, idx) => {
+    const acceptable = [...(q.acceptableAnswers || [])]
+      .map((a) => String(a || '').trim())
+      .filter(Boolean);
+    if (acceptable.length === 0 && q.correctOption) acceptable.push(String(q.correctOption).trim());
+    if (acceptable.length === 0 && q.sampleAnswer) acceptable.push(String(q.sampleAnswer).trim());
+    part3ShortKeys[idx + 1] = {
+      acceptableAnswers: acceptable,
+      dataType: q.shortAnswerConfig?.dataType || 'decimal',
+      scoringMode: q.shortAnswerConfig?.scoringMode || 'acceptable_list',
+      maxChars: q.shortAnswerConfig?.maxChars || 4,
+      tolerance: q.shortAnswerConfig?.tolerance,
+      caseSensitive: q.shortAnswerConfig?.caseSensitive,
+      points: q.points,
+    };
+  });
+
   return {
     code,
     part1Keys,
     part2Keys,
+    part3ShortKeys,
   };
 }
 
@@ -469,11 +673,18 @@ export function createDefaultOMRTemplate(
   if (linkedExam && questions.length > 0) {
     const p1Qs = questions.filter((q) => q.type === 'multiple_choice');
     const p2Qs = questions.filter((q) => q.type === 'true_false');
+    const p3ShortQs = questions.filter((q) => q.type === 'fill_blank');
     const p3Qs = questions.filter((q) => q.type === 'essay');
 
     const p1Points = p1Qs.reduce((acc, q) => acc + (q.points || 0.25), 0);
     const p2Points = p2Qs.reduce((acc, q) => acc + (q.points || 1), 0);
+    const p3ShortPoints = p3ShortQs.reduce((acc, q) => acc + (q.points || 0.5), 0);
     const p3Points = p3Qs.reduce((acc, q) => acc + (q.points || 1), 0);
+
+    const maxShortChars = p3ShortQs.reduce(
+      (max, q) => Math.max(max, q.shortAnswerConfig?.maxChars || 4),
+      4
+    );
 
     const baseCodes = linkedExam.examCode
       ? [linkedExam.examCode, '101', '102', '103', '104'].filter(
@@ -485,6 +696,7 @@ export function createDefaultOMRTemplate(
 
     return {
       id: `omr_tpl_${linkedExam.id}`,
+      schemaVersion: 2,
       title: linkedExam.title,
       schoolName: 'TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI',
       subjectName: linkedExam.subjectName || 'Môn học',
@@ -492,13 +704,25 @@ export function createDefaultOMRTemplate(
       linkedExamId: linkedExam.id,
       sbdDigits: 4,
       examCodeDigits: 3,
-      part1Count: Math.min(60, p1Qs.length > 0 ? p1Qs.length : linkedExam.questionCount || 20),
-      part1TotalScore: p1Points > 0 ? Number(p1Points.toFixed(2)) : p2Qs.length === 0 && p3Qs.length === 0 ? 10 : 6,
+      part1Count: Math.min(60, p1Qs.length),
+      part1TotalScore: p1Qs.length > 0 ? Number(p1Points.toFixed(2)) : 0,
       part2Count: Math.min(8, p2Qs.length),
       part2TotalScore: p2Qs.length > 0 ? Number(p2Points.toFixed(2)) : 0,
       part2ScoringMode: 'moet_2025',
+      part3ShortCount: Math.min(8, p3ShortQs.length),
+      part3ShortTotalScore: p3ShortQs.length > 0 ? Number(p3ShortPoints.toFixed(2)) : 0,
       includePart3Essay: p3Qs.length > 0,
       part3MaxScore: p3Qs.length > 0 ? Number(p3Points.toFixed(2)) : 0,
+      sheetLayout: {
+        paperSize: 'A4',
+        style: 'minimal',
+        density: 'compact',
+        shortBoxChars: Math.max(4, Math.min(6, maxShortChars)),
+        showEssaySection: p3Qs.length > 0,
+        showScoreBox: false,
+        showSignature: false,
+        showBubbleGuide: false,
+      },
       examCodes,
       createdAt: now,
       updatedAt: now,
@@ -515,6 +739,7 @@ export function createDefaultOMRTemplate(
     const code = linkedExam.examCode || '101';
     return {
       id: `omr_tpl_${linkedExam.id}`,
+      schemaVersion: 2,
       title: linkedExam.title,
       schoolName: 'TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI',
       subjectName: linkedExam.subjectName || 'Môn học',
@@ -527,43 +752,77 @@ export function createDefaultOMRTemplate(
       part2Count: 0,
       part2TotalScore: 0,
       part2ScoringMode: 'moet_2025',
+      part3ShortCount: 0,
+      part3ShortTotalScore: 0,
       includePart3Essay: false,
       part3MaxScore: 0,
-      examCodes: [{ code, part1Keys: p1Fallback, part2Keys: {} }],
+      sheetLayout: {
+        paperSize: 'A4',
+        style: 'minimal',
+        density: 'compact',
+        shortBoxChars: 4,
+        showEssaySection: false,
+        showScoreBox: false,
+        showSignature: false,
+        showBubbleGuide: false,
+      },
+      examCodes: [{ code, part1Keys: p1Fallback, part2Keys: {}, part3ShortKeys: {} }],
       createdAt: now,
       updatedAt: now,
     };
   }
 
-  // Default balanced 2025 VN exam sheet (20 MCQ + 2 T/F + Essay area)
+  // Default balanced 2025 VN exam sheet (12 MCQ + 4 T/F + 4 Short Answer, clean smart adaptive v2)
   const p1Default: Record<number, OMROptionLetter> = {};
   const letters: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 12; i++) {
     p1Default[i] = letters[(i - 1) % 4];
   }
 
   const p2Default: Record<number, Record<OMRSubKey, OMRTrueFalseValue>> = {
     1: { a: 'Đ', b: 'S', c: 'Đ', d: 'S' },
     2: { a: 'S', b: 'Đ', c: 'Đ', d: 'S' },
+    3: { a: 'Đ', b: 'Đ', c: 'S', d: 'S' },
+    4: { a: 'S', b: 'S', c: 'Đ', d: 'Đ' },
+  };
+
+  const p3ShortDefault: Record<number, OMRShortAnswerKey> = {
+    1: { acceptableAnswers: ['12'], dataType: 'integer', scoringMode: 'acceptable_list', maxChars: 4 },
+    2: { acceptableAnswers: ['-2.5', '-2,5'], dataType: 'negative', scoringMode: 'acceptable_list', maxChars: 4 },
+    3: { acceptableAnswers: ['0.75', '0,75'], dataType: 'decimal', scoringMode: 'numeric_tolerance', tolerance: 0.01, maxChars: 4 },
+    4: { acceptableAnswers: ['125'], dataType: 'integer', scoringMode: 'acceptable_list', maxChars: 4 },
   };
 
   return {
     id: `omr_tpl_${Date.now().toString(36)}`,
-    title: 'Kiểm tra đánh giá định kỳ (OMR)',
+    schemaVersion: 2,
+    title: 'Kiểm tra đánh giá định kỳ (OMR 2025)',
     schoolName: 'TRƯỜNG TIỂU HỌC & THCS NGUYỄN VĂN TRỖI',
     subjectName: 'Toán học',
     grade: '9',
     sbdDigits: 4,
     examCodeDigits: 3,
-    part1Count: 20,
-    part1TotalScore: 5,
-    part2Count: 2,
-    part2TotalScore: 2,
+    part1Count: 12,
+    part1TotalScore: 3,
+    part2Count: 4,
+    part2TotalScore: 4,
     part2ScoringMode: 'moet_2025',
-    includePart3Essay: true,
-    part3MaxScore: 3,
+    part3ShortCount: 4,
+    part3ShortTotalScore: 3,
+    includePart3Essay: false,
+    part3MaxScore: 0,
+    sheetLayout: {
+      paperSize: 'A4',
+      style: 'minimal',
+      density: 'compact',
+      shortBoxChars: 4,
+      showEssaySection: false,
+      showScoreBox: false,
+      showSignature: false,
+      showBubbleGuide: false,
+    },
     examCodes: [
-      { code: '101', part1Keys: { ...p1Default }, part2Keys: { ...p2Default } },
+      { code: '101', part1Keys: { ...p1Default }, part2Keys: { ...p2Default }, part3ShortKeys: { ...p3ShortDefault } },
       {
         code: '102',
         part1Keys: Object.fromEntries(
@@ -575,7 +834,10 @@ export function createDefaultOMRTemplate(
         part2Keys: {
           1: { a: 'S', b: 'Đ', c: 'S', d: 'Đ' },
           2: { a: 'Đ', b: 'S', c: 'Đ', d: 'S' },
+          3: { a: 'S', b: 'S', c: 'Đ', d: 'Đ' },
+          4: { a: 'Đ', b: 'Đ', c: 'S', d: 'S' },
         },
+        part3ShortKeys: { ...p3ShortDefault },
       },
     ],
     createdAt: now,
@@ -584,10 +846,11 @@ export function createDefaultOMRTemplate(
 }
 
 /**
- * Ensures every examCode variant has entries for 1..part1Count and 1..part2Count
+ * Ensures every examCode variant has entries for 1..part1Count, 1..part2Count, and 1..part3ShortCount
  * so UI Key Editor defaults and computeOMRScoreBreakdown stay synchronized.
  */
 export function ensureVariantKeysCoverCounts(template: OMRTemplateConfig): OMRTemplateConfig {
+  const shortCount = Math.max(0, template.part3ShortCount || 0);
   const nextCodes = template.examCodes.map((v) => {
     const p1 = { ...v.part1Keys };
     for (let q = 1; q <= template.part1Count; q++) {
@@ -597,13 +860,24 @@ export function ensureVariantKeysCoverCounts(template: OMRTemplateConfig): OMRTe
     for (let q = 1; q <= template.part2Count; q++) {
       if (!p2[q]) p2[q] = { a: 'Đ', b: 'Đ', c: 'S', d: 'S' };
     }
-    return { ...v, part1Keys: p1, part2Keys: p2 };
+    const p3Short = { ...(v.part3ShortKeys || {}) };
+    for (let q = 1; q <= shortCount; q++) {
+      if (!p3Short[q]) {
+        p3Short[q] = {
+          acceptableAnswers: [],
+          dataType: 'decimal',
+          scoringMode: 'acceptable_list',
+          maxChars: template.sheetLayout?.shortBoxChars || 4,
+        };
+      }
+    }
+    return { ...v, part1Keys: p1, part2Keys: p2, part3ShortKeys: p3Short };
   });
   return { ...template, examCodes: nextCodes };
 }
 
 /**
- * Pure grading calculator from confirmed Part I, Part II, and Part III values.
+ * Pure grading calculator from confirmed Part I, Part II, Part III Short Answer, and Essay values.
  */
 export function computeOMRScoreBreakdown(params: {
   template: OMRTemplateConfig;
@@ -612,15 +886,20 @@ export function computeOMRScoreBreakdown(params: {
   part2Answers: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>;
   part1States?: Record<number, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }>;
   part2States?: Record<number, Record<OMRSubKey, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }>>;
+  part3ShortAnswers?: Record<number, string>;
+  part3ShortReadings?: Record<number, OMRPart3ShortReading>;
   part3EssayScore: number;
 }): {
   matchedVariant: OMRKeyVariant | null;
   part1Results: OMRPart1QuestionResult[];
   part2Results: OMRPart2QuestionResult[];
+  part3ShortResults: OMRPart3ShortQuestionResult[];
   part1Score: number;
   part1Max: number;
   part2Score: number;
   part2Max: number;
+  part3ShortScore: number;
+  part3ShortMax: number;
   part3EssayScore: number;
   part3Max: number;
   totalScore: number;
@@ -632,7 +911,16 @@ export function computeOMRScoreBreakdown(params: {
   ambiguousCount: number;
   needsReview: boolean;
 } {
-  const { template, examCode, part1Answers, part2Answers, part1States, part2States } = params;
+  const {
+    template,
+    examCode,
+    part1Answers,
+    part2Answers,
+    part1States,
+    part2States,
+    part3ShortAnswers,
+    part3ShortReadings,
+  } = params;
   const matchedVariant =
     template.examCodes.find((v) => v.code.trim() === examCode.trim()) || null;
 
@@ -645,6 +933,7 @@ export function computeOMRScoreBreakdown(params: {
   let blankCount = 0;
   let multipleCount = 0;
   let ambiguousCount = 0;
+  let shortManualPending = 0;
 
   const part1Results: OMRPart1QuestionResult[] = [];
   for (let q = 1; q <= template.part1Count; q++) {
@@ -755,7 +1044,7 @@ export function computeOMRScoreBreakdown(params: {
     if (qKey) {
       if (matchedSubCount === 4) correctCount++;
       else if (matchedSubCount === 0 && Object.values(qAns).every((v) => !v)) {
-        // already counted in blankCount per subitem or untouched
+        // untouched
       } else {
         wrongCount++;
       }
@@ -771,6 +1060,103 @@ export function computeOMRScoreBreakdown(params: {
     });
   }
 
+  // ==================== PART III: SHORT ANSWER GRADING ====================
+  const p3ShortCount = Math.max(0, Math.min(8, template.part3ShortCount || 0));
+  const p3ShortMax = p3ShortCount > 0 ? Math.max(0, template.part3ShortTotalScore || 0) : 0;
+  const p3ShortDefaultPerQ = p3ShortCount > 0 ? p3ShortMax / p3ShortCount : 0;
+  let part3ShortScore = 0;
+  const part3ShortResults: OMRPart3ShortQuestionResult[] = [];
+
+  // Use explicit per-question points if all questions define them and sum matches p3ShortMax
+  let useCustomShortPts = false;
+  if (p3ShortCount > 0 && matchedVariant?.part3ShortKeys) {
+    let customSum = 0;
+    let allSet = true;
+    for (let q = 1; q <= p3ShortCount; q++) {
+      const pts = matchedVariant.part3ShortKeys[q]?.points;
+      if (typeof pts === 'number' && pts > 0) customSum += pts;
+      else allSet = false;
+    }
+    if (allSet && Math.abs(customSum - p3ShortMax) <= 0.05) {
+      useCustomShortPts = true;
+    }
+  }
+
+  for (let q = 1; q <= p3ShortCount; q++) {
+    const rawReading = part3ShortReadings?.[q];
+    const hasTeacherEdit = part3ShortAnswers && part3ShortAnswers[q] !== undefined;
+    const entered = String(
+      hasTeacherEdit ? part3ShortAnswers![q] : rawReading?.recognizedText ?? ''
+    ).trim();
+    const editChangedFromRecognition =
+      hasTeacherEdit && entered !== String(rawReading?.recognizedText ?? '').trim();
+
+    const key = matchedVariant?.part3ShortKeys?.[q];
+    const maxQ = useCustomShortPts ? Number(key?.points || p3ShortDefaultPerQ) : p3ShortDefaultPerQ;
+    const acceptable = (key?.acceptableAnswers || []).filter(Boolean);
+
+    const readingObj: OMRPart3ShortReading = rawReading || {
+      questionNumber: q,
+      columns: [],
+      recognizedText: entered,
+      rawChars: entered ? entered.split('') : [],
+      state: entered ? 'selected' : 'blank',
+      confidence: entered ? 1 : 0,
+      needsManualReview: false,
+    };
+
+    let status: OMRPart3ShortQuestionResult['status'] = 'blank';
+    let earned = 0;
+
+    if (!editChangedFromRecognition && rawReading?.state === 'multiple') {
+      status = 'multiple';
+      multipleCount++;
+    } else if (!editChangedFromRecognition && rawReading?.state === 'ambiguous') {
+      status = 'ambiguous';
+      ambiguousCount++;
+    } else if (!entered) {
+      status = 'blank';
+      blankCount++;
+    } else if (!key || (acceptable.length === 0 && key.scoringMode !== 'manual')) {
+      status = 'no_key';
+    } else {
+      const evalRes = evaluateShortAnswer(entered, {
+        acceptableAnswers: acceptable,
+        shortAnswerConfig: {
+          dataType: key.dataType,
+          scoringMode: key.scoringMode,
+          maxChars: key.maxChars,
+          tolerance: key.tolerance,
+          caseSensitive: key.caseSensitive,
+        },
+      });
+      if (evalRes.needsManualReview) {
+        status = 'manual_pending';
+        shortManualPending++;
+      } else if (evalRes.isCorrect) {
+        status = 'correct';
+        earned = Number(maxQ.toFixed(4));
+        part3ShortScore += earned;
+        correctCount++;
+      } else {
+        status = 'wrong';
+        wrongCount++;
+      }
+    }
+
+    part3ShortResults.push({
+      questionNumber: q,
+      reading: readingObj,
+      enteredAnswer: entered,
+      acceptableAnswers: acceptable,
+      dataType: key?.dataType,
+      scoringMode: key?.scoringMode,
+      status,
+      earnedPoints: Number(earned.toFixed(3)),
+      maxPoints: Number(maxQ.toFixed(3)),
+    });
+  }
+
   const p3Max = template.includePart3Essay ? Math.max(0, template.part3MaxScore || 0) : 0;
   const p3Score = template.includePart3Essay
     ? Math.max(0, Math.min(p3Max, Number(params.part3EssayScore || 0)))
@@ -778,18 +1164,22 @@ export function computeOMRScoreBreakdown(params: {
 
   const finalP1 = Number(part1Score.toFixed(2));
   const finalP2 = Number(part2Score.toFixed(2));
+  const finalP3Short = Number(part3ShortScore.toFixed(2));
   const finalP3 = Number(p3Score.toFixed(2));
-  const totalScore = Number((finalP1 + finalP2 + finalP3).toFixed(2));
-  const maxScore = Number((p1Max + p2Max + p3Max).toFixed(2));
+  const totalScore = Number((finalP1 + finalP2 + finalP3Short + finalP3).toFixed(2));
+  const maxScore = Number((p1Max + p2Max + p3ShortMax + p3Max).toFixed(2));
 
   return {
     matchedVariant,
     part1Results,
     part2Results,
+    part3ShortResults,
     part1Score: finalP1,
     part1Max: Number(p1Max.toFixed(2)),
     part2Score: finalP2,
     part2Max: Number(p2Max.toFixed(2)),
+    part3ShortScore: finalP3Short,
+    part3ShortMax: Number(p3ShortMax.toFixed(2)),
     part3EssayScore: finalP3,
     part3Max: Number(p3Max.toFixed(2)),
     totalScore,
@@ -799,7 +1189,8 @@ export function computeOMRScoreBreakdown(params: {
     blankCount,
     multipleCount,
     ambiguousCount,
-    needsReview: ambiguousCount > 0 || multipleCount > 0 || !matchedVariant,
+    needsReview:
+      ambiguousCount > 0 || multipleCount > 0 || shortManualPending > 0 || !matchedVariant,
   };
 }
 

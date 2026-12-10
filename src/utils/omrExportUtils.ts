@@ -65,7 +65,8 @@ function buildClassRosterRows(records: OMRGradedRecord[]) {
     'Mã đề': r.examCode || '',
     'Điểm Phần I (TN)': r.part1Score,
     'Điểm Phần II (Đ/S)': r.part2Score,
-    'Điểm Phần III (Tự luận)': r.part3EssayScore,
+    'Điểm Trả lời ngắn': r.part3ShortScore || 0,
+    'Điểm Tự luận': r.part3EssayScore,
     'Tổng điểm': r.totalScore,
     'Thang điểm': r.maxScore,
     'Số ý/câu đúng': r.correctCount,
@@ -89,6 +90,10 @@ function buildStudentDetailedQuestionRows(records: OMRGradedRecord[], template?:
     template?.part2Count || 0,
     ...records.map((r) => r.part2Results.length)
   );
+  const maxP3Short = Math.max(
+    template?.part3ShortCount || 0,
+    ...records.map((r) => r.part3ShortResults?.length || 0)
+  );
 
   return records.map((r, idx) => {
     const row: Record<string, any> = {
@@ -100,7 +105,8 @@ function buildStudentDetailedQuestionRows(records: OMRGradedRecord[], template?:
       'Tổng điểm': r.totalScore,
       'Phần I': r.part1Score,
       'Phần II': r.part2Score,
-      'Phần III (TL)': r.part3EssayScore,
+      'Trả lời ngắn': r.part3ShortScore || 0,
+      'Tự luận': r.part3EssayScore,
       'Trạng thái': r.needsReview ? 'CẦN KIỂM TRA' : 'Hoàn thành',
     };
 
@@ -138,6 +144,25 @@ function buildStudentDetailedQuestionRows(records: OMRGradedRecord[], template?:
           })
           .join(' | ');
         row[`P2_C${q}`] = `${subStr} (${block.earnedPoints}đ)`;
+      }
+    }
+
+    for (let q = 1; q <= maxP3Short; q++) {
+      const sr = r.part3ShortResults?.find((x) => x.questionNumber === q);
+      if (!sr) {
+        row[`TLN_C${q}`] = '';
+      } else if (sr.status === 'correct') {
+        row[`TLN_C${q}`] = `${sr.enteredAnswer} (Đúng)`;
+      } else if (sr.status === 'wrong') {
+        row[`TLN_C${q}`] = `${sr.enteredAnswer} (Sai - ĐA:${sr.acceptableAnswers[0] || '?'})`;
+      } else if (sr.status === 'blank') {
+        row[`TLN_C${q}`] = 'Trống';
+      } else if (sr.status === 'manual_pending') {
+        row[`TLN_C${q}`] = `${sr.enteredAnswer} (Chấm tay)`;
+      } else if (sr.status === 'ambiguous' || sr.status === 'multiple') {
+        row[`TLN_C${q}`] = `${sr.enteredAnswer || '?'} (CẦN KIỂM TRA)`;
+      } else {
+        row[`TLN_C${q}`] = sr.enteredAnswer || '';
       }
     }
 
@@ -179,7 +204,8 @@ export function exportOMRMultiClassWorkbook(
     { wch: 10 },
     { wch: 16 },
     { wch: 16 },
-    { wch: 18 },
+    { wch: 16 },
+    { wch: 16 },
     { wch: 12 },
     { wch: 12 },
     { wch: 14 },

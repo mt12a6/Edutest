@@ -29,9 +29,13 @@ import {
 } from '../../types/omr';
 import {
   analyzeOMRImageData,
-  compressSheetCanvasToJpeg,
   drawOMROverlayHUD
 } from '../../utils/omrVisionEngine';
+import {
+  decodeImageBlobToUnifiedPayload,
+  extractVideoFrameToUnifiedPayload
+} from '../../utils/omrImagePreprocess';
+import { processImageDataThroughUnifiedOMR } from '../../utils/omrBatchProcessor';
 import {
   computeOMRScoreBreakdown,
   generateOMRSheetGeometry
@@ -78,7 +82,8 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     width: number;
     height: number;
   } | null>(null);
-  const [showRectifiedPreview, setShowRectifiedPreview] = useState<boolean>(false);
+  const [previewMode, setPreviewMode] = useState<'overlay' | 'warped' | 'original'>('overlay');
+  const [isUploadingFile, setIsUploadingFile] = useState<boolean>(false);
 
   // Editable teacher-verified fields
   const [selectedClass, setSelectedClass] = useState<string>(classes[0]?.name || 'Khác');
@@ -90,6 +95,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   const [part2Edits, setPart2Edits] = useState<
     Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>
   >({});
+  const [part3ShortEdits, setPart3ShortEdits] = useState<Record<number, string>>({});
   const [part3ScoreInput, setPart3ScoreInput] = useState<number>(0);
   const [notesInput, setNotesInput] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -98,18 +104,24 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   const geometry = useMemo(
     () =>
       generateOMRSheetGeometry({
+        schemaVersion: template.schemaVersion,
         sbdDigits: template.sbdDigits,
         examCodeDigits: template.examCodeDigits,
         part1Count: template.part1Count,
         part2Count: template.part2Count,
+        part3ShortCount: template.part3ShortCount,
         includePart3Essay: template.includePart3Essay,
+        sheetLayout: template.sheetLayout,
       }),
     [
+      template.schemaVersion,
       template.sbdDigits,
       template.examCodeDigits,
       template.part1Count,
       template.part2Count,
+      template.part3ShortCount,
       template.includePart3Essay,
+      template.sheetLayout,
     ]
   );
 
@@ -178,6 +190,16 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       }
     }
 
+    const p3ShortAnswers: Record<number, string> = {};
+    const p3ShortCount = Math.max(0, template.part3ShortCount || 0);
+    for (let q = 1; q <= p3ShortCount; q++) {
+      if (lockedAnalysis) {
+        p3ShortAnswers[q] = part3ShortEdits[q] ?? '';
+      } else {
+        p3ShortAnswers[q] = activeAnalysis?.part3ShortReadings?.[q]?.recognizedText ?? '';
+      }
+    }
+
     const effectiveCode = lockedAnalysis
       ? examCodeInput
       : activeAnalysis?.examCodeValue && !activeAnalysis.examCodeValue.includes('?')
@@ -191,6 +213,8 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       part2Answers: p2Answers,
       part1States: p1States,
       part2States: p2States,
+      part3ShortAnswers: p3ShortAnswers,
+      part3ShortReadings: activeAnalysis?.part3ShortReadings,
       part3EssayScore: part3ScoreInput,
     });
   }, [
@@ -199,6 +223,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     lockedAnalysis,
     part1Edits,
     part2Edits,
+    part3ShortEdits,
     examCodeInput,
     part3ScoreInput,
   ]);
@@ -269,6 +294,14 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       };
     }
     setPart2Edits(p2);
+
+    const p3Short: Record<number, string> = {};
+    const p3ShortCount = Math.max(0, template.part3ShortCount || 0);
+    for (let q = 1; q <= p3ShortCount; q++) {
+      p3Short[q] = analysis.part3ShortReadings?.[q]?.recognizedText ?? '';
+    }
+    setPart3ShortEdits(p3Short);
+
     setPart3ScoreInput(0);
     setNotesInput('');
   };
@@ -306,7 +339,15 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
         video: {
           facingMode: { ideal: targetFacing },
           width: { ideal: 1920 },
-          height: { ideal: 1080 },
+          height: { ideal: 1440 },
+        },
+        audio: false,
+      },
+      {
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1600 },
+          height: { ideal: 1200 },
         },
         audio: false,
       },
@@ -423,9 +464,14 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               );
             }
 
-            // Stabilization auto-lock check
+            // Stabilization auto-lock check -> capture high-res 1600px frame via unified pipeline
             if (autoLockEnabled && analysis.detected && !analysis.quality.isBlurry) {
-              const sig = buildAnalysisSignature(analysis, template.part1Count, template.part2Count);
+              const sig = buildAnalysisSignature(
+                analysis,
+                template.part1Count,
+                template.part2Count,
+                template.part3ShortCount || 0
+              );
               if (sig === stableHitsRef.current.signature) {
                 stableHitsRef.current.count += 1;
               } else {
@@ -433,19 +479,21 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               }
 
               if (stableHitsRef.current.count >= 2) {
-                // Re-run once with warped preview + save high-res compressed image
-                const fullAnalysis = analyzeOMRImageData(imgData, template, {
-                  generateWarpedPreview: true,
-                });
-                const compressed = compressSheetCanvasToJpeg(
-                  video,
-                  video.videoWidth,
-                  video.videoHeight,
-                  1050,
-                  0.74
-                );
-                playBeep();
-                populateReviewFromAnalysis(fullAnalysis, compressed);
+                const hiResPayload = extractVideoFrameToUnifiedPayload(video, 1600);
+                if (hiResPayload) {
+                  const unified = processImageDataThroughUnifiedOMR(hiResPayload.imageData, template, {
+                    recordId: `omr_${Date.now()}`,
+                    defaultClassName: selectedClass,
+                    graderName,
+                    rosterStudents: classStudents,
+                    hasPreviewImage: Boolean(hiResPayload.previewImage.dataUrl),
+                    sourceLabel: 'Camera trực tiếp',
+                    generateWarpedPreview: true,
+                  });
+                  playBeep();
+                  setPreviewMode('overlay');
+                  populateReviewFromAnalysis(unified.analysis, hiResPayload.previewImage);
+                }
                 stableHitsRef.current = { signature: '', count: 0 };
               }
             } else if (!analysis.detected) {
@@ -472,54 +520,63 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       cancelled = true;
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [cameraActive, lockedAnalysis, template, geometry, autoLockEnabled, matchedKeyForLive]);
+  }, [cameraActive, lockedAnalysis, template, geometry, autoLockEnabled, matchedKeyForLive, selectedClass, graderName, classStudents]);
 
   const handleManualSnapshot = () => {
     const video = videoRef.current;
     if (!video || video.videoWidth === 0) return;
 
-    const work = workCanvasRef.current || document.createElement('canvas');
-    const maxSide = 1280;
-    const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
-    work.width = Math.round(video.videoWidth * scale);
-    work.height = Math.round(video.videoHeight * scale);
-    const ctx = work.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
+    const payload = extractVideoFrameToUnifiedPayload(video, 1600);
+    if (!payload) return;
 
-    ctx.drawImage(video, 0, 0, work.width, work.height);
-    const imgData = ctx.getImageData(0, 0, work.width, work.height);
-    const analysis = analyzeOMRImageData(imgData, template, { generateWarpedPreview: true });
-    const compressed = compressSheetCanvasToJpeg(video, video.videoWidth, video.videoHeight, 1050, 0.74);
+    const unified = processImageDataThroughUnifiedOMR(payload.imageData, template, {
+      recordId: `omr_${Date.now()}`,
+      defaultClassName: selectedClass,
+      graderName,
+      rosterStudents: classStudents,
+      hasPreviewImage: Boolean(payload.previewImage.dataUrl),
+      sourceLabel: 'Chụp camera',
+      generateWarpedPreview: true,
+    });
 
-    if (analysis.detected) {
+    if (unified.analysis.detected) {
       playBeep();
     }
-    populateReviewFromAnalysis(analysis, compressed);
+    setPreviewMode('overlay');
+    populateReviewFromAnalysis(unified.analysis, payload.previewImage);
   };
 
-  const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const c = document.createElement('canvas');
-      const maxSide = 1400;
-      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-      c.width = Math.round(img.width * scale);
-      c.height = Math.round(img.height * scale);
-      const ctx = c.getContext('2d', { willReadFrequently: true });
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, c.width, c.height);
-        const imgData = ctx.getImageData(0, 0, c.width, c.height);
-        const analysis = analyzeOMRImageData(imgData, template, { generateWarpedPreview: true });
-        const compressed = compressSheetCanvasToJpeg(c, c.width, c.height, 1050, 0.74);
-        populateReviewFromAnalysis(analysis, compressed);
-      }
-      URL.revokeObjectURL(url);
-    };
-    img.src = url;
     e.target.value = '';
+    if (!file) return;
+
+    setCameraError(null);
+    setIsUploadingFile(true);
+    stopCamera();
+
+    try {
+      const payload = await decodeImageBlobToUnifiedPayload(file, 1600);
+      const unified = processImageDataThroughUnifiedOMR(payload.imageData, template, {
+        recordId: `omr_${Date.now()}`,
+        defaultClassName: selectedClass,
+        graderName,
+        rosterStudents: classStudents,
+        hasPreviewImage: Boolean(payload.previewImage.dataUrl),
+        sourceLabel: file.name,
+        generateWarpedPreview: true,
+      });
+
+      if (unified.analysis.detected) {
+        playBeep();
+      }
+      setPreviewMode(unified.analysis.annotatedOverlayDataUrl ? 'overlay' : 'original');
+      populateReviewFromAnalysis(unified.analysis, payload.previewImage);
+    } catch (err: any) {
+      setCameraError(err?.message || 'Không thể xử lý ảnh phiếu OMR.');
+    } finally {
+      setIsUploadingFile(false);
+    }
   };
 
   const toggleTorch = async () => {
@@ -539,6 +596,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     setCapturedImage(null);
     setStudentNameInput('');
     setSbdInput('');
+    setPart3ShortEdits({});
     setNotesInput('');
     stableHitsRef.current = { signature: '', count: 0 };
   };
@@ -559,10 +617,13 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
         examCode: examCodeInput.trim(),
         part1Results: breakdown.part1Results,
         part2Results: breakdown.part2Results,
+        part3ShortResults: breakdown.part3ShortResults,
         part1Score: breakdown.part1Score,
         part1Max: breakdown.part1Max,
         part2Score: breakdown.part2Score,
         part2Max: breakdown.part2Max,
+        part3ShortScore: breakdown.part3ShortScore,
+        part3ShortMax: breakdown.part3ShortMax,
         part3EssayScore: breakdown.part3EssayScore,
         part3Max: breakdown.part3Max,
         totalScore: breakdown.totalScore,
@@ -634,11 +695,12 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
 
             <button
               type="button"
+              disabled={isUploadingFile}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="w-4 h-4 text-indigo-600" />
-              <span>Tải ảnh phiếu</span>
+              <span>{isUploadingFile ? 'Đang xử lý ảnh...' : 'Tải ảnh phiếu'}</span>
             </button>
             <input
               ref={fileInputRef}
@@ -730,20 +792,26 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </div>
         )}
 
-        {/* Camera Viewport with TNMaker-style Overlay Canvas & Instant Score HUD */}
+        {/* Camera Viewport with 1:1 object-contain HUD Overlay & Pre-Save Inspection Preview */}
         <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-[3/4] max-h-[640px] w-full flex items-center justify-center shadow-lg">
           <video
             ref={videoRef}
             autoPlay
             playsInline
             muted
-            className={`w-full h-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
+            className={`w-full h-full object-contain ${cameraActive && !lockedAnalysis ? 'block' : 'hidden'}`}
           />
 
-          {/* Show uploaded or captured image when camera is off */}
-          {!cameraActive && capturedImage?.dataUrl && (
+          {/* Show locked/uploaded inspection preview when locked or camera is off */}
+          {lockedAnalysis && capturedImage?.dataUrl && (
             <img
-              src={showRectifiedPreview && lockedAnalysis?.warpedPreviewDataUrl ? lockedAnalysis.warpedPreviewDataUrl : capturedImage.dataUrl}
+              src={
+                previewMode === 'warped' && lockedAnalysis.warpedPreviewDataUrl
+                  ? lockedAnalysis.warpedPreviewDataUrl
+                  : previewMode === 'overlay' && lockedAnalysis.annotatedOverlayDataUrl
+                  ? lockedAnalysis.annotatedOverlayDataUrl
+                  : capturedImage.dataUrl
+              }
               alt="Ảnh phiếu OMR đã chụp"
               className="w-full h-full object-contain bg-slate-950"
             />
@@ -757,7 +825,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               <div className="space-y-1">
                 <p className="text-sm font-bold text-white">Sẵn sàng chấm phiếu trực tiếp</p>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
-                  Mở camera trên iPhone Safari hoặc trình duyệt máy tính và đưa cả 4 ô vuông định vị góc vào khung hình.
+                  Mở camera trên điện thoại hoặc máy tính và đưa cả 4 ô vuông định vị góc vào khung hình.
                 </p>
               </div>
               <button
@@ -771,11 +839,11 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
             </div>
           )}
 
-          {/* Live HUD Canvas Overlay */}
-          {cameraActive && (
+          {/* Live HUD Canvas Overlay (exact 1:1 object-contain match with video stream) */}
+          {cameraActive && !lockedAnalysis && (
             <canvas
               ref={overlayCanvasRef}
-              className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              className="absolute inset-0 w-full h-full object-contain pointer-events-none"
             />
           )}
 
@@ -788,7 +856,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>
                       {lockedAnalysis ? 'Đã chốt phiếu' : 'Đang nhận diện'}
-                      {activeAnalysis.orientation === '180' ? ' (Xoay 180°)' : ''}
+                      {activeAnalysis.orientation !== '0' ? ` (Xoay ${activeAnalysis.orientation}°)` : ''}
                     </span>
                   </>
                 ) : (
@@ -807,7 +875,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
             </div>
           )}
 
-          {/* Bottom live diagnostic warning + manual shutter bar */}
+          {/* Bottom live diagnostic warning + manual shutter / inspection toggle bar */}
           {(cameraActive || lockedAnalysis) && (
             <div className="absolute bottom-3 inset-x-3 space-y-2">
               {activeAnalysis && (!activeAnalysis.detected || activeAnalysis.quality.warnings.length > 0) && (
@@ -816,7 +884,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 {cameraActive && !lockedAnalysis && (
                   <button
                     type="button"
@@ -833,21 +901,49 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
                     <button
                       type="button"
                       onClick={handleResetScan}
-                      className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-white font-bold text-xs border border-white/20 flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-white font-bold text-xs border border-white/20 flex items-center gap-1.5 cursor-pointer"
                     >
-                      <RotateCcw className="w-4 h-4" />
-                      <span>Quét phiếu khác</span>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Quét lại</span>
                     </button>
+                    {lockedAnalysis.annotatedOverlayDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewMode('overlay')}
+                        className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                          previewMode === 'overlay'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-900/85 text-slate-200 border border-white/20'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Vùng nhận diện</span>
+                      </button>
+                    )}
                     {lockedAnalysis.warpedPreviewDataUrl && (
                       <button
                         type="button"
-                        onClick={() => setShowRectifiedPreview((v) => !v)}
-                        className="min-h-[44px] px-4 py-2 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                        onClick={() => setPreviewMode('warped')}
+                        className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                          previewMode === 'warped'
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-900/85 text-slate-200 border border-white/20'
+                        }`}
                       >
-                        <Eye className="w-4 h-4" />
-                        <span>{showRectifiedPreview ? 'Xem ảnh gốc' : 'Xem ảnh căn phẳng'}</span>
+                        <span>Ảnh căn phẳng</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode('original')}
+                      className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                        previewMode === 'original'
+                          ? 'bg-white text-slate-900'
+                          : 'bg-slate-900/85 text-slate-200 border border-white/20'
+                      }`}
+                    >
+                      <span>Ảnh gốc</span>
+                    </button>
                   </>
                 )}
               </div>
@@ -872,8 +968,10 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               {breakdown.totalScore} <span className="text-sm font-semibold text-slate-400">/ {breakdown.maxScore}</span>
             </div>
             <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-              P.I: {breakdown.part1Score}đ · P.II: {breakdown.part2Score}đ
-              {template.includePart3Essay ? ` · P.III: ${breakdown.part3EssayScore}đ` : ''}
+              {template.part1Count > 0 ? `P.I: ${breakdown.part1Score}đ` : ''}
+              {template.part2Count > 0 ? ` · P.II: ${breakdown.part2Score}đ` : ''}
+              {(template.part3ShortCount || 0) > 0 ? ` · Ngắn: ${breakdown.part3ShortScore}đ` : ''}
+              {template.includePart3Essay ? ` · Tự luận: ${breakdown.part3EssayScore}đ` : ''}
             </div>
           </div>
         </div>
@@ -1108,13 +1206,69 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </div>
         )}
 
-        {/* Part III Essay Manual Score + Save Action */}
+        {/* Part III Short Answer Interactive Grid */}
+        {(template.part3ShortCount || 0) > 0 && (
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-800">
+                Phần III: Trả lời ngắn ({breakdown.part3ShortScore}/{breakdown.part3ShortMax} đ)
+              </span>
+              <span className="text-[11px] text-slate-500">Sửa ký tự nếu nét tô bị mờ</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-1">
+              {breakdown.part3ShortResults.map((sr) => (
+                <div
+                  key={`p3s-res-${sr.questionNumber}`}
+                  className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
+                    sr.status === 'correct'
+                      ? 'bg-emerald-50 border-emerald-200'
+                      : sr.status === 'wrong'
+                      ? 'bg-rose-50 border-rose-200'
+                      : sr.status === 'manual_pending' || sr.status === 'ambiguous' || sr.status === 'multiple'
+                      ? 'bg-amber-50 border-amber-300'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-bold">
+                    <span className="text-slate-800">Câu {sr.questionNumber}</span>
+                    <span className="tabular-nums text-[11px]">
+                      {sr.status === 'correct'
+                        ? `Đúng (+${sr.earnedPoints}đ)`
+                        : sr.status === 'wrong'
+                        ? `Sai (ĐA: ${sr.acceptableAnswers[0] || '?'})`
+                        : sr.status === 'manual_pending'
+                        ? 'Cần chấm tay'
+                        : sr.status === 'ambiguous' || sr.status === 'multiple'
+                        ? 'Cần KT'
+                        : 'Trống'}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    disabled={!lockedAnalysis}
+                    value={lockedAnalysis ? part3ShortEdits[sr.questionNumber] ?? sr.enteredAnswer : sr.enteredAnswer}
+                    onChange={(e) =>
+                      setPart3ShortEdits((prev) => ({
+                        ...prev,
+                        [sr.questionNumber]: e.target.value,
+                      }))
+                    }
+                    placeholder="Trống"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-slate-900 text-xs disabled:opacity-75"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Essay Manual Score + Save Action */}
         <div className="pt-3 border-t border-slate-100 space-y-3">
           {template.includePart3Essay && (
             <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
               <div>
                 <span className="font-bold text-slate-800 block">
-                  Phần III: Điểm Tự luận (GV chấm trên giấy)
+                  {(template.part3ShortCount || 0) > 0 ? 'Phần IV' : 'Phần III'}: Điểm Tự luận (GV chấm trên giấy)
                 </span>
                 <span className="text-[11px] text-slate-500">
                   Tối đa {template.part3MaxScore} điểm — tự động cộng vào tổng điểm
@@ -1163,7 +1317,8 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
 function buildAnalysisSignature(
   analysis: OMRScanAnalysis,
   p1Count: number,
-  p2Count: number
+  p2Count: number,
+  p3ShortCount = 0
 ): string {
   const p1 = Array.from({ length: p1Count }, (_, i) => analysis.part1Readings[i + 1]?.value || '_').join('');
   const p2 = Array.from({ length: p2Count }, (_, i) => {
@@ -1171,5 +1326,6 @@ function buildAnalysisSignature(
     if (!r) return '____';
     return `${r.a?.value || '_'}${r.b?.value || '_'}${r.c?.value || '_'}${r.d?.value || '_'}`;
   }).join('');
-  return `${analysis.examCodeValue}|${analysis.sbdValue}|${p1}|${p2}`;
+  const p3s = Array.from({ length: p3ShortCount }, (_, i) => analysis.part3ShortReadings?.[i + 1]?.recognizedText || '_').join('|');
+  return `${analysis.examCodeValue}|${analysis.sbdValue}|${p1}|${p2}|${p3s}`;
 }

@@ -22,6 +22,9 @@ import {
   OMRGradedRecord,
   OMRKeyVariant,
   OMROptionLetter,
+  OMRShortAnswerDataType,
+  OMRShortAnswerKey,
+  OMRShortAnswerScoringMode,
   OMRSubKey,
   OMRTemplateConfig,
   OMRTrueFalseValue
@@ -90,6 +93,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const [inspectingImageUrl, setInspectingImageUrl] = useState<string | null>(null);
   const [inspectingLoading, setInspectingLoading] = useState<boolean>(false);
   const [editEssayScore, setEditEssayScore] = useState<number>(0);
+  const [editShortEdits, setEditShortEdits] = useState<Record<number, string>>({});
 
   // Initial Load
   useEffect(() => {
@@ -219,6 +223,11 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const handleInspectRecord = async (record: OMRGradedRecord) => {
     setInspectingRecord(record);
     setEditEssayScore(record.part3EssayScore);
+    const shortMap: Record<number, string> = {};
+    (record.part3ShortResults || []).forEach((sr) => {
+      shortMap[sr.questionNumber] = sr.enteredAnswer || '';
+    });
+    setEditShortEdits(shortMap);
     setInspectingImageUrl(null);
     if (record.hasImage) {
       setInspectingLoading(true);
@@ -249,6 +258,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
       examCode: inspectingRecord.examCode,
       part1Answers: p1Ans,
       part2Answers: p2Ans,
+      part3ShortAnswers: editShortEdits,
       part3EssayScore: editEssayScore,
     });
 
@@ -256,8 +266,11 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
       ...inspectingRecord,
       part1Results: recalc.part1Results,
       part2Results: recalc.part2Results,
+      part3ShortResults: recalc.part3ShortResults,
       part1Score: recalc.part1Score,
       part2Score: recalc.part2Score,
+      part3ShortScore: recalc.part3ShortScore,
+      part3ShortMax: recalc.part3ShortMax,
       part3EssayScore: recalc.part3EssayScore,
       totalScore: recalc.totalScore,
       correctCount: recalc.correctCount,
@@ -732,6 +745,119 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                   </div>
                 </div>
               )}
+              {/* Part III Short Answer Key Grid */}
+              {(activeTemplate.part3ShortCount || 0) > 0 && (
+                <div className="space-y-2 pt-3 border-t border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide">
+                      Phần III: Trả lời ngắn ({activeTemplate.part3ShortCount} câu) — Mã {activeVariant.code}
+                    </h4>
+                    <span className="text-[11px] text-slate-500">
+                      Ngăn cách nhiều đáp án đúng bằng dấu chấm phẩy (;)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {Array.from({ length: activeTemplate.part3ShortCount || 0 }, (_, idx) => {
+                      const qNum = idx + 1;
+                      const shortKey: OMRShortAnswerKey = activeVariant.part3ShortKeys?.[qNum] || {
+                        acceptableAnswers: [],
+                        dataType: 'decimal',
+                        scoringMode: 'acceptable_list',
+                        maxChars: activeTemplate.sheetLayout?.shortBoxChars || 4,
+                      };
+                      const updateShortKey = (patch: Partial<OMRShortAnswerKey>) => {
+                        const updated: OMRTemplateConfig = {
+                          ...activeTemplate,
+                          examCodes: activeTemplate.examCodes.map((v) =>
+                            v.code === activeVariant.code
+                              ? {
+                                  ...v,
+                                  part3ShortKeys: {
+                                    ...(v.part3ShortKeys || {}),
+                                    [qNum]: { ...shortKey, ...patch },
+                                  },
+                                }
+                              : v
+                          ),
+                        };
+                        handlePersistTemplate(updated);
+                      };
+                      return (
+                        <div
+                          key={`key-p3s-${qNum}`}
+                          className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-slate-900">Câu {qNum}</span>
+                            <select
+                              value={shortKey.scoringMode || 'acceptable_list'}
+                              onChange={(e) =>
+                                updateShortKey({
+                                  scoringMode: e.target.value as OMRShortAnswerScoringMode,
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold"
+                            >
+                              <option value="exact_key">Khớp chính xác</option>
+                              <option value="acceptable_list">Nhiều đáp án tương đương</option>
+                              <option value="numeric_tolerance">Sai số số học</option>
+                              <option value="manual">GV chấm thủ công</option>
+                            </select>
+                          </div>
+
+                          <input
+                            type="text"
+                            value={(shortKey.acceptableAnswers || []).join('; ')}
+                            onChange={(e) =>
+                              updateShortKey({
+                                acceptableAnswers: e.target.value
+                                  .split(/[;\n]/)
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              })
+                            }
+                            placeholder="VD: -2.5; -2,5; -5/2"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-slate-800"
+                          />
+
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <select
+                              value={shortKey.dataType || 'decimal'}
+                              onChange={(e) =>
+                                updateShortKey({
+                                  dataType: e.target.value as OMRShortAnswerDataType,
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-200 bg-white font-medium"
+                            >
+                              <option value="integer">Số nguyên</option>
+                              <option value="negative">Số âm</option>
+                              <option value="decimal">Số thập phân</option>
+                              <option value="short_text">Từ / Ký hiệu</option>
+                              <option value="pattern">Mẫu chuỗi</option>
+                            </select>
+                            {shortKey.scoringMode === 'numeric_tolerance' && (
+                              <label className="flex items-center gap-1 font-medium text-slate-600">
+                                <span>Sai số:</span>
+                                <input
+                                  type="number"
+                                  step={0.01}
+                                  min={0}
+                                  value={shortKey.tolerance ?? 0.01}
+                                  onChange={(e) =>
+                                    updateShortKey({ tolerance: Math.max(0, Number(e.target.value) || 0) })
+                                  }
+                                  className="w-16 px-1.5 py-1 rounded border border-slate-200 bg-white text-right font-mono"
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -826,7 +952,8 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                     <th className="py-2.5 px-3">Mã đề</th>
                     <th className="py-2.5 px-3 text-right">P.I</th>
                     <th className="py-2.5 px-3 text-right">P.II</th>
-                    <th className="py-2.5 px-3 text-right">P.III (TL)</th>
+                    <th className="py-2.5 px-3 text-right">TL Ngắn</th>
+                    <th className="py-2.5 px-3 text-right">Tự luận</th>
                     <th className="py-2.5 px-3 text-right">Tổng điểm</th>
                     <th className="py-2.5 px-3">Trạng thái</th>
                     <th className="py-2.5 px-3 text-right">Thao tác</th>
@@ -847,6 +974,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums">{r.part1Score}</td>
                       <td className="py-2.5 px-3 text-right tabular-nums">{r.part2Score}</td>
+                      <td className="py-2.5 px-3 text-right tabular-nums">{r.part3ShortScore || 0}</td>
                       <td className="py-2.5 px-3 text-right tabular-nums">{r.part3EssayScore}</td>
                       <td className="py-2.5 px-3 text-right font-extrabold text-emerald-700 tabular-nums">
                         {r.totalScore} / {r.maxScore}
@@ -955,29 +1083,63 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                   </div>
                 )}
 
-                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-                  <div className="font-bold text-slate-800">Chi tiết Phần I (Trắc nghiệm):</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {inspectingRecord.part1Results.map((item) => (
-                      <div
-                        key={`insp-p1-${item.questionNumber}`}
-                        className={`p-2 rounded-lg border ${
-                          item.status === 'correct'
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                            : item.status === 'wrong'
-                            ? 'bg-rose-50 border-rose-200 text-rose-900'
-                            : 'bg-amber-50 border-amber-200 text-amber-900'
-                        }`}
-                      >
-                        <div className="font-bold">
-                          C.{item.questionNumber}: {item.selectedOption || 'Trống'}
-                        </div>
-                        {item.correctOption && (
-                          <div className="text-[10px] opacity-80">ĐA: {item.correctOption}</div>
-                        )}
+                <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+                  {inspectingRecord.part1Results.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-bold text-slate-800">Chi tiết Phần I (Trắc nghiệm):</div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {inspectingRecord.part1Results.map((item) => (
+                          <div
+                            key={`insp-p1-${item.questionNumber}`}
+                            className={`p-2 rounded-lg border ${
+                              item.status === 'correct'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                : item.status === 'wrong'
+                                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                                : 'bg-amber-50 border-amber-200 text-amber-900'
+                            }`}
+                          >
+                            <div className="font-bold">
+                              C.{item.questionNumber}: {item.selectedOption || 'Trống'}
+                            </div>
+                            {item.correctOption && (
+                              <div className="text-[10px] opacity-80">ĐA: {item.correctOption}</div>
+                            )}
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  )}
+
+                  {(inspectingRecord.part3ShortResults || []).length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <div className="font-bold text-slate-800">Chi tiết Trả lời ngắn (sửa nếu cần):</div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(inspectingRecord.part3ShortResults || []).map((sr) => (
+                          <div
+                            key={`insp-p3s-${sr.questionNumber}`}
+                            className="p-2 rounded-lg border border-slate-200 bg-slate-50 space-y-1"
+                          >
+                            <div className="flex justify-between font-bold text-[11px]">
+                              <span>Câu {sr.questionNumber}</span>
+                              <span>ĐA: {sr.acceptableAnswers[0] || '--'}</span>
+                            </div>
+                            <input
+                              type="text"
+                              value={editShortEdits[sr.questionNumber] ?? sr.enteredAnswer}
+                              onChange={(e) =>
+                                setEditShortEdits((prev) => ({
+                                  ...prev,
+                                  [sr.questionNumber]: e.target.value,
+                                }))
+                              }
+                              className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono font-bold text-xs"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <button

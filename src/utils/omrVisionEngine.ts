@@ -3,6 +3,7 @@ import {
   OMR_CANVAS_H,
   OMR_CANVAS_W,
   OMRSheetGeometry,
+  Part3ShortQuestionBlockSpec,
   Point2D,
   generateOMRSheetGeometry
 } from './omrSheetSpec';
@@ -10,12 +11,15 @@ import {
   OMRBubbleMeasurement,
   OMRImageQuality,
   OMROptionLetter,
+  OMRPart3ShortReading,
   OMRRowReading,
   OMRScanAnalysis,
+  OMRShortAnswerKey,
   OMRSubKey,
   OMRTemplateConfig,
   OMRTrueFalseValue
 } from '../types/omr';
+import { evaluateShortAnswer } from './grading';
 
 interface BullseyeCandidate {
   x: number;
@@ -33,7 +37,7 @@ export function analyzeOMRImageData(
   config: Pick<
     OMRTemplateConfig,
     'sbdDigits' | 'examCodeDigits' | 'part1Count' | 'part2Count' | 'includePart3Essay'
-  >,
+  > & Partial<Pick<OMRTemplateConfig, 'schemaVersion' | 'part3ShortCount' | 'sheetLayout'>>,
   options: {
     generateWarpedPreview?: boolean;
   } = {}
@@ -84,28 +88,42 @@ export function analyzeOMRImageData(
   const p90 = findHistogramPercentile(hist, n, 0.9);
   const contrastSpread = p90 - p10;
 
-  // Compute Laplacian edge sharpness across central grid
+  // Compute top-decile edge sharpness across central sheet (invariant to blank white space)
   const blurScore = computeSharpnessScore(gray, width, height);
 
-  // 2. Build Integral Image & Bradley-Roth Adaptive Threshold Map
-  const integral = buildIntegralImage(gray, width, height);
-  const blockRadius = Math.max(10, Math.round(Math.min(width, height) * 0.024));
-  const binary = adaptiveThreshold(gray, integral, width, height, blockRadius, 0.85, 13);
+  // 2. Mild 3x3 smoothing for threshold stability against mobile ISO/JPEG grain, then Integral + Adaptive Threshold
+  const smoothGray = smoothGray3x3(gray, width, height);
+  const integral = buildIntegralImage(smoothGray, width, height);
+  const blockRadius = Math.max(10, Math.round(Math.min(width, height) * 0.025));
+  const binary = adaptiveThreshold(smoothGray, integral, width, height, blockRadius, 0.87, 11);
 
-  // 3. Detect Nested Bullseye Square Fiducials
-  const candidates = detectBullseyeMarkers(binary, width, height);
+  // 3. Detect Nested Bullseye Square Fiducials & select best 4-corner A4 quadrilateral
+  let activeBinary = binary;
+  let candidates = detectBullseyeMarkers(activeBinary, width, height);
+  let quad = selectBestSheetQuad(candidates, width, height);
 
-  // 4. Select best 4-corner A4 quadrilateral
-  const quad = selectBestSheetQuad(candidates, width, height);
+  // Two-pass rescue for dim / low-contrast mobile captures
+  if (!quad) {
+    const stretched = contrastStretchGray(smoothGray, p10, p90);
+    const integral2 = buildIntegralImage(stretched, width, height);
+    const binary2 = adaptiveThreshold(stretched, integral2, width, height, blockRadius, 0.84, 8);
+    const candidates2 = detectBullseyeMarkers(binary2, width, height);
+    const quad2 = selectBestSheetQuad(candidates2, width, height);
+    if (quad2 || candidates2.length > candidates.length) {
+      activeBinary = binary2;
+      candidates = candidates2;
+      quad = quad2;
+    }
+  }
 
   const initialQuality: OMRImageQuality = {
     meanBrightness: Math.round(meanBrightness),
     contrastSpread: Math.round(contrastSpread),
     blurScore: Number(blurScore.toFixed(1)),
     skewRatio: 0,
-    isTooDark: meanBrightness < 62,
-    isTooBright: meanBrightness > 238,
-    isBlurry: blurScore < 8.5,
+    isTooDark: meanBrightness < 55,
+    isTooBright: meanBrightness > 242,
+    isBlurry: blurScore < 10.5,
     isSkewed: false,
     warnings: [],
   };
@@ -118,7 +136,7 @@ export function analyzeOMRImageData(
   if (initialQuality.isBlurry) {
     initialQuality.warnings.push('Hình ảnh hơi nhòe, vui lòng giữ chắc điện thoại.');
   }
-  if (contrastSpread < 45) {
+  if (contrastSpread < 40) {
     initialQuality.warnings.push('Độ tương phản thấp — đưa phiếu sát hơn vào khung hình.');
   }
 
@@ -133,9 +151,9 @@ export function analyzeOMRImageData(
     };
   }
 
-  // 5. Refine corner centers using local centroid around each bullseye center & resolve 0° vs 180° orientation
+  // 5. Refine corner centers using local centroid around each bullseye center & resolve orientation
   const refinedCorners = quad.map((pt) =>
-    refineBullseyeCenter(binary, width, height, pt.x, pt.y, pt.size)
+    refineBullseyeCenter(activeBinary, width, height, pt.x, pt.y, pt.size)
   );
 
   const orientationResult = resolveSheetOrientationAndHomography(
@@ -211,14 +229,17 @@ export function analyzeOMRImageData(
     part2Readings[block.questionNumber] = qMap;
   }
 
-  let warpedPreviewDataUrl: string | undefined;
-  if (options.generateWarpedPreview && typeof document !== 'undefined') {
-    warpedPreviewDataUrl = renderWarpedGrayscaleDataUrl(warped, OMR_CANVAS_W, OMR_CANVAS_H);
+  const part3ShortReadings: Record<number, OMRPart3ShortReading> = {};
+  if (geometry.part3ShortSection.visible) {
+    for (const blk of geometry.part3ShortSection.blocks) {
+      part3ShortReadings[blk.questionNumber] = readShortAnswerBlock(warped, blk, blackRef);
+    }
   }
 
-  const elapsed = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+  let warpedPreviewDataUrl: string | undefined;
+  let annotatedOverlayDataUrl: string | undefined;
 
-  return {
+  const partialResult: OMRScanAnalysis = {
     detected: true,
     orientation,
     imageWidth: width,
@@ -234,8 +255,31 @@ export function analyzeOMRImageData(
     examCodeNeedsReview,
     part1Readings,
     part2Readings,
+    part3ShortReadings,
+    processingMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+  };
+
+  if (options.generateWarpedPreview && typeof document !== 'undefined') {
+    warpedPreviewDataUrl = renderAnnotatedWarpedPreviewDataUrl(
+      warped,
+      OMR_CANVAS_W,
+      OMR_CANVAS_H,
+      partialResult,
+      geometry
+    );
+    annotatedOverlayDataUrl = renderAnnotatedOriginalOverlayDataUrl(
+      data,
+      width,
+      height,
+      partialResult,
+      geometry
+    );
+  }
+
+  return {
+    ...partialResult,
     warpedPreviewDataUrl,
-    processingMs: elapsed,
+    annotatedOverlayDataUrl,
   };
 }
 
@@ -271,6 +315,19 @@ function buildFailureAnalysis(
     };
   }
 
+  const part3ShortReadings: Record<number, OMRPart3ShortReading> = {};
+  for (const blk of geometry.part3ShortSection.blocks) {
+    part3ShortReadings[blk.questionNumber] = {
+      questionNumber: blk.questionNumber,
+      columns: [],
+      recognizedText: '',
+      rawChars: [],
+      state: 'blank',
+      confidence: 0,
+      needsManualReview: false,
+    };
+  }
+
   return {
     detected: false,
     orientation: '0',
@@ -297,8 +354,105 @@ function buildFailureAnalysis(
     examCodeNeedsReview: false,
     part1Readings,
     part2Readings,
+    part3ShortReadings,
     failureReason,
     processingMs: elapsed,
+  };
+}
+
+function readShortAnswerBlock(
+  warped: Uint8Array,
+  block: Part3ShortQuestionBlockSpec,
+  blackRef: number
+): OMRPart3ShortReading {
+  const columns = block.columns.map((col) =>
+    sampleAndClassifyGroup(warped, col.bubbles, blackRef, { kind: 'vertical_column' })
+  );
+  const rawChars = columns.map((c) => (c.state === 'selected' && c.value ? c.value : ''));
+
+  const hasMultiple = columns.some((c) => c.state === 'multiple');
+  const hasAmbiguous = columns.some((c) => c.state === 'ambiguous');
+  const anyFilled = rawChars.some((ch) => ch !== '');
+
+  // Check for internal blank gap between two filled columns (e.g. ['1', '', '5', ''])
+  let firstNonBlank = -1;
+  let lastNonBlank = -1;
+  rawChars.forEach((ch, idx) => {
+    if (ch !== '' || columns[idx].state === 'multiple' || columns[idx].state === 'ambiguous') {
+      if (firstNonBlank === -1) firstNonBlank = idx;
+      lastNonBlank = idx;
+    }
+  });
+  let hasInternalGap = false;
+  if (firstNonBlank !== -1) {
+    for (let i = firstNonBlank; i <= lastNonBlank; i++) {
+      if (rawChars[i] === '' && columns[i].state === 'blank') {
+        hasInternalGap = true;
+        break;
+      }
+    }
+  }
+
+  const recognizedText = columns
+    .map((c, idx) => {
+      if (c.state === 'selected' && c.value) return c.value;
+      if (c.state === 'multiple' || c.state === 'ambiguous') return '?';
+      if (hasInternalGap && idx >= firstNonBlank && idx <= lastNonBlank) return '_';
+      return '';
+    })
+    .join('');
+
+  if (!anyFilled && !hasMultiple && !hasAmbiguous) {
+    return {
+      questionNumber: block.questionNumber,
+      columns,
+      recognizedText: '',
+      rawChars,
+      state: 'blank',
+      confidence: 0.9,
+      needsManualReview: false,
+    };
+  }
+
+  if (hasMultiple) {
+    return {
+      questionNumber: block.questionNumber,
+      columns,
+      recognizedText,
+      rawChars,
+      state: 'multiple',
+      confidence: 0.25,
+      needsManualReview: true,
+      reason: `Câu ${block.questionNumber} (Trả lời ngắn): Có cột tô nhiều ô`,
+    };
+  }
+
+  if (hasAmbiguous || hasInternalGap) {
+    return {
+      questionNumber: block.questionNumber,
+      columns,
+      recognizedText,
+      rawChars,
+      state: 'ambiguous',
+      confidence: 0.4,
+      needsManualReview: true,
+      reason: hasInternalGap
+        ? `Câu ${block.questionNumber} (Trả lời ngắn): Có cột trống xen giữa — cần GV kiểm tra`
+        : `Câu ${block.questionNumber} (Trả lời ngắn): Nét tô mờ/chưa rõ — cần GV kiểm tra`,
+    };
+  }
+
+  const confs = columns.filter((c) => c.state === 'selected').map((c) => c.confidence);
+  const minConf = confs.length > 0 ? Math.min(...confs) : 0.8;
+
+  return {
+    questionNumber: block.questionNumber,
+    columns,
+    recognizedText,
+    rawChars,
+    state: 'selected',
+    confidence: Number(minConf.toFixed(2)),
+    needsManualReview: false,
   };
 }
 
@@ -312,31 +466,72 @@ function findHistogramPercentile(hist: Uint32Array, total: number, pct: number):
   return 255;
 }
 
-function computeSharpnessScore(gray: Uint8Array, w: number, h: number): number {
-  const stepX = Math.max(3, Math.floor(w / 90));
-  const stepY = Math.max(3, Math.floor(h / 90));
-  let sumAbsLap = 0;
-  let count = 0;
-  const xStart = Math.floor(w * 0.15);
-  const xEnd = Math.floor(w * 0.85);
-  const yStart = Math.floor(h * 0.15);
-  const yEnd = Math.floor(h * 0.85);
+function smoothGray3x3(gray: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(w * h);
+  out.set(gray);
+  for (let y = 1; y < h - 1; y++) {
+    const rPrev = (y - 1) * w;
+    const rCur = y * w;
+    const rNext = (y + 1) * w;
+    for (let x = 1; x < w - 1; x++) {
+      const sum =
+        gray[rPrev + x - 1] +
+        (gray[rPrev + x] << 1) +
+        gray[rPrev + x + 1] +
+        (gray[rCur + x - 1] << 1) +
+        (gray[rCur + x] << 2) +
+        (gray[rCur + x + 1] << 1) +
+        gray[rNext + x - 1] +
+        (gray[rNext + x] << 1) +
+        gray[rNext + x + 1];
+      out[rCur + x] = (sum + 8) >> 4;
+    }
+  }
+  return out;
+}
 
+function contrastStretchGray(gray: Uint8Array, pLow: number, pHigh: number): Uint8Array {
+  const span = Math.max(20, pHigh - pLow);
+  const out = new Uint8Array(gray.length);
+  for (let i = 0; i < gray.length; i++) {
+    const norm = ((gray[i] - pLow) * 255) / span;
+    out[i] = norm <= 0 ? 0 : norm >= 255 ? 255 : Math.round(norm);
+  }
+  return out;
+}
+
+function computeSharpnessScore(gray: Uint8Array, w: number, h: number): number {
+  const stepX = Math.max(2, Math.floor(w / 120));
+  const stepY = Math.max(2, Math.floor(h / 120));
+  const d = Math.max(1, Math.round(Math.min(w, h) / 650));
+  const xStart = Math.max(d + 1, Math.floor(w * 0.12));
+  const xEnd = Math.min(w - d - 1, Math.floor(w * 0.88));
+  const yStart = Math.max(d + 1, Math.floor(h * 0.12));
+  const yEnd = Math.min(h - d - 1, Math.floor(h * 0.88));
+
+  const edgeVals: number[] = [];
   for (let y = yStart; y < yEnd; y += stepY) {
     const row = y * w;
     for (let x = xStart; x < xEnd; x += stepX) {
       const c = gray[row + x];
       const lap =
         4 * c -
-        gray[row + x - 2] -
-        gray[row + x + 2] -
-        gray[(y - 2) * w + x] -
-        gray[(y + 2) * w + x];
-      sumAbsLap += Math.abs(lap);
-      count++;
+        gray[row + x - d] -
+        gray[row + x + d] -
+        gray[(y - d) * w + x] -
+        gray[(y + d) * w + x];
+      edgeVals.push(Math.abs(lap));
     }
   }
-  return count > 0 ? sumAbsLap / count : 0;
+  if (edgeVals.length === 0) return 0;
+  edgeVals.sort((a, b) => a - b);
+  // Top-decile edge sharpness ignores blank paper regions so sparse sheets don't score falsely low
+  const startIdx = Math.floor(edgeVals.length * 0.9);
+  let sumTop = 0;
+  for (let i = startIdx; i < edgeVals.length; i++) {
+    sumTop += edgeVals[i];
+  }
+  return sumTop / Math.max(1, edgeVals.length - startIdx);
 }
 
 function buildIntegralImage(gray: Uint8Array, w: number, h: number): Float64Array {
@@ -397,9 +592,9 @@ function detectBullseyeMarkers(
   h: number
 ): BullseyeCandidate[] {
   const rawHits: BullseyeCandidate[] = [];
-  const stepY = Math.max(2, Math.floor(h / 420));
-  const minMarkerSize = Math.max(12, Math.round(Math.min(w, h) * 0.015));
-  const maxMarkerSize = Math.round(Math.min(w, h) * 0.14);
+  const stepY = Math.max(2, Math.floor(h / 460));
+  const minMarkerSize = Math.max(10, Math.round(Math.min(w, h) * 0.011));
+  const maxMarkerSize = Math.round(Math.min(w, h) * 0.15);
 
   // Run-length scan along horizontal lines
   for (let y = 6; y < h - 6; y += stepY) {
@@ -643,8 +838,8 @@ function selectBestSheetQuad(
   imgH: number
 ): BullseyeCandidate[] | null {
   if (candidates.length < 4) return null;
-  const top = candidates.slice(0, 10);
-  const minArea = imgW * imgH * 0.06;
+  const top = candidates.slice(0, 12);
+  const minArea = imgW * imgH * 0.04;
 
   let bestScore = -1;
   let bestQuad: BullseyeCandidate[] | null = null;
@@ -747,7 +942,7 @@ function resolveSheetOrientationAndHomography(
   geometry: OMRSheetGeometry
 ): {
   orderedCorners: Array<{ x: number; y: number }>;
-  orientation: '0' | '180';
+  orientation: '0' | '90' | '180' | '270';
   invH: number[];
   skewRatio: number;
 } | null {
@@ -777,7 +972,7 @@ function resolveSheetOrientationAndHomography(
   let bestContrast = -999;
   let bestResult: {
     orderedCorners: Array<{ x: number; y: number }>;
-    orientation: '0' | '180';
+    orientation: '0' | '90' | '180' | '270';
     invH: number[];
     skewRatio: number;
   } | null = null;
@@ -839,9 +1034,18 @@ function resolveSheetOrientationAndHomography(
       );
       const skewRatio = Math.max(diagSkew, edgeSkew);
 
+      const dxTop = candidateCorners[1].x - candidateCorners[0].x;
+      const dyTop = candidateCorners[1].y - candidateCorners[0].y;
+      const deg = (Math.atan2(dyTop, dxTop) * 180) / Math.PI;
+      let detectedOrientation: '0' | '90' | '180' | '270' = '0';
+      if (deg >= -45 && deg < 45) detectedOrientation = '0';
+      else if (deg >= 45 && deg < 135) detectedOrientation = '90';
+      else if (deg >= -135 && deg < -45) detectedOrientation = '270';
+      else detectedOrientation = '180';
+
       bestResult = {
         orderedCorners: candidateCorners.map((c) => ({ x: c.x, y: c.y })),
-        orientation: shift >= 2 ? '180' : '0',
+        orientation: detectedOrientation,
         invH,
         skewRatio,
       };
@@ -1092,17 +1296,56 @@ function sampleAndClassifyGroup<T extends string>(
     }
   }
 
-  let localPaperWhite = 230;
+  let groupPaperWhite = 230;
   if (paperSamples.length >= 8) {
     paperSamples.sort((a, b) => a - b);
-    // 80th percentile ignores printed label letters and reflects clean paper luminance under local lighting
-    localPaperWhite = paperSamples[Math.floor(paperSamples.length * 0.8)];
+    groupPaperWhite = paperSamples[Math.floor(paperSamples.length * 0.8)];
   }
-  const dynamicRange = Math.max(38, localPaperWhite - blackRef);
-  const darkPixelCutoff = localPaperWhite - dynamicRange * 0.42;
 
-  // 2. Measure each bubble core (radius <= 0.68 * r)
+  // 2. Measure each bubble core using PER-BUBBLE local annular paper background
+  // so directional shadows / mobile flash gradients across SBD or rows cannot skew fill scores
   const measurements: OMRBubbleMeasurement[] = bubbles.map((b) => {
+    const ringInner2 = (b.r * 1.32) * (b.r * 1.32);
+    const ringOuter2 = (b.r * 2.35) * (b.r * 2.35);
+    const rx0 = Math.max(2, Math.floor(b.cx - b.r * 2.35));
+    const rx1 = Math.min(OMR_CANVAS_W - 3, Math.ceil(b.cx + b.r * 2.35));
+    const ry0 = Math.max(2, Math.floor(b.cy - b.r * 2.35));
+    const ry1 = Math.min(OMR_CANVAS_H - 3, Math.ceil(b.cy + b.r * 2.35));
+    const localRing: number[] = [];
+
+    for (let yy = ry0; yy <= ry1; yy += 2) {
+      const rowOff = yy * OMR_CANVAS_W;
+      const dy = yy - b.cy;
+      for (let xx = rx0; xx <= rx1; xx += 2) {
+        const dx = xx - b.cx;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= ringInner2 && d2 <= ringOuter2) {
+          let hitsOtherBubble = false;
+          for (let k = 0; k < bubbles.length; k++) {
+            const ob = bubbles[k];
+            const odx = xx - ob.cx;
+            const ody = yy - ob.cy;
+            if (odx * odx + ody * ody <= (ob.r + 2.2) * (ob.r + 2.2)) {
+              hitsOtherBubble = true;
+              break;
+            }
+          }
+          if (!hitsOtherBubble) {
+            localRing.push(warped[rowOff + xx]);
+          }
+        }
+      }
+    }
+
+    let localPaperWhite = groupPaperWhite;
+    if (localRing.length >= 10) {
+      localRing.sort((a, bVal) => a - bVal);
+      localPaperWhite = localRing[Math.floor(localRing.length * 0.78)];
+    }
+
+    const dynamicRange = Math.max(38, localPaperWhite - blackRef);
+    const darkPixelCutoff = localPaperWhite - dynamicRange * 0.42;
+
     const coreR = b.r * 0.68;
     const coreR2 = coreR * coreR;
     const xStart = Math.max(0, Math.floor(b.cx - coreR));
@@ -1210,7 +1453,13 @@ function sampleAndClassifyGroup<T extends string>(
   };
 }
 
-function renderWarpedGrayscaleDataUrl(warped: Uint8Array, w: number, h: number): string {
+function renderAnnotatedWarpedPreviewDataUrl(
+  warped: Uint8Array,
+  w: number,
+  h: number,
+  analysis: OMRScanAnalysis,
+  geometry: OMRSheetGeometry
+): string {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -1226,7 +1475,266 @@ function renderWarpedGrayscaleDataUrl(warped: Uint8Array, w: number, h: number):
     dst[p + 3] = 255;
   }
   ctx.putImageData(imgData, 0, 0);
-  return canvas.toDataURL('image/jpeg', 0.85);
+
+  // Draw zone outlines & detected bubble highlights directly in canonical coordinates
+  ctx.save();
+  ctx.strokeStyle = 'rgba(14, 165, 233, 0.7)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(geometry.sbdSection.boxX, geometry.sbdSection.boxY, geometry.sbdSection.boxW, geometry.sbdSection.boxH);
+  ctx.strokeRect(
+    geometry.examCodeSection.boxX,
+    geometry.examCodeSection.boxY,
+    geometry.examCodeSection.boxW,
+    geometry.examCodeSection.boxH
+  );
+  if (geometry.part1Section.rows.length > 0) {
+    ctx.strokeRect(geometry.part1Section.boxX, geometry.part1Section.boxY, geometry.part1Section.boxW, geometry.part1Section.boxH);
+  }
+  if (geometry.part2Section.visible) {
+    ctx.strokeRect(geometry.part2Section.boxX, geometry.part2Section.boxY, geometry.part2Section.boxW, geometry.part2Section.boxH);
+  }
+  if (geometry.part3ShortSection.visible) {
+    ctx.strokeRect(
+      geometry.part3ShortSection.boxX,
+      geometry.part3ShortSection.boxY,
+      geometry.part3ShortSection.boxW,
+      geometry.part3ShortSection.boxH
+    );
+  }
+
+  const markBubble = (cx: number, cy: number, r: number, color: string) => {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.25;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  };
+
+  geometry.sbdSection.columns.forEach((col, idx) => {
+    const r = analysis.sbdDigits[idx];
+    if (!r) return;
+    if (r.state === 'selected' && r.value) {
+      const b = col.bubbles.find((bb) => bb.label === r.value);
+      if (b) markBubble(b.cx, b.cy, b.r, '#0284c7');
+    } else if (r.state === 'multiple' || r.state === 'ambiguous') {
+      r.candidates.forEach((c) => {
+        const b = col.bubbles.find((bb) => bb.label === c);
+        if (b) markBubble(b.cx, b.cy, b.r, '#f59e0b');
+      });
+    }
+  });
+
+  geometry.examCodeSection.columns.forEach((col, idx) => {
+    const r = analysis.examCodeDigits[idx];
+    if (!r) return;
+    if (r.state === 'selected' && r.value) {
+      const b = col.bubbles.find((bb) => bb.label === r.value);
+      if (b) markBubble(b.cx, b.cy, b.r, '#6366f1');
+    } else if (r.state === 'multiple' || r.state === 'ambiguous') {
+      r.candidates.forEach((c) => {
+        const b = col.bubbles.find((bb) => bb.label === c);
+        if (b) markBubble(b.cx, b.cy, b.r, '#f59e0b');
+      });
+    }
+  });
+
+  for (const row of geometry.part1Section.rows) {
+    const r = analysis.part1Readings[row.questionNumber];
+    if (!r) continue;
+    if (r.state === 'selected' && r.value) {
+      const b = row.bubbles.find((bb) => bb.label === r.value);
+      if (b) markBubble(b.cx, b.cy, b.r, '#10b981');
+    } else if (r.state === 'multiple' || r.state === 'ambiguous') {
+      r.candidates.forEach((c) => {
+        const b = row.bubbles.find((bb) => bb.label === c);
+        if (b) markBubble(b.cx, b.cy, b.r, '#f59e0b');
+      });
+    }
+  }
+
+  for (const blk of geometry.part2Section.blocks) {
+    const qr = analysis.part2Readings[blk.questionNumber];
+    if (!qr) continue;
+    for (const subRow of blk.rows) {
+      const r = qr[subRow.subKey];
+      if (!r) continue;
+      if (r.state === 'selected' && r.value) {
+        const b = subRow.bubbles.find((bb) => bb.label === r.value);
+        if (b) markBubble(b.cx, b.cy, b.r, '#10b981');
+      } else if (r.state === 'multiple' || r.state === 'ambiguous') {
+        r.candidates.forEach((c) => {
+          const b = subRow.bubbles.find((bb) => bb.label === c);
+          if (b) markBubble(b.cx, b.cy, b.r, '#f59e0b');
+        });
+      }
+    }
+  }
+
+  for (const blk of geometry.part3ShortSection.blocks) {
+    const sr = analysis.part3ShortReadings?.[blk.questionNumber];
+    if (!sr) continue;
+    blk.columns.forEach((col, cIdx) => {
+      const colReading = sr.columns[cIdx];
+      if (!colReading) return;
+      if (colReading.state === 'selected' && colReading.value) {
+        const b = col.bubbles.find((bb) => bb.label === colReading.value);
+        if (b) markBubble(b.cx, b.cy, b.r, sr.needsManualReview ? '#f59e0b' : '#0ea5e9');
+      } else if (colReading.state === 'multiple' || colReading.state === 'ambiguous') {
+        colReading.candidates.forEach((c) => {
+          const b = col.bubbles.find((bb) => bb.label === c);
+          if (b) markBubble(b.cx, b.cy, b.r, '#f59e0b');
+        });
+      }
+    });
+  }
+
+  ctx.restore();
+  const url = canvas.toDataURL('image/jpeg', 0.85);
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
+}
+
+function renderAnnotatedOriginalOverlayDataUrl(
+  rgbaData: Uint8ClampedArray,
+  w: number,
+  h: number,
+  analysis: OMRScanAnalysis,
+  geometry: OMRSheetGeometry
+): string {
+  const maxSide = 1050;
+  const scale = Math.min(1, maxSide / Math.max(w, h));
+  const dw = Math.max(1, Math.round(w * scale));
+  const dh = Math.max(1, Math.round(h * scale));
+
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const sCtx = srcCanvas.getContext('2d');
+  if (!sCtx) return '';
+  const imgData = sCtx.createImageData(w, h);
+  imgData.data.set(rgbaData);
+  sCtx.putImageData(imgData, 0, 0);
+
+  const dstCanvas = document.createElement('canvas');
+  dstCanvas.width = dw;
+  dstCanvas.height = dh;
+  const dCtx = dstCanvas.getContext('2d');
+  if (!dCtx) {
+    srcCanvas.width = 0;
+    srcCanvas.height = 0;
+    return '';
+  }
+
+  dCtx.drawImage(srcCanvas, 0, 0, dw, dh);
+  srcCanvas.width = 0;
+  srcCanvas.height = 0;
+
+  if (analysis.quadCorners && analysis.quadCorners.length === 4) {
+    const qPts = analysis.quadCorners.map((p) => ({ x: p.x * scale, y: p.y * scale }));
+    dCtx.save();
+    dCtx.beginPath();
+    dCtx.moveTo(qPts[0].x, qPts[0].y);
+    dCtx.lineTo(qPts[1].x, qPts[1].y);
+    dCtx.lineTo(qPts[2].x, qPts[2].y);
+    dCtx.lineTo(qPts[3].x, qPts[3].y);
+    dCtx.closePath();
+    dCtx.strokeStyle = '#10b981';
+    dCtx.lineWidth = 3;
+    dCtx.stroke();
+
+    qPts.forEach((p, idx) => {
+      dCtx.beginPath();
+      dCtx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      dCtx.fillStyle = idx === 0 ? '#0284c7' : '#10b981';
+      dCtx.fill();
+      dCtx.strokeStyle = '#ffffff';
+      dCtx.lineWidth = 2;
+      dCtx.stroke();
+    });
+
+    const canonicalSrc = [
+      geometry.fiducials.tl,
+      geometry.fiducials.tr,
+      geometry.fiducials.br,
+      geometry.fiducials.bl,
+    ];
+    const H = computeHomography(canonicalSrc, qPts);
+    if (H) {
+      const project = (u: number, v: number) => {
+        const d = H[6] * u + H[7] * v + H[8];
+        return {
+          x: (H[0] * u + H[1] * v + H[2]) / d,
+          y: (H[3] * u + H[4] * v + H[5]) / d,
+        };
+      };
+      const avgScale = dist(qPts[0], qPts[1]) / (geometry.fiducials.tr.x - geometry.fiducials.tl.x);
+
+      const drawDot = (u: number, v: number, r: number, color: string) => {
+        const pt = project(u, v);
+        dCtx.beginPath();
+        dCtx.arc(pt.x, pt.y, Math.max(3, r * avgScale), 0, Math.PI * 2);
+        dCtx.strokeStyle = color;
+        dCtx.lineWidth = 2;
+        dCtx.stroke();
+      };
+
+      geometry.sbdSection.columns.forEach((col, idx) => {
+        const r = analysis.sbdDigits[idx];
+        if (r?.state === 'selected' && r.value) {
+          const b = col.bubbles.find((bb) => bb.label === r.value);
+          if (b) drawDot(b.cx, b.cy, b.r, '#0284c7');
+        }
+      });
+      geometry.examCodeSection.columns.forEach((col, idx) => {
+        const r = analysis.examCodeDigits[idx];
+        if (r?.state === 'selected' && r.value) {
+          const b = col.bubbles.find((bb) => bb.label === r.value);
+          if (b) drawDot(b.cx, b.cy, b.r, '#6366f1');
+        }
+      });
+      for (const row of geometry.part1Section.rows) {
+        const r = analysis.part1Readings[row.questionNumber];
+        if (!r) continue;
+        if (r.state === 'selected' && r.value) {
+          const b = row.bubbles.find((bb) => bb.label === r.value);
+          if (b) drawDot(b.cx, b.cy, b.r, '#10b981');
+        } else if (r.state === 'multiple' || r.state === 'ambiguous') {
+          r.candidates.forEach((c) => {
+            const b = row.bubbles.find((bb) => bb.label === c);
+            if (b) drawDot(b.cx, b.cy, b.r, '#f59e0b');
+          });
+        }
+      }
+      for (const blk of geometry.part3ShortSection.blocks) {
+        const sr = analysis.part3ShortReadings?.[blk.questionNumber];
+        if (!sr) continue;
+        blk.columns.forEach((col, cIdx) => {
+          const colReading = sr.columns[cIdx];
+          if (!colReading) return;
+          if (colReading.state === 'selected' && colReading.value) {
+            const b = col.bubbles.find((bb) => bb.label === colReading.value);
+            if (b) drawDot(b.cx, b.cy, b.r, sr.needsManualReview ? '#f59e0b' : '#0ea5e9');
+          } else if (colReading.state === 'multiple' || colReading.state === 'ambiguous') {
+            colReading.candidates.forEach((c) => {
+              const b = col.bubbles.find((bb) => bb.label === c);
+              if (b) drawDot(b.cx, b.cy, b.r, '#f59e0b');
+            });
+          }
+        });
+      }
+    }
+    dCtx.restore();
+  }
+
+  const url = dstCanvas.toDataURL('image/jpeg', 0.8);
+  dstCanvas.width = 0;
+  dstCanvas.height = 0;
+  return url;
 }
 
 /**
@@ -1244,6 +1752,7 @@ export function drawOMROverlayHUD(
   activeKeyVariant?: {
     part1Keys?: Record<number, OMROptionLetter>;
     part2Keys?: Record<number, Record<OMRSubKey, OMRTrueFalseValue>>;
+    part3ShortKeys?: Record<number, OMRShortAnswerKey>;
   } | null
 ) {
   ctx.clearRect(0, 0, canvasW, canvasH);
@@ -1398,6 +1907,46 @@ export function drawOMROverlayHUD(
             }
           }
         }
+      }
+      // Part III Short Answer bubble overlays
+      for (const blk of geometry.part3ShortSection.blocks) {
+        const sr = analysis.part3ShortReadings?.[blk.questionNumber];
+        const key = activeKeyVariant?.part3ShortKeys?.[blk.questionNumber];
+        if (!sr) continue;
+        let isShortCorrect: boolean | null = null;
+        if (!sr.needsManualReview && sr.recognizedText && key && (key.acceptableAnswers || []).length > 0) {
+          const ev = evaluateShortAnswer(sr.recognizedText, {
+            acceptableAnswers: key.acceptableAnswers,
+            shortAnswerConfig: {
+              dataType: key.dataType,
+              scoringMode: key.scoringMode,
+              maxChars: key.maxChars,
+              tolerance: key.tolerance,
+              caseSensitive: key.caseSensitive,
+            },
+          });
+          isShortCorrect = ev.needsManualReview ? null : ev.isCorrect;
+        }
+        blk.columns.forEach((col, cIdx) => {
+          const colReading = sr.columns[cIdx];
+          if (!colReading) return;
+          if (colReading.state === 'selected' && colReading.value) {
+            const b = col.bubbles.find((bb) => bb.label === colReading.value);
+            const dotColor = sr.needsManualReview
+              ? '#f59e0b'
+              : isShortCorrect === true
+              ? '#10b981'
+              : isShortCorrect === false
+              ? '#ef4444'
+              : '#0ea5e9';
+            if (b) drawBubbleDot(b.cx, b.cy, b.r, dotColor);
+          } else if (colReading.state === 'multiple' || colReading.state === 'ambiguous') {
+            for (const cand of colReading.candidates) {
+              const b = col.bubbles.find((bb) => bb.label === cand);
+              if (b) drawBubbleDot(b.cx, b.cy, b.r, '#f59e0b');
+            }
+          }
+        });
       }
     }
   }

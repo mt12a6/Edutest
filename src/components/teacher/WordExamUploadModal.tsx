@@ -671,6 +671,9 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
         if (q.acceptableAnswers) {
           item.acceptableAnswers = q.acceptableAnswers;
         }
+        if (q.shortAnswerConfig) {
+          item.shortAnswerConfig = q.shortAnswerConfig;
+        }
         if (q.sampleAnswer) {
           item.sampleAnswer = q.sampleAnswer;
         }
@@ -1031,7 +1034,7 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                         onClick={() => handleAddNewQuestion('fill_blank')}
                         className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
                       >
-                        + Điền kết quả
+                        + Trả lời ngắn
                       </button>
                       <button
                         onClick={() => handleAddNewQuestion('essay')}
@@ -1091,7 +1094,7 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                           >
                             <option value="multiple_choice">Trắc nghiệm 4 lựa chọn (A, B, C, D)</option>
                             <option value="true_false">Trắc nghiệm Đúng / Sai (a, b, c, d)</option>
-                            <option value="fill_blank">Điền kết quả / Trả lời ngắn</option>
+                            <option value="fill_blank">Trả lời ngắn / Điền kết quả</option>
                             <option value="essay">Tự luận</option>
                           </select>
 
@@ -1471,25 +1474,145 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                         </div>
                       )}
 
-                      {/* TYPE 3: FILL-IN-THE-BLANK (Trả lời ngắn / Điền kết quả) */}
+                      {/* TYPE 3: SHORT ANSWER (Trả lời ngắn / Điền kết quả) */}
                       {qType === 'fill_blank' && (
-                        <div className="space-y-2">
-                          <label className="block text-[11px] font-semibold text-slate-500">
-                            Các đáp số được chấp nhận (ngăn cách bằng dấu chấm phẩy hoặc phẩy):
-                          </label>
-                          <input
-                            type="text"
-                            value={(q.acceptableAnswers || []).join('; ')}
-                            onChange={(e) => {
-                              const ansArr = e.target.value.split(/[;,]/).map(s => s.trim()).filter(Boolean);
-                              handleUpdateQuestion(index, { ...q, acceptableAnswers: ansArr });
-                            }}
-                            placeholder="Ví dụ: 10; 10 cm; 10cm"
-                            className="w-full text-xs font-semibold text-emerald-800 bg-emerald-50/50 border border-emerald-300 rounded-xl p-2.5"
-                          />
-                          <p className="text-[10px] text-slate-400">
-                            Hệ thống sẽ tự động đối chiếu kết quả của học sinh với danh sách đáp số trên.
-                          </p>
+                        <div className="space-y-3 p-3.5 rounded-xl bg-emerald-50/35 border border-emerald-200/80">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Đáp án chuẩn / các đáp án chấp nhận (ngăn cách bằng dấu chấm phẩy `;`):
+                            </label>
+                            <input
+                              type="text"
+                              value={(q.acceptableAnswers || []).join('; ')}
+                              onChange={(e) => {
+                                const ansArr = e.target.value
+                                  .split(/[;]/)
+                                  .map((s) => s.trim())
+                                  .filter(Boolean);
+                                handleUpdateQuestion(index, { ...q, acceptableAnswers: ansArr });
+                              }}
+                              placeholder="Ví dụ: -12.5; -12,5; 3/4"
+                              className="w-full text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-xl p-2.5"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                Dạng dữ liệu
+                              </label>
+                              <select
+                                value={q.shortAnswerConfig?.dataType || 'decimal'}
+                                onChange={(e) =>
+                                  handleUpdateQuestion(index, {
+                                    ...q,
+                                    shortAnswerConfig: {
+                                      ...(q.shortAnswerConfig || {}),
+                                      dataType: e.target.value as any,
+                                    },
+                                  })
+                                }
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium"
+                              >
+                                <option value="decimal">Số thập phân (dấu . / ,)</option>
+                                <option value="integer">Số nguyên</option>
+                                <option value="negative">Số âm (-)</option>
+                                <option value="short_text">Văn bản ngắn</option>
+                                <option value="pattern">Biểu thức / Ký hiệu</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                Quy tắc chấm
+                              </label>
+                              <select
+                                value={q.shortAnswerConfig?.scoringMode || 'acceptable_list'}
+                                onChange={(e) =>
+                                  handleUpdateQuestion(index, {
+                                    ...q,
+                                    shortAnswerConfig: {
+                                      ...(q.shortAnswerConfig || {}),
+                                      scoringMode: e.target.value as any,
+                                    },
+                                  })
+                                }
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium"
+                              >
+                                <option value="acceptable_list">Khớp danh sách / tương đương</option>
+                                <option value="exact_key">Khớp chính xác đáp án đầu</option>
+                                <option value="numeric_tolerance">Sai số số học (±)</option>
+                                <option value="manual">GV kiểm tra &amp; chấm tay</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                Số ô ký tự (Phiếu OMR)
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={8}
+                                value={q.shortAnswerConfig?.maxChars ?? 4}
+                                onChange={(e) =>
+                                  handleUpdateQuestion(index, {
+                                    ...q,
+                                    shortAnswerConfig: {
+                                      ...(q.shortAnswerConfig || {}),
+                                      maxChars: Math.max(1, Math.min(8, Number(e.target.value) || 4)),
+                                    },
+                                  })
+                                }
+                                className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold tabular-nums"
+                              />
+                            </div>
+
+                            {q.shortAnswerConfig?.scoringMode === 'numeric_tolerance' ? (
+                              <div>
+                                <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                                  Sai số cho phép (±)
+                                </label>
+                                <input
+                                  type="number"
+                                  step={0.01}
+                                  min={0}
+                                  max={10}
+                                  value={q.shortAnswerConfig?.tolerance ?? 0.01}
+                                  onChange={(e) =>
+                                    handleUpdateQuestion(index, {
+                                      ...q,
+                                      shortAnswerConfig: {
+                                        ...(q.shortAnswerConfig || {}),
+                                        tolerance: Math.max(0, Number(e.target.value) || 0),
+                                      },
+                                    })
+                                  }
+                                  className="w-full px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold tabular-nums"
+                                />
+                              </div>
+                            ) : (
+                              <div className="flex items-end pb-1">
+                                <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(q.shortAnswerConfig?.caseSensitive)}
+                                    onChange={(e) =>
+                                      handleUpdateQuestion(index, {
+                                        ...q,
+                                        shortAnswerConfig: {
+                                          ...(q.shortAnswerConfig || {}),
+                                          caseSensitive: e.target.checked,
+                                        },
+                                      })
+                                    }
+                                    className="w-3.5 h-3.5 accent-emerald-600 rounded"
+                                  />
+                                  <span>Phân biệt hoa/thường</span>
+                                </label>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       )}
 

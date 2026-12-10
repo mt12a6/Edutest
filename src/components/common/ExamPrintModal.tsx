@@ -1,28 +1,75 @@
-import React, { useState } from 'react';
-import { 
-  X, 
-  Printer, 
-  Download, 
-  BookOpen, 
-  CheckCircle2, 
-  FileText, 
-  Settings, 
-  Eye, 
-  Award,
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  X,
+  Printer,
+  FileText,
+  KeyRound,
   Layers,
-  GraduationCap
+  ClipboardCheck,
+  Check,
+  Shuffle,
 } from 'lucide-react';
 import { Exam, Question } from '../../types';
 import { MathRenderer } from './MathRenderer';
 import { getExamQuestions } from '../../services/db';
+import { createDefaultOMRTemplate } from '../../utils/omrSheetSpec';
+import { OMRSheetSvg } from '../omr/OMRSheetSvg';
+import { OMRTemplateConfig } from '../../types/omr';
+
+export type ExamPrintMode = 'exam' | 'omr_only' | 'exam_with_omr' | 'bundle_codes' | 'answers';
 
 interface ExamPrintModalProps {
   isOpen: boolean;
   onClose: () => void;
   exam: Exam;
   questions?: Question[];
-  defaultMode?: 'exam' | 'answers' | 'answer_key';
-  mode?: 'exam' | 'answers' | 'answer_key';
+  defaultMode?: ExamPrintMode | 'answer_key';
+  mode?: ExamPrintMode | 'answer_key';
+}
+
+function deterministicShuffleQuestions(list: Question[], seedNum: number): Question[] {
+  if (list.length <= 1) return [...list];
+  const copy = [...list];
+  let m = copy.length;
+  let s = seedNum;
+  while (m) {
+    s = (s * 9301 + 49297) % 233280;
+    const i = Math.floor((s / 233280) * m--);
+    const tmp = copy[m];
+    copy[m] = copy[i];
+    copy[i] = tmp;
+  }
+  return copy;
+}
+
+function getQuestionsForCode(
+  exam: Exam,
+  questions: Question[],
+  code: string
+): { p1: Question[]; p2: Question[]; p3: Question[]; p4: Question[] } {
+  const p1Raw = questions.filter((q) => q.type === 'multiple_choice');
+  const p2Raw = questions.filter((q) => q.type === 'true_false');
+  const p3Raw = questions.filter((q) => q.type === 'fill_blank');
+  const p4Raw = questions.filter((q) => q.type === 'essay');
+
+  const useOriginalOrder = Boolean(
+    (exam.examCode && exam.examCode === code) || (exam.trialCode && exam.trialCode === code)
+  );
+  if (useOriginalOrder) {
+    return { p1: p1Raw, p2: p2Raw, p3: p3Raw, p4: p4Raw };
+  }
+
+  const seed = (exam.id + '_' + code)
+    .split('')
+    .reduce((acc, c) => acc + c.charCodeAt(0), 0);
+
+  return {
+    p1: deterministicShuffleQuestions(p1Raw, seed + 11),
+    p2: deterministicShuffleQuestions(p2Raw, seed + 37),
+    p3: deterministicShuffleQuestions(p3Raw, seed + 53),
+    p4: deterministicShuffleQuestions(p4Raw, seed + 73),
+  };
 }
 
 export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
@@ -31,100 +78,596 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
   exam,
   questions: initialQuestions,
   defaultMode = 'exam',
-  mode
+  mode,
 }) => {
-  const effectiveInitialMode = mode === 'answer_key' ? 'answers' : defaultMode === 'answer_key' ? 'answers' : (mode || defaultMode);
-  const [printMode, setPrintMode] = useState<'exam' | 'answers'>(effectiveInitialMode);
-  const [loadedQuestions, setLoadedQuestions] = useState<Question[]>(initialQuestions || []);
+  const resolveInitialMode = (): ExamPrintMode => {
+    const raw = mode || defaultMode;
+    if (raw === 'answer_key') return 'answers';
+    return raw;
+  };
 
-  React.useEffect(() => {
+  const [printMode, setPrintMode] = useState<ExamPrintMode>(resolveInitialMode);
+  const [loadedQuestions, setLoadedQuestions] = useState<Question[]>(initialQuestions || []);
+  const [schoolName, setSchoolName] = useState<string>('TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI');
+  const [examHeaderTitle, setExamHeaderTitle] = useState<string>('BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ');
+  const [teacherName, setTeacherName] = useState<string>(exam.createdByName || 'Tổ bộ môn');
+  const [examCode, setExamCode] = useState<string>(exam.examCode || exam.trialCode || '101');
+  const [bundleCodes, setBundleCodes] = useState<string[]>(() => {
+    const base = ['101', '102', '103', '104'];
+    const own = exam.examCode || exam.trialCode;
+    if (own && !base.includes(own)) return [own, '101', '102', '103'];
+    return base;
+  });
+  const [customCodeInput, setCustomCodeInput] = useState<string>('');
+  const [preFillExamCodeBubbles, setPreFillExamCodeBubbles] = useState<boolean>(true);
+  const [includeAnswerKeyAtEnd, setIncludeAnswerKeyAtEnd] = useState<boolean>(false);
+  const [omrPaperSize, setOmrPaperSize] = useState<'A4' | 'A5'>('A4');
+  const [isPrintPortalMounted, setIsPrintPortalMounted] = useState<boolean>(false);
+
+  useEffect(() => {
     if (!initialQuestions || initialQuestions.length === 0) {
-      getExamQuestions(exam.id).then(qList => setLoadedQuestions(qList)).catch(() => {});
+      getExamQuestions(exam.id)
+        .then((qList) => setLoadedQuestions(qList))
+        .catch(() => {});
     } else {
       setLoadedQuestions(initialQuestions);
     }
   }, [exam.id, initialQuestions]);
 
+  useEffect(() => {
+    const onAfterPrint = () => setIsPrintPortalMounted(false);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => window.removeEventListener('afterprint', onAfterPrint);
+  }, []);
+
   const questions = loadedQuestions;
-  const [schoolName, setSchoolName] = useState<string>('TRƯỜNG THPT CHUYÊN');
-  const [examHeaderTitle, setExamHeaderTitle] = useState<string>('BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ');
-  const [schoolYear, setSchoolYear] = useState<string>('NĂM HỌC 2024 - 2025');
-  const [teacherName, setTeacherName] = useState<string>(exam.createdByName || 'Tổ bộ môn');
-  const [examCode, setExamCode] = useState<string>(exam.trialCode || '101');
-  const [fontSize, setFontSize] = useState<'normal' | 'compact'>('normal');
+
+  const baseOmrTemplate: OMRTemplateConfig = useMemo(() => {
+    const tpl = createDefaultOMRTemplate(exam, questions);
+    return {
+      ...tpl,
+      schoolName,
+      title: exam.title || examHeaderTitle,
+      sheetLayout: {
+        ...(tpl.sheetLayout || {}),
+        paperSize: omrPaperSize,
+      },
+    };
+  }, [exam, questions, schoolName, examHeaderTitle, omrPaperSize]);
+
+  const activeCodes = useMemo(() => {
+    if (printMode === 'bundle_codes') {
+      return bundleCodes.length > 0 ? bundleCodes : [examCode || '101'];
+    }
+    return [examCode || '101'];
+  }, [printMode, bundleCodes, examCode]);
+
+  const toggleBundleCode = (code: string) => {
+    setBundleCodes((prev) => {
+      if (prev.includes(code)) {
+        return prev.length > 1 ? prev.filter((c) => c !== code) : prev;
+      }
+      return [...prev, code];
+    });
+  };
+
+  const handleAddCustomCode = () => {
+    const cleaned = customCodeInput.replace(/\D/g, '').slice(0, 3);
+    if (!cleaned) return;
+    const padded = cleaned.padStart(3, '0');
+    if (!bundleCodes.includes(padded)) {
+      setBundleCodes((prev) => [...prev, padded]);
+    }
+    setCustomCodeInput('');
+  };
+
+  const handlePrint = () => {
+    setIsPrintPortalMounted(true);
+    setTimeout(() => {
+      window.print();
+    }, 150);
+  };
 
   if (!isOpen) return null;
 
-  // Separate questions by type
-  const p1 = questions.filter(q => q.type === 'multiple_choice');
-  const p2 = questions.filter(q => q.type === 'true_false');
-  const p3 = questions.filter(q => q.type === 'fill_blank');
-  const p4 = questions.filter(q => q.type === 'essay');
+  const renderExamPaper = (code: string, isForPrint = false) => {
+    const { p1, p2, p3, p4 } = getQuestionsForCode(exam, questions, code);
+    const essaySectionNum = p3.length > 0 ? 'PHẦN IV' : 'PHẦN III';
 
-  const handlePrint = () => {
-    window.print();
+    return (
+      <div
+        className={
+          isForPrint
+            ? 'exam-print-doc-page bg-white text-slate-950 font-serif leading-normal space-y-4'
+            : 'bg-white p-6 sm:p-10 shadow-lg text-slate-950 font-serif leading-normal space-y-5'
+        }
+      >
+        {/* Header section (Nghị định 30/2020 style) */}
+        <div className="border-b-2 border-slate-900 pb-3">
+          <div className="grid grid-cols-2 gap-4 text-center">
+            <div className="space-y-0.5">
+              <p className="font-bold text-xs uppercase tracking-wider">{schoolName}</p>
+              <p className="font-bold text-xs uppercase tracking-wide">
+                TỔ CHUYÊN MÔN: {exam.subjectName?.toUpperCase()}
+              </p>
+              <p className="text-[11px] italic text-slate-700">
+                Mã đề thi: <strong className="text-slate-950 text-xs">{code}</strong>
+              </p>
+            </div>
+            <div className="space-y-0.5 border-l border-slate-300 pl-4">
+              <p className="font-black text-sm uppercase tracking-wider">{examHeaderTitle}</p>
+              <p className="font-bold text-xs uppercase text-slate-800">
+                MÔN: {exam.subjectName} – KHỐI {exam.grade}
+              </p>
+              <p className="text-[11px] italic text-slate-700">
+                Thời gian làm bài: <strong>{exam.durationMinutes} phút</strong> (Không kể thời gian phát đề)
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-dashed border-slate-400 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div>Họ và tên thí sinh: .......................................</div>
+            <div>Lớp: ............................</div>
+            <div>Số báo danh: ................</div>
+            <div>Phòng thi: ....................</div>
+          </div>
+        </div>
+
+        {/* Questions Body */}
+        <div className="space-y-5 text-[13px] leading-relaxed">
+          {p1.length > 0 && (
+            <div className="space-y-3">
+              <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                PHẦN I. Thí sinh trả lời từ câu 1 đến câu {p1.length}. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
+              </div>
+              <div className="space-y-3.5">
+                {p1.map((q, idx) => (
+                  <div key={`${code}-p1-${q.id}`} className="space-y-1.5 break-inside-avoid">
+                    <div className="font-semibold text-slate-900">
+                      <strong>Câu {idx + 1}: </strong>
+                      <MathRenderer content={q.prompt} inline />
+                    </div>
+                    {q.imageUrl && (
+                      <div className="py-1">
+                        <img
+                          src={q.imageUrl}
+                          alt="Hình minh họa"
+                          className="max-h-40 max-w-sm border p-1 rounded"
+                        />
+                      </div>
+                    )}
+                    {q.options &&
+                      (() => {
+                        const maxLen = Math.max(
+                          ...(['A', 'B', 'C', 'D'] as const).map(
+                            (k) => (q.options?.[k] || '').length
+                          )
+                        );
+                        const gridClass =
+                          maxLen > 60
+                            ? 'grid grid-cols-1 gap-1.5 pl-3 pt-0.5'
+                            : maxLen > 30
+                            ? 'grid grid-cols-1 sm:grid-cols-2 gap-2 pl-3 pt-0.5'
+                            : 'grid grid-cols-2 sm:grid-cols-4 gap-2 pl-3 pt-0.5';
+
+                        return (
+                          <div className={gridClass}>
+                            {(['A', 'B', 'C', 'D'] as const).map((k) => (
+                              <div key={k} className="flex items-start gap-1">
+                                <strong className="shrink-0">{k}.</strong>
+                                <div className="space-y-1">
+                                  <MathRenderer content={q.options?.[k] || ''} inline />
+                                  {q.optionImages?.[k] && (
+                                    <img
+                                      src={q.optionImages[k]}
+                                      alt=""
+                                      className="max-h-20 max-w-full border rounded p-0.5 mt-0.5"
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {p2.length > 0 && (
+            <div className="space-y-3 pt-2">
+              <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                PHẦN II. Thí sinh trả lời từ câu 1 đến câu {p2.length}. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.
+              </div>
+              <div className="space-y-3.5">
+                {p2.map((q, idx) => (
+                  <div key={`${code}-p2-${q.id}`} className="space-y-1.5 break-inside-avoid">
+                    <div className="font-semibold text-slate-900">
+                      <strong>Câu {idx + 1}: </strong>
+                      <MathRenderer content={q.prompt} inline />
+                    </div>
+                    {q.imageUrl && (
+                      <div className="py-1">
+                        <img
+                          src={q.imageUrl}
+                          alt="Hình minh họa"
+                          className="max-h-40 max-w-sm border p-1 rounded"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-1 pl-4">
+                      {(q.subQuestions || []).map((sub) => (
+                        <div key={sub.key} className="flex items-start gap-2">
+                          <strong>{sub.key})</strong>
+                          <span>
+                            <MathRenderer content={sub.text} inline />
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {p3.length > 0 && (
+            <div className="space-y-3 pt-2">
+              <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                PHẦN III. Thí sinh trả lời từ câu 1 đến câu {p3.length}. Ghi và tô kết quả trả lời ngắn vào phiếu OMR.
+              </div>
+              <div className="space-y-3.5">
+                {p3.map((q, idx) => (
+                  <div key={`${code}-p3-${q.id}`} className="space-y-1.5 break-inside-avoid">
+                    <div className="font-semibold text-slate-900">
+                      <strong>Câu {idx + 1}: </strong>
+                      <MathRenderer content={q.prompt} inline />
+                    </div>
+                    {q.imageUrl && (
+                      <div className="py-1">
+                        <img
+                          src={q.imageUrl}
+                          alt="Hình minh họa"
+                          className="max-h-40 max-w-sm border p-1 rounded"
+                        />
+                      </div>
+                    )}
+                    <div className="pl-4 text-xs italic text-slate-600">
+                      Trả lời: ........................................................................................................
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {p4.length > 0 && (
+            <div className="space-y-3 pt-2">
+              <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                {essaySectionNum}. CÂU HỎI TỰ LUẬN. Trình bày chi tiết lời giải vào giấy làm bài.
+              </div>
+              <div className="space-y-4">
+                {p4.map((q, idx) => (
+                  <div key={`${code}-p4-${q.id}`} className="space-y-2 break-inside-avoid">
+                    <div className="font-semibold text-slate-900">
+                      <strong>
+                        Câu {idx + 1} ({q.points || 2.5} điểm):{' '}
+                      </strong>
+                      <MathRenderer content={q.prompt} inline />
+                    </div>
+                    {q.imageUrl && (
+                      <div className="py-1">
+                        <img
+                          src={q.imageUrl}
+                          alt="Hình minh họa"
+                          className="max-h-48 max-w-sm border p-1 rounded"
+                        />
+                      </div>
+                    )}
+                    <div className="h-28 border border-dashed border-slate-300 rounded p-2 text-xs text-slate-500 italic bg-slate-50/40">
+                      <span className="font-bold text-slate-600 block not-italic text-[11px] mb-1">
+                        KHÔNG GIAN LÀM BÀI:
+                      </span>
+                      Thí sinh trình bày chi tiết các bước biến đổi và kết luận vào khung này hoặc phiếu làm bài.
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="text-center text-xs font-bold pt-4 border-t border-slate-300 text-slate-600">
+            ---------- HẾT (Mã đề {code}) ----------
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderAnswersPaper = (code: string, isForPrint = false) => {
+    const { p1, p2, p3, p4 } = getQuestionsForCode(exam, questions, code);
+
+    return (
+      <div
+        className={
+          isForPrint
+            ? 'exam-print-doc-page bg-white text-slate-950 font-serif leading-normal space-y-4'
+            : 'bg-white p-6 sm:p-10 shadow-lg text-slate-950 font-serif leading-normal space-y-5'
+        }
+      >
+        <div className="border-b-2 border-slate-900 pb-3">
+          <div className="grid grid-cols-2 gap-4 text-center">
+            <div className="space-y-0.5">
+              <p className="font-bold text-xs uppercase tracking-wider">{schoolName}</p>
+              <p className="font-bold text-xs uppercase tracking-wide">
+                TỔ CHUYÊN MÔN: {exam.subjectName?.toUpperCase()}
+              </p>
+            </div>
+            <div className="space-y-0.5 border-l border-slate-300 pl-4">
+              <p className="font-black text-sm uppercase tracking-wider">{examHeaderTitle}</p>
+              <p className="font-bold text-xs uppercase text-slate-800">
+                MÔN: {exam.subjectName} – KHỐI {exam.grade}
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 p-2 bg-emerald-50 border border-emerald-300 text-center text-xs font-bold text-emerald-900 rounded">
+            ĐÁP ÁN CHÍNH THỨC VÀ BIỂU ĐIỂM CHI TIẾT – MÃ ĐỀ: {code}
+          </div>
+        </div>
+
+        <div className="space-y-6 text-[13px] leading-relaxed">
+          {p1.length > 0 && (
+            <div className="space-y-2 break-inside-avoid">
+              <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                BẢNG ĐÁP ÁN PHẦN I (TRẮC NGHIỆM 4 LỰA CHỌN)
+              </h4>
+              <div className="grid grid-cols-5 sm:grid-cols-10 border border-slate-900 text-center divide-x divide-y divide-slate-900 text-xs font-bold">
+                {p1.map((q, idx) => (
+                  <div key={`${code}-ak1-${q.id}`} className="p-1.5">
+                    <div className="text-slate-500 text-[10px]">C{idx + 1}</div>
+                    <div className="text-emerald-700 text-sm font-black">
+                      {q.correctOption || 'A'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {p2.length > 0 && (
+            <div className="space-y-2 break-inside-avoid">
+              <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                BẢNG ĐÁP ÁN PHẦN II (ĐÚNG / SAI 4 Ý a, b, c, d)
+              </h4>
+              <div className="border border-slate-900 overflow-hidden text-xs">
+                <table className="w-full text-center divide-y divide-slate-900">
+                  <thead className="bg-slate-100 font-bold">
+                    <tr className="divide-x divide-slate-900">
+                      <th className="p-2">Câu hỏi</th>
+                      <th className="p-2">Ý a)</th>
+                      <th className="p-2">Ý b)</th>
+                      <th className="p-2">Ý c)</th>
+                      <th className="p-2">Ý d)</th>
+                      <th className="p-2">Biểu điểm chuẩn</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-900 font-semibold">
+                    {p2.map((q, idx) => {
+                      const subMap = (q.subQuestions || []).reduce((acc, sub) => {
+                        acc[sub.key] = sub.correct;
+                        return acc;
+                      }, {} as Record<string, boolean>);
+
+                      return (
+                        <tr key={`${code}-ak2-${q.id}`} className="divide-x divide-slate-900">
+                          <td className="p-2 font-bold bg-slate-50">Câu {idx + 1}</td>
+                          <td className="p-2">{subMap['a'] ? 'ĐÚNG' : 'SAI'}</td>
+                          <td className="p-2">{subMap['b'] ? 'ĐÚNG' : 'SAI'}</td>
+                          <td className="p-2">{subMap['c'] ? 'ĐÚNG' : 'SAI'}</td>
+                          <td className="p-2">{subMap['d'] ? 'ĐÚNG' : 'SAI'}</td>
+                          <td className="p-2 text-[11px] text-slate-600 font-normal">
+                            1 ý: 0.1đ • 2 ý: 0.25đ • 3 ý: 0.5đ • 4 ý: 1.0đ
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {p3.length > 0 && (
+            <div className="space-y-2 break-inside-avoid">
+              <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                ĐÁP ÁN PHẦN III (TRẢ LỜI NGẮN)
+              </h4>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                {p3.map((q, idx) => (
+                  <div key={`${code}-ak3-${q.id}`} className="p-2 border border-slate-300 rounded bg-slate-50">
+                    <span className="font-bold text-slate-800">Câu {idx + 1}: </span>
+                    <strong className="text-emerald-700">
+                      {(q.acceptableAnswers || [q.correctOption || q.sampleAnswer || '']).filter(Boolean).join(' hoặc ') || '---'}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {p4.length > 0 && (
+            <div className="space-y-3 pt-2">
+              <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM CHI TIẾT {p3.length > 0 ? 'PHẦN IV' : 'PHẦN III'} (TỰ LUẬN)
+              </h4>
+              <div className="space-y-4">
+                {p4.map((q, idx) => (
+                  <div
+                    key={`${code}-ak4-${q.id}`}
+                    className="p-3 border border-slate-300 rounded-lg space-y-2 bg-white break-inside-avoid text-xs"
+                  >
+                    <div className="flex items-center justify-between border-b pb-1 font-bold">
+                      <span>Câu {idx + 1}</span>
+                      <span className="text-indigo-700">Điểm tối đa: {q.points || 2.5} điểm</span>
+                    </div>
+                    <div>
+                      <span className="font-bold text-slate-700">Nội dung câu hỏi:</span>
+                      <div className="p-2 bg-slate-50 rounded mt-0.5">
+                        <MathRenderer content={q.prompt} />
+                      </div>
+                    </div>
+                    {q.sampleAnswer && (
+                      <div>
+                        <span className="font-bold text-emerald-800">Đáp án mẫu / Các bước giải:</span>
+                        <div className="p-2 bg-emerald-50/50 border border-emerald-200 rounded mt-0.5 whitespace-pre-line font-mono text-[11px]">
+                          {q.sampleAnswer}
+                        </div>
+                      </div>
+                    )}
+                    {q.rubric && (
+                      <div>
+                        <span className="font-bold text-slate-700">Biểu điểm chi tiết từng ý:</span>
+                        <div className="p-2 bg-slate-50 rounded mt-0.5 text-[11px] text-slate-700">
+                          {q.rubric}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="pt-4 border-t border-slate-300 text-right text-xs italic">
+            Người lập hướng dẫn chấm: <strong>{teacherName}</strong>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderOmrSheetBlock = (code: string, isForPrint = false) => (
+    <div
+      className={
+        isForPrint
+          ? 'omr-print-sheet-page bg-white'
+          : 'max-w-[210mm] mx-auto bg-white shadow-lg border border-slate-300'
+      }
+    >
+      <OMRSheetSvg
+        template={baseOmrTemplate}
+        prefill={{
+          examCode: code,
+          preFillExamCodeBubbles,
+        }}
+        forPrint={isForPrint}
+      />
+    </div>
+  );
+
+  const renderPrintSequence = (isForPrint: boolean) => {
+    if (printMode === 'exam') {
+      return (
+        <div key={`print-exam-only-${examCode}`} className={isForPrint ? 'print-section-break' : ''}>
+          {renderExamPaper(examCode, isForPrint)}
+        </div>
+      );
+    }
+
+    if (printMode === 'omr_only') {
+      return (
+        <div key={`print-omr-only-${examCode}`}>
+          {renderOmrSheetBlock(examCode, isForPrint)}
+        </div>
+      );
+    }
+
+    if (printMode === 'exam_with_omr') {
+      return (
+        <div className={isForPrint ? '' : 'space-y-8'}>
+          <div className={isForPrint ? 'print-section-break' : ''}>
+            {renderExamPaper(examCode, isForPrint)}
+          </div>
+          {!isForPrint && (
+            <div className="flex items-center gap-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              <div className="h-px flex-1 bg-slate-300" />
+              <span>Trang ngắt tự động — Phiếu trả lời OMR (Mã đề {examCode})</span>
+              <div className="h-px flex-1 bg-slate-300" />
+            </div>
+          )}
+          <div>{renderOmrSheetBlock(examCode, isForPrint)}</div>
+          {includeAnswerKeyAtEnd && (
+            <>
+              {!isForPrint && (
+                <div className="flex items-center gap-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <div className="h-px flex-1 bg-slate-300" />
+                  <span>Đáp án & Biểu điểm Mã đề {examCode}</span>
+                  <div className="h-px flex-1 bg-slate-300" />
+                </div>
+              )}
+              <div className={isForPrint ? 'print-section-break-before' : ''}>
+                {renderAnswersPaper(examCode, isForPrint)}
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    if (printMode === 'bundle_codes') {
+      return (
+        <div className={isForPrint ? '' : 'space-y-8'}>
+          {activeCodes.map((code, idx) => (
+            <React.Fragment key={`bundle-${code}`}>
+              {!isForPrint && (
+                <div className="flex items-center gap-3 text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  <div className="h-px flex-1 bg-slate-300" />
+                  <span>
+                    Bộ tài liệu {idx + 1}/{activeCodes.length}: Đề thi + Phiếu OMR Mã {code}
+                  </span>
+                  <div className="h-px flex-1 bg-slate-300" />
+                </div>
+              )}
+              <div className={isForPrint ? 'print-section-break' : ''}>
+                {renderExamPaper(code, isForPrint)}
+              </div>
+              <div className={isForPrint ? 'print-section-break' : 'mt-6'}>
+                {renderOmrSheetBlock(code, isForPrint)}
+              </div>
+            </React.Fragment>
+          ))}
+          {includeAnswerKeyAtEnd &&
+            activeCodes.map((code) => (
+              <div key={`bundle-key-${code}`} className={isForPrint ? 'print-section-break' : ''}>
+                {renderAnswersPaper(code, isForPrint)}
+              </div>
+            ))}
+        </div>
+      );
+    }
+
+    // answers
+    return (
+      <div key={`print-answers-${examCode}`}>
+        {renderAnswersPaper(examCode, isForPrint)}
+      </div>
+    );
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto animate-in fade-in print:p-0 print:bg-white print:static print:overflow-visible">
-      
-      {/* Standard A4 Print Stylesheet (Conforming to Nghị định 30/2020/NĐ-CP) */}
-      <style>{`
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 20mm 15mm 20mm 25mm;
-          }
-          html, body {
-            width: 210mm !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: #ffffff !important;
-            color: #000000 !important;
-            font-family: 'Times New Roman', Times, serif !important;
-          }
-          body * {
-            visibility: hidden;
-          }
-          #edutest-exam-print-paper, #edutest-exam-print-paper * {
-            visibility: visible;
-          }
-          #edutest-exam-print-paper {
-            position: static !important;
-            display: block !important;
-            width: 100% !important;
-            max-width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            box-shadow: none !important;
-            border: none !important;
-          }
-          .print\\:hidden, .no-print {
-            display: none !important;
-          }
-          .break-inside-avoid {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
-          }
-          .page-break {
-            page-break-after: always !important;
-            break-after: page !important;
-          }
-        }
-      `}</style>
-
-      {/* Outer Card */}
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-5xl w-full max-h-[95vh] flex flex-col overflow-hidden animate-in zoom-in-95 print:border-none print:shadow-none print:max-h-none print:rounded-none">
-        
-        {/* Top Control Bar (Hidden on print) */}
-        <div className="p-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0 print:hidden border-b border-slate-800">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto animate-in fade-in">
+      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-6xl w-full max-h-[95vh] flex flex-col overflow-hidden animate-in zoom-in-95">
+        {/* Top Control Bar */}
+        <div className="p-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0 border-b border-slate-800">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold">
               <Printer className="w-5 h-5" />
             </div>
             <div>
               <h3 className="font-black text-sm sm:text-base">
-                In Đề Thi & Đáp Án Khổ Giấy A4
+                Trung tâm In Đề thi & Phiếu Trả Lời OMR
               </h3>
               <p className="text-[11px] text-slate-300">
                 Đề: {exam.title} ({questions.length} câu)
@@ -132,36 +675,47 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
             </div>
           </div>
 
-          {/* Mode Switcher Pills */}
-          <div className="flex items-center gap-2 bg-slate-800 p-1 rounded-xl text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => setPrintMode('exam')}
-              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                printMode === 'exam' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              📄 1. In Đề thi (Cho học sinh)
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrintMode('answers')}
-              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
-                printMode === 'answers' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              🔑 2. In Đáp án & Lời giải
-            </button>
+          {/* 5 Unified Print Mode Tabs */}
+          <div className="flex flex-wrap items-center gap-1 bg-slate-800 p-1 rounded-xl text-xs font-bold">
+            {(
+              [
+                { id: 'exam', label: 'Chỉ in đề thi', icon: FileText },
+                { id: 'omr_only', label: 'Chỉ in phiếu OMR', icon: ClipboardCheck },
+                { id: 'exam_with_omr', label: 'Đề thi + Phiếu OMR', icon: Layers },
+                { id: 'bundle_codes', label: 'Bộ theo Mã đề', icon: Shuffle },
+                { id: 'answers', label: 'Đáp án & Lời giải', icon: KeyRound },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = printMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setPrintMode(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
+                    active
+                      ? tab.id === 'answers'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handlePrint}
-              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-4 h-4" />
-              <span>In / Xuất PDF (A4)</span>
+              <span>In / Xuất PDF</span>
             </button>
             <button
               type="button"
@@ -173,379 +727,217 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
           </div>
         </div>
 
-        {/* Quick Customization Options (Hidden on print) */}
-        <div className="p-3 bg-slate-50 border-b border-slate-200 text-xs shrink-0 print:hidden grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div>
-            <label className="block text-[10px] font-bold text-slate-500 uppercase">Tên trường / Đơn vị:</label>
-            <input 
-              type="text" 
-              value={schoolName} 
-              onChange={e => setSchoolName(e.target.value)}
-              className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium"
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold text-slate-500 uppercase">Tiêu đề kỳ thi:</label>
-            <input 
-              type="text" 
-              value={examHeaderTitle} 
-              onChange={e => setExamHeaderTitle(e.target.value)}
-              className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium"
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold text-slate-500 uppercase">Mã đề thi:</label>
-            <input 
-              type="text" 
-              value={examCode} 
-              onChange={e => setExamCode(e.target.value)}
-              className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium uppercase font-mono"
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] font-bold text-slate-500 uppercase">Giáo viên / Tổ chuyên môn:</label>
-            <input 
-              type="text" 
-              value={teacherName} 
-              onChange={e => setTeacherName(e.target.value)}
-              className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium"
-            />
-          </div>
-        </div>
-
-        {/* Printable Paper Canvas (Styled for A4 paper standard) */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-200/60 print:p-0 print:bg-white print:overflow-visible">
-          <div id="edutest-exam-print-paper" className="max-w-[210mm] mx-auto bg-white p-6 sm:p-10 shadow-lg print:shadow-none print:p-0 text-slate-950 font-serif leading-normal space-y-5 print:space-y-4">
-            
-            {/* Header section (A4 standard) */}
-            <div className="border-b-2 border-slate-900 pb-3">
-              <div className="grid grid-cols-2 gap-4 text-center">
-                <div className="space-y-0.5">
-                  <p className="font-bold text-xs uppercase tracking-wider">{schoolName}</p>
-                  <p className="font-bold text-xs uppercase tracking-wide">TỔ CHUYÊN MÔN: {exam.subjectName?.toUpperCase()}</p>
-                  <p className="text-[11px] italic text-slate-600">Mã đề thi: <strong>{examCode}</strong></p>
-                </div>
-                <div className="space-y-0.5 border-l border-slate-300 pl-4">
-                  <p className="font-black text-sm uppercase tracking-wider">{examHeaderTitle}</p>
-                  <p className="font-bold text-xs uppercase text-slate-800">MÔN: {exam.subjectName} – KHỐI {exam.grade}</p>
-                  <p className="text-[11px] italic text-slate-600">
-                    Thời gian làm bài: <strong>{exam.durationMinutes} phút</strong> (Không kể thời gian phát đề)
-                  </p>
+        {/* Customization Bar */}
+        <div className="p-3 bg-slate-50 border-b border-slate-200 text-xs shrink-0 space-y-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 uppercase">
+                Tên trường / Đơn vị:
+              </label>
+              <input
+                type="text"
+                value={schoolName}
+                onChange={(e) => setSchoolName(e.target.value)}
+                className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 uppercase">
+                Tiêu đề kỳ thi:
+              </label>
+              <input
+                type="text"
+                value={examHeaderTitle}
+                onChange={(e) => setExamHeaderTitle(e.target.value)}
+                className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium"
+              />
+            </div>
+            {printMode !== 'bundle_codes' ? (
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase">
+                  Mã đề thi (3 chữ số):
+                </label>
+                <input
+                  type="text"
+                  value={examCode}
+                  onChange={(e) => setExamCode(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-bold font-mono"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase">
+                  Thêm mã đề bộ ghép:
+                </label>
+                <div className="flex gap-1">
+                  <input
+                    type="text"
+                    value={customCodeInput}
+                    onChange={(e) => setCustomCodeInput(e.target.value.replace(/\D/g, '').slice(0, 3))}
+                    placeholder="VD: 105"
+                    className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomCode}
+                    className="px-2.5 py-1 bg-slate-900 text-white rounded-lg font-semibold cursor-pointer"
+                  >
+                    +
+                  </button>
                 </div>
               </div>
+            )}
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 uppercase">
+                Giáo viên / Tổ chuyên môn:
+              </label>
+              <input
+                type="text"
+                value={teacherName}
+                onChange={(e) => setTeacherName(e.target.value)}
+                className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-medium"
+              />
+            </div>
+          </div>
 
-              {/* Student info box (Only in exam mode) */}
-              {printMode === 'exam' && (
-                <div className="mt-4 pt-3 border-t border-dashed border-slate-400 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                  <div>Họ và tên thí sinh: .......................................</div>
-                  <div>Lớp: ............................</div>
-                  <div>Số báo danh: ................</div>
-                  <div>Phòng thi: ....................</div>
+          {(printMode === 'omr_only' ||
+            printMode === 'exam_with_omr' ||
+            printMode === 'bundle_codes') && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1.5 border-t border-slate-200/80">
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={preFillExamCodeBubbles}
+                    onChange={(e) => setPreFillExamCodeBubbles(e.target.checked)}
+                    className="accent-emerald-600"
+                  />
+                  <span>Tô sẵn ô Mã đề trên phiếu OMR</span>
+                </label>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-500 font-medium">Khổ phiếu OMR:</span>
+                  {(['A4', 'A5'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setOmrPaperSize(sz)}
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                        omrPaperSize === sz
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white border border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
                 </div>
-              )}
 
-              {/* Answers Mode Header Banner */}
-              {printMode === 'answers' && (
-                <div className="mt-3 p-2 bg-emerald-50 border border-emerald-300 text-center text-xs font-bold text-emerald-900 rounded">
-                  ★ ĐÁP ÁN CHÍNH THỨC VÀ BIỂU ĐIỂM CHI TIẾT – MÃ ĐỀ: {examCode} ★
+                {(printMode === 'exam_with_omr' || printMode === 'bundle_codes') && (
+                  <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={includeAnswerKeyAtEnd}
+                      onChange={(e) => setIncludeAnswerKeyAtEnd(e.target.checked)}
+                      className="accent-indigo-600"
+                    />
+                    <span>Kèm Đáp án & Biểu điểm ở cuối bộ in</span>
+                  </label>
+                )}
+              </div>
+
+              {printMode === 'bundle_codes' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-slate-500 font-medium">Mã đề đang chọn:</span>
+                  {bundleCodes.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => toggleBundleCode(c)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-600 text-white font-mono font-bold cursor-pointer hover:bg-indigo-700"
+                      title="Bấm để bỏ mã đề này khỏi bộ in"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>{c}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
-
-            {/* Content Body: MODE 1 - EXAM QUESTIONS FOR STUDENTS */}
-            {printMode === 'exam' && (
-              <div className="space-y-5 text-[13px] leading-relaxed">
-                
-                {/* PART I: MULTIPLE CHOICE */}
-                {p1.length > 0 && (
-                  <div className="space-y-3">
-                    <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      PHẦN I. Thí sinh trả lời từ câu 1 đến câu {p1.length}. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
-                    </div>
-
-                    <div className="space-y-3.5">
-                      {p1.map((q, idx) => (
-                        <div key={q.id} className="space-y-1.5 break-inside-avoid">
-                          <div className="font-semibold text-slate-900">
-                            <strong>Câu {idx + 1}: </strong>
-                            <MathRenderer content={q.prompt} inline />
-                          </div>
-
-                          {q.imageUrl && (
-                            <div className="py-1">
-                              <img src={q.imageUrl} alt="Hình minh họa" className="max-h-40 max-w-sm border p-1 rounded" />
-                            </div>
-                          )}
-
-                          {q.options && (() => {
-                            const maxLen = Math.max(...(['A', 'B', 'C', 'D'] as const).map(k => (q.options?.[k] || '').length));
-                            const gridClass = maxLen > 60 
-                              ? 'grid grid-cols-1 gap-1.5 pl-3 pt-0.5'
-                              : maxLen > 30 
-                              ? 'grid grid-cols-1 sm:grid-cols-2 gap-2 pl-3 pt-0.5' 
-                              : 'grid grid-cols-2 sm:grid-cols-4 gap-2 pl-3 pt-0.5';
-
-                            return (
-                              <div className={gridClass}>
-                                {(['A', 'B', 'C', 'D'] as const).map(k => (
-                                  <div key={k} className="flex items-start gap-1">
-                                    <strong className="shrink-0">{k}.</strong>
-                                    <div className="space-y-1">
-                                      <MathRenderer content={q.options?.[k] || ''} inline />
-                                      {q.optionImages?.[k] && (
-                                        <img src={q.optionImages[k]} alt="" className="max-h-20 max-w-full border rounded p-0.5 mt-0.5" />
-                                      )}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* PART II: TRUE / FALSE 4 STATEMENTS */}
-                {p2.length > 0 && (
-                  <div className="space-y-3 pt-3">
-                    <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      PHẦN II. Thí sinh trả lời từ câu {p1.length + 1} đến câu {p1.length + p2.length}. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.
-                    </div>
-
-                    <div className="space-y-3.5">
-                      {p2.map((q, idx) => (
-                        <div key={q.id} className="space-y-1.5 break-inside-avoid">
-                          <div className="font-semibold text-slate-900">
-                            <strong>Câu {p1.length + idx + 1}: </strong>
-                            <MathRenderer content={q.prompt} inline />
-                          </div>
-
-                          {q.imageUrl && (
-                            <div className="py-1">
-                              <img src={q.imageUrl} alt="Hình minh họa" className="max-h-40 max-w-sm border p-1 rounded" />
-                            </div>
-                          )}
-
-                          <div className="space-y-1 pl-4">
-                            {(q.subQuestions || []).map(sub => (
-                              <div key={sub.key} className="flex items-start gap-2">
-                                <strong>{sub.key})</strong>
-                                <span><MathRenderer content={sub.text} inline /></span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* PART III: FILL IN THE BLANK */}
-                {p3.length > 0 && (
-                  <div className="space-y-3 pt-3">
-                    <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      PHẦN III. Thí sinh trả lời từ câu {p1.length + p2.length + 1} đến câu {p1.length + p2.length + p3.length}. Điền câu trả lời ngắn vào ô tương ứng.
-                    </div>
-
-                    <div className="space-y-3.5">
-                      {p3.map((q, idx) => (
-                        <div key={q.id} className="space-y-1.5 break-inside-avoid">
-                          <div className="font-semibold text-slate-900">
-                            <strong>Câu {p1.length + p2.length + idx + 1}: </strong>
-                            <MathRenderer content={q.prompt} inline />
-                          </div>
-
-                          {q.imageUrl && (
-                            <div className="py-1">
-                              <img src={q.imageUrl} alt="Hình minh họa" className="max-h-40 max-w-sm border p-1 rounded" />
-                            </div>
-                          )}
-
-                          <div className="pl-4 text-xs italic text-slate-600">
-                            Trả lời: ........................................................................................................
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* PART IV: ESSAY */}
-                {p4.length > 0 && (
-                  <div className="space-y-3 pt-3">
-                    <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      PHẦN IV. CÂU HỎI TỰ LUẬN. Trình bày chi tiết lời giải vào giấy làm bài.
-                    </div>
-
-                    <div className="space-y-4">
-                      {p4.map((q, idx) => (
-                        <div key={q.id} className="space-y-2 break-inside-avoid">
-                          <div className="font-semibold text-slate-900">
-                            <strong>Câu {p1.length + p2.length + p3.length + idx + 1} ({q.points || 2.5} điểm): </strong>
-                            <MathRenderer content={q.prompt} inline />
-                          </div>
-
-                          {q.imageUrl && (
-                            <div className="py-1">
-                              <img src={q.imageUrl} alt="Hình minh họa" className="max-h-48 max-w-sm border p-1 rounded" />
-                            </div>
-                          )}
-
-                          <div className="h-32 border border-dashed border-slate-300 rounded p-2 text-xs text-slate-500 italic bg-slate-50/40">
-                            <span className="font-bold text-slate-600 block not-italic text-[11px] mb-1">KHÔNG GIAN LÀM BÀI:</span>
-                            Thí sinh trình bày chi tiết các bước biến đổi và kết luận vào khung này hoặc giấy thi.
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="text-center text-xs font-bold pt-4 border-t border-slate-300 text-slate-600">
-                  ---------- HẾT ----------
-                </div>
-              </div>
-            )}
-
-            {/* Content Body: MODE 2 - ANSWERS & SCORING RUBRICS */}
-            {printMode === 'answers' && (
-              <div className="space-y-6 text-[13px] leading-relaxed">
-                
-                {/* 1. Quick Multiple Choice Answer Matrix */}
-                {p1.length > 0 && (
-                  <div className="space-y-2 break-inside-avoid">
-                    <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      BẢNG ĐÁP ÁN PHẦN I (TRẮC NGHIỆM 4 LỰA CHỌN)
-                    </h4>
-                    <div className="grid grid-cols-5 sm:grid-cols-10 border border-slate-900 text-center divide-x divide-y divide-slate-900 text-xs font-bold">
-                      {p1.map((q, idx) => (
-                        <div key={q.id} className="p-1.5">
-                          <div className="text-slate-500 text-[10px]">C{idx + 1}</div>
-                          <div className="text-emerald-700 text-sm font-black">{q.correctOption || 'A'}</div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* 2. True / False Detailed Matrix */}
-                {p2.length > 0 && (
-                  <div className="space-y-2 break-inside-avoid">
-                    <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      BẢNG ĐÁP ÁN PHẦN II (ĐÚNG / SAI 4 Ý a, b, c, d)
-                    </h4>
-                    <div className="border border-slate-900 overflow-hidden text-xs">
-                      <table className="w-full text-center divide-y divide-slate-900">
-                        <thead className="bg-slate-100 font-bold">
-                          <tr className="divide-x divide-slate-900">
-                            <th className="p-2">Câu hỏi</th>
-                            <th className="p-2">Ý a)</th>
-                            <th className="p-2">Ý b)</th>
-                            <th className="p-2">Ý c)</th>
-                            <th className="p-2">Ý d)</th>
-                            <th className="p-2">Biểu điểm chuẩn</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-900 font-semibold">
-                          {p2.map((q, idx) => {
-                            const subMap = (q.subQuestions || []).reduce((acc, sub) => {
-                              acc[sub.key] = sub.correct;
-                              return acc;
-                            }, {} as Record<string, boolean>);
-
-                            return (
-                              <tr key={q.id} className="divide-x divide-slate-900">
-                                <td className="p-2 font-bold bg-slate-50">Câu {p1.length + idx + 1}</td>
-                                <td className="p-2">{subMap['a'] ? 'ĐÚNG' : 'SAI'}</td>
-                                <td className="p-2">{subMap['b'] ? 'ĐÚNG' : 'SAI'}</td>
-                                <td className="p-2">{subMap['c'] ? 'ĐÚNG' : 'SAI'}</td>
-                                <td className="p-2">{subMap['d'] ? 'ĐÚNG' : 'SAI'}</td>
-                                <td className="p-2 text-[11px] text-slate-600 font-normal">
-                                  1 ý: 0.25đ • 2 ý: 0.5đ • 3 ý: 0.75đ • 4 ý: 1.0đ
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-
-                {/* 3. Short Answer Answers */}
-                {p3.length > 0 && (
-                  <div className="space-y-2 break-inside-avoid">
-                    <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      ĐÁP ÁN PHẦN III (TRẢ LỜI NGẮN)
-                    </h4>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                      {p3.map((q, idx) => (
-                        <div key={q.id} className="p-2 border border-slate-300 rounded bg-slate-50">
-                          <span className="font-bold text-slate-800">Câu {p1.length + p2.length + idx + 1}: </span>
-                          <strong className="text-emerald-700">
-                            {(q.acceptableAnswers || ['']).join(' hoặc ')}
-                          </strong>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* 4. Detailed Essay Rubric & Explanations */}
-                {p4.length > 0 && (
-                  <div className="space-y-3 pt-2">
-                    <h4 className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                      HƯỚNG DẪN CHẤM VÀ THANG ĐIỂM CHI TIẾT PHẦN IV (TỰ LUẬN)
-                    </h4>
-                    <div className="space-y-4">
-                      {p4.map((q, idx) => (
-                        <div key={q.id} className="p-3 border border-slate-300 rounded-lg space-y-2 bg-white break-inside-avoid text-xs">
-                          <div className="flex items-center justify-between border-b pb-1 font-bold">
-                            <span>Câu {p1.length + p2.length + p3.length + idx + 1}</span>
-                            <span className="text-indigo-700">Điểm tối đa: {q.points || 2.5} điểm</span>
-                          </div>
-                          
-                          <div>
-                            <span className="font-bold text-slate-700">Nội dung câu hỏi:</span>
-                            <div className="p-2 bg-slate-50 rounded mt-0.5"><MathRenderer content={q.prompt} /></div>
-                          </div>
-
-                          {q.sampleAnswer && (
-                            <div>
-                              <span className="font-bold text-emerald-800">Đáp án mẫu / Các bước giải:</span>
-                              <div className="p-2 bg-emerald-50/50 border border-emerald-200 rounded mt-0.5 whitespace-pre-line font-mono text-[11px]">
-                                {q.sampleAnswer}
-                              </div>
-                            </div>
-                          )}
-
-                          {q.rubric && (
-                            <div>
-                              <span className="font-bold text-slate-700">Biểu điểm chi tiết từng ý:</span>
-                              <div className="p-2 bg-slate-50 rounded mt-0.5 text-[11px] text-slate-700">
-                                {q.rubric}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="pt-4 border-t border-slate-300 text-right text-xs italic">
-                  Người lập hướng dẫn chấm: <strong>{teacherName}</strong>
-                </div>
-
-              </div>
-            )}
-
-          </div>
+          )}
         </div>
 
+        {/* Live Scrollable A4 Preview */}
+        <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-200/70">
+          <div className="max-w-[210mm] mx-auto space-y-6">{renderPrintSequence(false)}</div>
+        </div>
       </div>
+
+      {/* Dedicated Portal for Crisp Multi-Page Exam + OMR Sheet Printing */}
+      {isPrintPortalMounted &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <style>{`
+              @media screen {
+                #edutest-exam-print-portal { display: none !important; }
+              }
+              @media print {
+                @page {
+                  size: A4 portrait;
+                  margin: 0;
+                }
+                html, body {
+                  width: 210mm !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  background: #ffffff !important;
+                  color: #000000 !important;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                body > *:not(#edutest-exam-print-portal) {
+                  display: none !important;
+                }
+                #edutest-exam-print-portal {
+                  display: block !important;
+                  position: static !important;
+                  width: 210mm !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                }
+                .exam-print-doc-page {
+                  padding: 18mm 16mm 18mm 22mm !important;
+                  font-family: 'Times New Roman', Times, serif !important;
+                  background: #ffffff !important;
+                }
+                .omr-print-sheet-page {
+                  width: ${omrPaperSize === 'A5' ? '148mm' : '210mm'} !important;
+                  height: ${omrPaperSize === 'A5' ? '210mm' : '297mm'} !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  overflow: hidden !important;
+                  page-break-inside: avoid !important;
+                  break-inside: avoid !important;
+                }
+                .print-section-break {
+                  page-break-after: always !important;
+                  break-after: page !important;
+                }
+                .print-section-break-before {
+                  page-break-before: always !important;
+                  break-before: page !important;
+                }
+                .break-inside-avoid {
+                  break-inside: avoid !important;
+                  page-break-inside: avoid !important;
+                }
+              }
+            `}</style>
+            <div id="edutest-exam-print-portal">{renderPrintSequence(true)}</div>
+          </>,
+          document.body
+        )}
     </div>
   );
 };

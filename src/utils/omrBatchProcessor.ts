@@ -11,6 +11,7 @@ import {
   OMRTrueFalseValue,
 } from '../types/omr';
 import { analyzeOMRImageData, compressSheetCanvasToJpeg } from './omrVisionEngine';
+import { decodeImageBlobToUnifiedPayload } from './omrImagePreprocess';
 import { computeOMRScoreBreakdown } from './omrSheetSpec';
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
@@ -47,68 +48,18 @@ export interface DecodedImagePayload {
 }
 
 /**
- * Decodes an image File or Blob onto a bounded offscreen canvas, returning raw RGBA ImageData
- * for the unified OMR engine plus a compressed JPEG archival thumbnail.
- * Frees canvas memory immediately after extraction.
+ * Decodes an image File or Blob onto a bounded offscreen canvas using the unified
+ * EXIF-aware preprocessor, returning raw RGBA ImageData + archival compressed JPEG.
  */
 export async function decodeImageBlobToPayload(
   blob: Blob,
   maxAnalysisSide = 1600
 ): Promise<DecodedImagePayload> {
-  if (!blob || blob.size === 0) {
-    throw new Error('Tệp hình ảnh bị rỗng hoặc hỏng.');
-  }
-
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Không thể giải mã tệp ảnh (tệp lỗi hoặc sai định dạng).'));
-      el.src = url;
-    });
-
-    const srcW = img.naturalWidth || img.width;
-    const srcH = img.naturalHeight || img.height;
-    if (srcW < 100 || srcH < 100) {
-      throw new Error(`Kích thước ảnh quá nhỏ (${srcW}×${srcH}px) để nhận diện OMR.`);
-    }
-
-    const scale = Math.min(1, maxAnalysisSide / Math.max(srcW, srcH));
-    const targetW = Math.max(120, Math.round(srcW * scale));
-    const targetH = Math.max(120, Math.round(srcH * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Không khởi tạo được bộ đệm xử lý ảnh.');
-    }
-
-    // White background ensures transparent PNGs remain bright paper-like for adaptive thresholding
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-
-    const rawImageData = ctx.getImageData(0, 0, targetW, targetH);
-    const previewImage = compressSheetCanvasToJpeg(canvas, targetW, targetH, 960, 0.72);
-
-    // Release canvas bitmap memory immediately
-    canvas.width = 0;
-    canvas.height = 0;
-
-    return {
-      imageData: {
-        data: rawImageData.data,
-        width: rawImageData.width,
-        height: rawImageData.height,
-      },
-      previewImage,
-    };
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const decoded = await decodeImageBlobToUnifiedPayload(blob, maxAnalysisSide);
+  return {
+    imageData: decoded.imageData,
+    previewImage: decoded.previewImage,
+  };
 }
 
 export interface UnifiedOMRProcessOutput {
@@ -123,6 +74,7 @@ export interface UnifiedOMRProcessOutput {
   examCode: string;
   part1Edits: Record<number, OMROptionLetter | null>;
   part2Edits: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>;
+  part3ShortEdits: Record<number, string>;
   gradedRecord: OMRGradedRecord;
 }
 
@@ -142,18 +94,22 @@ export function processImageDataThroughUnifiedOMR(
     existingPart3Score?: number;
     hasPreviewImage?: boolean;
     sourceLabel?: string;
+    generateWarpedPreview?: boolean;
   }
 ): UnifiedOMRProcessOutput {
   const analysis = analyzeOMRImageData(
     imageData,
     {
+      schemaVersion: template.schemaVersion,
       sbdDigits: template.sbdDigits,
       examCodeDigits: template.examCodeDigits,
       part1Count: template.part1Count,
       part2Count: template.part2Count,
+      part3ShortCount: template.part3ShortCount,
       includePart3Essay: template.includePart3Essay,
+      sheetLayout: template.sheetLayout,
     },
-    { generateWarpedPreview: false }
+    { generateWarpedPreview: Boolean(context.generateWarpedPreview) }
   );
 
   const isBlankPage =
@@ -194,6 +150,13 @@ export function processImageDataThroughUnifiedOMR(
     }
   }
 
+  const part3ShortEdits: Record<number, string> = {};
+  const p3ShortCount = Math.max(0, template.part3ShortCount || 0);
+  for (let q = 1; q <= p3ShortCount; q++) {
+    const sr = analysis.part3ShortReadings?.[q];
+    part3ShortEdits[q] = sr?.recognizedText ?? '';
+  }
+
   const rawSbd = (analysis.sbdValue || '').replace(/\?/g, '');
   const cleanSbd = rawSbd.length === template.sbdDigits ? rawSbd : analysis.sbdValue || '';
   const hasValidSbd =
@@ -227,6 +190,8 @@ export function processImageDataThroughUnifiedOMR(
     part1States: p1States,
     part2Answers: part2Edits,
     part2States: p2States,
+    part3ShortAnswers: part3ShortEdits,
+    part3ShortReadings: analysis.part3ShortReadings,
     part3EssayScore: context.existingPart3Score || 0,
   });
 
@@ -259,6 +224,12 @@ export function processImageDataThroughUnifiedOMR(
     if (breakdown.multipleCount > 0) {
       reviewReasons.push(`Có ${breakdown.multipleCount} câu tô nhiều hơn 1 ô.`);
     }
+    const shortPendingCount = breakdown.part3ShortResults.filter(
+      (r) => r.status === 'manual_pending' || r.reading?.needsManualReview
+    ).length;
+    if (shortPendingCount > 0) {
+      reviewReasons.push(`Có ${shortPendingCount} câu Trả lời ngắn cần GV kiểm tra / chấm tay.`);
+    }
     if (analysis.quality.isBlurry && analysis.quality.blurScore < 2.0) {
       reviewReasons.push('Ảnh quá nhòe — nên đối chiếu lại trước khi chốt điểm.');
     }
@@ -282,10 +253,13 @@ export function processImageDataThroughUnifiedOMR(
     examCode: resolvedExamCode || '---',
     part1Results: breakdown.part1Results,
     part2Results: breakdown.part2Results,
+    part3ShortResults: breakdown.part3ShortResults,
     part1Score: breakdown.part1Score,
     part1Max: breakdown.part1Max,
     part2Score: breakdown.part2Score,
     part2Max: breakdown.part2Max,
+    part3ShortScore: breakdown.part3ShortScore,
+    part3ShortMax: breakdown.part3ShortMax,
     part3EssayScore: breakdown.part3EssayScore,
     part3Max: breakdown.part3Max,
     totalScore: breakdown.totalScore,
@@ -315,6 +289,7 @@ export function processImageDataThroughUnifiedOMR(
     examCode: resolvedExamCode,
     part1Edits,
     part2Edits,
+    part3ShortEdits,
     gradedRecord,
   };
 }
