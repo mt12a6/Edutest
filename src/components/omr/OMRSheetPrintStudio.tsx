@@ -2,18 +2,21 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Printer,
-  Users,
   Sliders,
-  CheckCircle2,
-  FileCheck,
-  Sparkles,
-  Copy,
-  Layers
+  Eye,
+  FileDown,
+  FileText,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 import { SchoolClass, PlickersStudent } from '../../types';
-import { OMRPart2ScoringMode, OMRTemplateConfig } from '../../types/omr';
+import { OMRPart2ScoringMode, OMRSheetFontFamily, OMRTemplateConfig } from '../../types/omr';
 import { OMRSheetPrefill, OMRSheetSvg } from './OMRSheetSvg';
 import { getPlickersStudents } from '../../services/db';
+import { exportOMRSheetToDocx, exportOMRSheetToPdf } from '../../utils/omrSheetExportUtils';
 
 interface OMRSheetPrintStudioProps {
   template: OMRTemplateConfig;
@@ -36,6 +39,11 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
   const [preFillSbdBubbles, setPreFillSbdBubbles] = useState<boolean>(true);
   const [preFillExamCodeBubbles, setPreFillExamCodeBubbles] = useState<boolean>(false);
   const [isPrintPortalMounted, setIsPrintPortalMounted] = useState<boolean>(false);
+  const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
+  const [previewPageIndex, setPreviewPageIndex] = useState<number>(0);
+  const [exportStatus, setExportStatus] = useState<'idle' | 'pdf' | 'docx'>('idle');
+  const [exportProgressText, setExportProgressText] = useState<string>('');
+  const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectedClassId) {
@@ -75,11 +83,52 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
     blankCopies,
   ]);
 
+  useEffect(() => {
+    if (previewPageIndex >= pagesToPrint.length) {
+      setPreviewPageIndex(0);
+    }
+  }, [pagesToPrint.length, previewPageIndex]);
+
   const handlePrintNow = () => {
+    setExportError(null);
     setIsPrintPortalMounted(true);
     setTimeout(() => {
       window.print();
-    }, 120);
+    }, 140);
+  };
+
+  const handleDownloadPdf = async () => {
+    setExportError(null);
+    setExportStatus('pdf');
+    setExportProgressText(`Đang tạo PDF (${pagesToPrint.length} trang)...`);
+    try {
+      await exportOMRSheetToPdf(template, pagesToPrint, (cur, tot) => {
+        setExportProgressText(`Đang kết xuất trang ${cur}/${tot}...`);
+      });
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Không thể xuất file PDF mẫu phiếu.'
+      );
+    } finally {
+      setExportStatus('idle');
+      setExportProgressText('');
+    }
+  };
+
+  const handleDownloadDocx = async () => {
+    setExportError(null);
+    setExportStatus('docx');
+    setExportProgressText('Đang tạo mẫu phiếu Word (.docx)...');
+    try {
+      await exportOMRSheetToDocx(template, pagesToPrint[0]);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : 'Không thể xuất file Word (.docx).'
+      );
+    } finally {
+      setExportStatus('idle');
+      setExportProgressText('');
+    }
   };
 
   useEffect(() => {
@@ -155,6 +204,20 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
               onChange={(e) => updateField('title', e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <label className="text-xs font-semibold text-slate-700">
+              Font chữ chuẩn hóa (Unicode tiếng Việt)
+            </label>
+            <select
+              value={template.fontFamily || 'Arial'}
+              onChange={(e) => updateField('fontFamily', e.target.value as OMRSheetFontFamily)}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold bg-white text-slate-800"
+            >
+              <option value="Arial">Arial (Mặc định chuẩn OMR)</option>
+              <option value="Times New Roman">Times New Roman</option>
+            </select>
           </div>
         </div>
 
@@ -452,14 +515,67 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
             <span className="text-slate-700 font-medium">Tô sẵn ô Mã đề {defaultExamCode} khi in</span>
           </label>
 
-          <button
-            type="button"
-            onClick={handlePrintNow}
-            className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
-          >
-            <Printer className="w-4 h-4 text-emerald-400" />
-            <span>In phiếu A4 / Lưu PDF ({pagesToPrint.length} trang)</span>
-          </button>
+          {exportError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{exportError}</span>
+            </div>
+          )}
+
+          {exportStatus !== 'idle' && (
+            <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-xs font-semibold flex items-center gap-2">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-sky-600 shrink-0" />
+              <span>{exportProgressText}</span>
+            </div>
+          )}
+
+          {/* 4 Action Buttons: Preview, Print, Download PDF, Download Word (.docx) */}
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewPageIndex(0);
+                setShowPreviewModal(true);
+              }}
+              className="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors border border-slate-200"
+            >
+              <Eye className="w-4 h-4 text-slate-700" />
+              <span>Xem trước mẫu phiếu</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrintNow}
+              className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+            >
+              <Printer className="w-4 h-4 text-emerald-400" />
+              <span>In mẫu phiếu ({pagesToPrint.length} trang)</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportStatus !== 'idle'}
+              onClick={handleDownloadPdf}
+              className="py-2.5 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+            >
+              <FileDown className="w-4 h-4" />
+              <span>Tải mẫu phiếu PDF</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={exportStatus !== 'idle'}
+              onClick={handleDownloadDocx}
+              className="py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Tải mẫu phiếu Word (.docx)</span>
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Hỗ trợ mọi máy in hệ thống (USB, mạng LAN, Wi-Fi). Khi in, hãy giữ tỉ lệ <strong>100% / Actual Size</strong> và khổ giấy <strong>A4</strong> để không cắt mất 4 dấu định vị góc.
+          </p>
         </div>
       </div>
 
@@ -467,7 +583,7 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
       <div className="lg:col-span-7 space-y-3">
         <div className="flex items-center justify-between px-1 text-xs text-slate-600">
           <span className="font-semibold">
-            Xem trước khổ giấy A4 chuẩn (210mm × 297mm)
+            Xem trước khổ giấy A4 chuẩn (210mm × 297mm · Font: {template.fontFamily || 'Arial'})
           </span>
           <span className="tabular-nums">
             Tổng thang điểm: {(
@@ -485,7 +601,78 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
         </div>
       </div>
 
-      {/* Dedicated A4 Print Portal - Clean @media print CSS without touching document.body.innerHTML */}
+      {/* Full-Screen A4 Print Preview Modal */}
+      {showPreviewModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex flex-col">
+          <div className="px-4 sm:px-6 py-3 bg-slate-900 text-white border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="text-sm font-bold">
+                Xem trước mẫu phiếu A4 ({previewPageIndex + 1}/{pagesToPrint.length})
+              </span>
+              {pagesToPrint.length > 1 && (
+                <div className="inline-flex items-center gap-1 bg-slate-800 rounded-lg p-1 text-xs">
+                  <button
+                    type="button"
+                    disabled={previewPageIndex === 0}
+                    onClick={() => setPreviewPageIndex((p) => Math.max(0, p - 1))}
+                    className="p-1 rounded hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2 tabular-nums font-semibold">
+                    Trang {previewPageIndex + 1}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={previewPageIndex >= pagesToPrint.length - 1}
+                    onClick={() =>
+                      setPreviewPageIndex((p) => Math.min(pagesToPrint.length - 1, p + 1))
+                    }
+                    className="p-1 rounded hover:bg-slate-700 disabled:opacity-35 cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePrintNow}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>In ngay</span>
+              </button>
+              <button
+                type="button"
+                disabled={exportStatus !== 'idle'}
+                onClick={handleDownloadPdf}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>Tải PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPreviewModal(false)}
+                className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex justify-center">
+            <div className="w-full max-w-[794px] bg-white shadow-2xl border border-slate-300 self-start">
+              <OMRSheetSvg template={template} prefill={pagesToPrint[previewPageIndex]} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated A4 Print Portal - Exact 100% A4 scale, zero OS header/footer clipping */}
       {isPrintPortalMounted &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -495,8 +682,18 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                 #omr-print-portal { display: none !important; }
               }
               @media print {
-                @page { size: A4 portrait; margin: 0; }
-                html, body { margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+                @page {
+                  size: A4 portrait;
+                  margin: 0;
+                }
+                html, body {
+                  width: 210mm !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  background: #ffffff !important;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
                 body > *:not(#omr-print-portal) { display: none !important; }
                 #omr-print-portal {
                   display: block !important;
@@ -508,8 +705,12 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                 .omr-a4-page {
                   width: 210mm;
                   height: 297mm;
+                  margin: 0;
+                  padding: 0;
                   page-break-after: always;
                   break-after: page;
+                  page-break-inside: avoid;
+                  break-inside: avoid;
                   overflow: hidden;
                   background: #ffffff;
                 }

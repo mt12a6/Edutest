@@ -3,6 +3,7 @@ export type OMRTrueFalseValue = 'Đ' | 'S';
 export type OMRSubKey = 'a' | 'b' | 'c' | 'd';
 
 export type OMRPart2ScoringMode = 'moet_2025' | 'equal';
+export type OMRSheetFontFamily = 'Arial' | 'Times New Roman';
 
 export interface OMRKeyVariant {
   code: string; // e.g. '101', '102', '103'
@@ -17,6 +18,7 @@ export interface OMRTemplateConfig {
   subjectName: string;
   grade: string;
   linkedExamId?: string;
+  fontFamily?: OMRSheetFontFamily;
   sbdDigits: 4 | 6;
   examCodeDigits: 3;
   part1Count: number; // 0..60
@@ -163,3 +165,45 @@ export interface OMRSheetImageRecord {
   height: number;
   createdAt: string;
 }
+
+export type OMRBatchSourceType = 'folder' | 'images' | 'pdf' | 'google_drive';
+
+export type OMRBatchItemStatus =
+  | 'pending'
+  | 'processing'
+  | 'graded'
+  | 'needs_review'
+  | 'error'
+  | 'saved';
+
+export interface OMRBatchQueueItem {
+  id: string;
+  index: number;
+  fileName: string;
+  relativePath?: string;
+  pageNumber: number;
+  totalPages: number;
+  sourceType: OMRBatchSourceType;
+  mimeType?: string;
+  fileSize?: number;
+  driveFileId?: string;
+  localFile?: File;
+  status: OMRBatchItemStatus;
+  errorMessage?: string;
+  reviewReasons: string[];
+  isBlankPage?: boolean;
+  isNonOMRPage?: boolean;
+  analysis?: OMRScanAnalysis;
+  sbd: string;
+  studentName: string;
+  className: string;
+  examCode: string;
+  part1Edits: Record<number, OMROptionLetter | null>;
+  part2Edits: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>;
+  part3Score: number;
+  notes: string;
+  gradedRecord?: OMRGradedRecord;
+  previewImage?: { dataUrl: string; width: number; height: number } | null;
+  duplicateOfRecordId?: string;
+}
+

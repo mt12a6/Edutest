@@ -31,13 +31,26 @@ googleProvider.setCustomParameters({
   prompt: 'select_account'
 });
 
-// Dedicated provider for optional Google Workspace export (Google Forms / Drive) requested on-demand
-export function getGoogleWorkspaceProvider(): GoogleAuthProvider {
+export const GOOGLE_WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/forms.body',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+];
+
+export const GOOGLE_DRIVE_OMR_SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+];
+
+// Dedicated provider for optional Google Workspace export & Drive OMR batch grading requested on-demand
+export function getGoogleWorkspaceProvider(extraScopes?: string[]): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  provider.addScope('https://www.googleapis.com/auth/forms.body');
-  provider.addScope('https://www.googleapis.com/auth/drive.file');
+  const merged = new Set([...GOOGLE_WORKSPACE_SCOPES, ...(extraScopes || [])]);
+  merged.forEach((scope) => provider.addScope(scope));
   provider.setCustomParameters({
-    prompt: 'consent'
+    prompt: 'consent',
   });
   return provider;
 }

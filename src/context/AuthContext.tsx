@@ -7,7 +7,7 @@ import {
   GoogleAuthProvider
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
-import { auth, db, googleProvider } from '../lib/firebase';
+import { auth, db, googleProvider, getGoogleWorkspaceProvider, GOOGLE_DRIVE_OMR_SCOPES } from '../lib/firebase';
 import { UserProfile, UserRole } from '../types';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
 import { ShieldAlert } from 'lucide-react';
@@ -36,7 +36,9 @@ interface AuthContextType {
   clearError: () => void;
   getGoogleAccessToken: () => Promise<string | null>;
   requestGoogleScopes: (scopes?: string[]) => Promise<string | null>;
+  disconnectGoogleWorkspace: () => void;
   hasGoogleWorkspaceAccess: boolean;
+  hasGoogleDriveAccess: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -53,12 +55,14 @@ const STORAGE_CREDENTIAL_SESSION = 'edutest_active_user_session';
 
 // In-memory token storage (Do NOT persist to localStorage per workspace security rules)
 let inMemoryAccessToken: string | null = null;
+let inMemoryGrantedScopes = new Set<string>();
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [activeRole, setActiveRole] = useState<UserRole>('student');
   const [hasGoogleWorkspaceAccess, setHasGoogleWorkspaceAccess] = useState<boolean>(false);
+  const [hasGoogleDriveAccess, setHasGoogleDriveAccess] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [kickedModal, setKickedModal] = useState<boolean>(false);
@@ -67,6 +71,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       if (!currentUser) {
+        inMemoryAccessToken = null;
+        inMemoryGrantedScopes.clear();
+        setHasGoogleWorkspaceAccess(false);
+        setHasGoogleDriveAccess(false);
         // Check if there is an active username/password credential session
         try {
           const cachedSession = localStorage.getItem(STORAGE_CREDENTIAL_SESSION);
@@ -215,16 +223,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return inMemoryAccessToken;
   };
 
+  const disconnectGoogleWorkspace = () => {
+    inMemoryAccessToken = null;
+    inMemoryGrantedScopes.clear();
+    setHasGoogleWorkspaceAccess(false);
+    setHasGoogleDriveAccess(false);
+  };
+
   const requestGoogleScopes = async (scopes?: string[]): Promise<string | null> => {
     try {
-      if (scopes && scopes.length > 0) {
-        scopes.forEach(s => googleProvider.addScope(s));
-      }
-      const cred = await signInWithPopup(auth, googleProvider);
+      const workspaceProvider = getGoogleWorkspaceProvider(scopes);
+      const cred = await signInWithPopup(auth, workspaceProvider);
       const googleCredential = GoogleAuthProvider.credentialFromResult(cred);
       if (googleCredential?.accessToken) {
         inMemoryAccessToken = googleCredential.accessToken;
+        const requested = scopes && scopes.length > 0 ? scopes : GOOGLE_DRIVE_OMR_SCOPES;
+        requested.forEach((s) => inMemoryGrantedScopes.add(s));
+        GOOGLE_DRIVE_OMR_SCOPES.forEach((s) => inMemoryGrantedScopes.add(s));
         setHasGoogleWorkspaceAccess(true);
+        setHasGoogleDriveAccess(true);
         return inMemoryAccessToken;
       }
     } catch (err) {
@@ -378,6 +395,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       inMemoryAccessToken = null;
       setHasGoogleWorkspaceAccess(false);
       await firebaseSignOut(auth);
+      inMemoryAccessToken = null;
+      inMemoryGrantedScopes.clear();
+      setHasGoogleWorkspaceAccess(false);
+      setHasGoogleDriveAccess(false);
       setProfile(null);
       setUser(null);
       setActiveRole('student');
@@ -411,7 +432,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clearError: () => setError(null),
         getGoogleAccessToken,
         requestGoogleScopes,
-        hasGoogleWorkspaceAccess
+        disconnectGoogleWorkspace,
+        hasGoogleWorkspaceAccess,
+        hasGoogleDriveAccess
       }}
     >
       {children}

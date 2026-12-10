@@ -13,7 +13,9 @@ import {
   RefreshCw,
   Save,
   X,
-  Edit3
+  Edit3,
+  Layers,
+  FileDown
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import {
@@ -42,17 +44,19 @@ import { getExamQuestions } from '../../services/db';
 import { useAuth } from '../../context/AuthContext';
 import { OMRLiveScanner } from './OMRLiveScanner';
 import { OMRSheetPrintStudio } from './OMRSheetPrintStudio';
+import { OMRBatchGrader } from './OMRBatchGrader';
 import {
   exportOMRMultiClassWorkbook,
   exportOMRSingleClassExcel,
   exportOMRStudentDetailsExcel
 } from '../../utils/omrExportUtils';
+import { exportBatchResultsReportPdf } from '../../utils/omrSheetExportUtils';
 
 interface OMRModuleManagerProps {
   exams: Exam[];
   classes: SchoolClass[];
   initialExam?: Exam | null;
-  initialSubTab?: 'scan' | 'print' | 'keys' | 'results';
+  initialSubTab?: 'scan' | 'batch' | 'print' | 'keys' | 'results';
   onGradedSuccess?: () => void;
 }
 
@@ -66,7 +70,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const { profile, user } = useAuth();
   const graderName = profile?.displayName || user?.displayName || 'Giáo viên';
 
-  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'print' | 'keys' | 'results'>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'batch' | 'print' | 'keys' | 'results'>(initialSubTab);
   const [templates, setTemplates] = useState<OMRTemplateConfig[]>([]);
   const [activeTemplate, setActiveTemplate] = useState<OMRTemplateConfig | null>(null);
   const [linkedQuestions, setLinkedQuestions] = useState<Question[]>([]);
@@ -442,6 +446,19 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
 
           <button
             type="button"
+            onClick={() => setActiveSubTab('batch')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'batch'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="w-4 h-4 text-violet-400" />
+            <span>Chấm thi hàng loạt</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveSubTab('print')}
             className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'print'
@@ -504,7 +521,18 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
         />
       )}
 
-      {/* Tab 2: Printable A4 Sheet Studio */}
+      {/* Tab 2: Batch OMR Grading (Folder, Images, Multi-page PDF, Google Drive) */}
+      {activeSubTab === 'batch' && (
+        <OMRBatchGrader
+          template={activeTemplate}
+          classes={classes}
+          graderName={graderName}
+          existingResults={results}
+          onSaveResult={handleSaveScanResult}
+        />
+      )}
+
+      {/* Tab 3: Printable A4 Sheet Studio */}
       {activeSubTab === 'print' && (
         <OMRSheetPrintStudio
           template={activeTemplate}
@@ -769,6 +797,16 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
               >
                 <Download className="w-4 h-4" />
                 <span>Xuất chi tiết từng học sinh</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={filteredResults.length === 0}
+                onClick={() => exportBatchResultsReportPdf(filteredResults, activeTemplate)}
+                className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>Xuất báo cáo PDF</span>
               </button>
             </div>
           </div>

@@ -42,6 +42,11 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
     ]
   );
 
+  const fontStack =
+    template.fontFamily === 'Times New Roman'
+      ? "'Times New Roman', Times, serif"
+      : 'Arial, Helvetica, sans-serif';
+
   const renderBullseye = (cx: number, cy: number, key: string) => {
     const { outerSize, innerWhiteSize, innerCoreSize } = geom.fiducials;
     return (
@@ -122,7 +127,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={10}
         fontWeight={700}
         fill="#475569"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         PHIẾU OMR CHUẨN A4 · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP
       </text>
@@ -144,7 +149,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={13}
         fontWeight={800}
         fill="#0f172a"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         {(template.schoolName || 'TRƯỜNG HỌC').toUpperCase()}
       </text>
@@ -154,7 +159,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={16}
         fontWeight={900}
         fill="#0f172a"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         PHIẾU TRẢ LỜI TRẮC NGHIỆM — {(template.title || 'KIỂM TRA').toUpperCase()}
       </text>
@@ -165,7 +170,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontWeight={700}
         fill="#334155"
         textAnchor="end"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         Môn: {template.subjectName || '---'} · Khối {template.grade || '---'}
       </text>
@@ -176,7 +181,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontWeight={600}
         fill="#475569"
         textAnchor="end"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         P.I: {template.part1Count} câu · P.II: {template.part2Count} câu Đ/S
         {template.includePart3Essay ? ' · P.III: Tự luận' : ''}
@@ -207,7 +212,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={11.5}
         fontWeight={800}
         fill="#0f172a"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         THÔNG TIN THÍ SINH
       </text>
@@ -218,7 +223,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={12.5}
         fontWeight={600}
         fill="#1e293b"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         Họ và tên: {prefill?.studentName || '..............................................................................'}
       </text>
@@ -228,7 +233,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={12.5}
         fontWeight={600}
         fill="#1e293b"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         Lớp: {prefill?.className || '....................'}     Phòng thi: ..............     Ngày: ....../....../20....
       </text>
@@ -238,7 +243,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={12}
         fontWeight={600}
         fill="#334155"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         Chữ ký thí sinh: .............................   Giám thị coi thi: .............................
       </text>
@@ -259,7 +264,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={10.5}
         fontWeight={700}
         fill="#0f172a"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         Tô kín đậm hết ô tròn (bút chì 2B hoặc bút mực đậm)
       </text>
@@ -282,7 +287,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontSize={10.5}
         fontWeight={600}
         fill="#475569"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         Không gạch chéo / tô mờ
       </text>
@@ -330,7 +335,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
           fontWeight={800}
           fill="#0f172a"
           textAnchor="middle"
-          fontFamily="sans-serif"
+          fontFamily={fontStack}
         >
           {lbl}
         </text>
@@ -340,7 +345,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         y={geom.scoreBox.y + 88}
         fontSize={9}
         fill="#64748b"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         (Phần dành cho Giám khảo / Máy chấm OMR ghi điểm)
       </text>
@@ -371,7 +376,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontWeight={800}
         fill="#ffffff"
         textAnchor="middle"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         SỐ BÁO DANH
       </text>
@@ -398,7 +403,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 fontWeight={800}
                 fill="#0f172a"
                 textAnchor="middle"
-                fontFamily="monospace"
+                fontFamily={fontStack}
               >
                 {preChar}
               </text>
@@ -423,7 +428,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                       fontWeight={600}
                       fill="#7f8ea3"
                       textAnchor="middle"
-                      fontFamily="sans-serif"
+                      fontFamily={fontStack}
                     >
                       {b.label}
                     </text>
@@ -461,7 +466,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontWeight={800}
         fill="#ffffff"
         textAnchor="middle"
-        fontFamily="sans-serif"
+        fontFamily={fontStack}
       >
         MÃ ĐỀ THI
       </text>
@@ -487,7 +492,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 fontWeight={800}
                 fill="#0f172a"
                 textAnchor="middle"
-                fontFamily="monospace"
+                fontFamily={fontStack}
               >
                 {preChar}
               </text>
@@ -512,7 +517,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                       fontWeight={600}
                       fill="#7f8ea3"
                       textAnchor="middle"
-                      fontFamily="sans-serif"
+                      fontFamily={fontStack}
                     >
                       {b.label}
                     </text>
@@ -533,7 +538,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             fontSize={13}
             fontWeight={900}
             fill="#0f172a"
-            fontFamily="sans-serif"
+            fontFamily={fontStack}
           >
             PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn (A, B, C, D)
           </text>
@@ -569,7 +574,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   fontWeight={800}
                   fill="#0f172a"
                   textAnchor="middle"
-                  fontFamily="sans-serif"
+                  fontFamily={fontStack}
                 >
                   Câu
                 </text>
@@ -582,7 +587,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     fontWeight={800}
                     fill="#0f172a"
                     textAnchor="middle"
-                    fontFamily="sans-serif"
+                    fontFamily={fontStack}
                   >
                     {b.label}
                   </text>
@@ -600,7 +605,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 fontWeight={800}
                 fill="#0f172a"
                 textAnchor="middle"
-                fontFamily="monospace"
+                fontFamily={fontStack}
               >
                 {row.questionNumber}
               </text>
@@ -621,7 +626,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     fontWeight={600}
                     fill="#7f8ea3"
                     textAnchor="middle"
-                    fontFamily="sans-serif"
+                    fontFamily={fontStack}
                   >
                     {b.label}
                   </text>
@@ -641,7 +646,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             fontSize={13}
             fontWeight={900}
             fill="#0f172a"
-            fontFamily="sans-serif"
+            fontFamily={fontStack}
           >
             PHẦN II. Câu trắc nghiệm đúng sai (Mỗi ý a, b, c, d chọn Đ hoặc S)
           </text>
@@ -674,7 +679,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 fontSize={11.5}
                 fontWeight={900}
                 fill="#0f172a"
-                fontFamily="sans-serif"
+                fontFamily={fontStack}
               >
                 Câu {block.questionNumber}
               </text>
@@ -685,7 +690,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 fontWeight={800}
                 fill="#0f172a"
                 textAnchor="middle"
-                fontFamily="sans-serif"
+                fontFamily={fontStack}
               >
                 Đúng
               </text>
@@ -696,7 +701,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 fontWeight={800}
                 fill="#0f172a"
                 textAnchor="middle"
-                fontFamily="sans-serif"
+                fontFamily={fontStack}
               >
                 Sai
               </text>
@@ -709,7 +714,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     fontSize={11.5}
                     fontWeight={800}
                     fill="#1e293b"
-                    fontFamily="sans-serif"
+                    fontFamily={fontStack}
                   >
                     {sr.subKey})
                   </text>
@@ -730,7 +735,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                         fontWeight={600}
                         fill="#7f8ea3"
                         textAnchor="middle"
-                        fontFamily="sans-serif"
+                        fontFamily={fontStack}
                       >
                         {b.label}
                       </text>
@@ -772,7 +777,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             fontSize={11.5}
             fontWeight={900}
             fill="#0f172a"
-            fontFamily="sans-serif"
+            fontFamily={fontStack}
           >
             PHẦN III. TỰ LUẬN (Thí sinh làm bài trực tiếp vào phần giấy dưới đây)
           </text>

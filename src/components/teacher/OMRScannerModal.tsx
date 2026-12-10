@@ -8,7 +8,7 @@ interface OMRScannerModalProps {
   onClose: () => void;
   exam: Exam;
   classes: SchoolClass[];
-  initialTab?: 'scan' | 'print' | 'keys' | 'results';
+  initialTab?: 'scan' | 'batch' | 'print' | 'keys' | 'results';
   onGradedSuccess?: () => void;
 }
 
