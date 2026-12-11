@@ -307,7 +307,7 @@ export const StudentSubmissionsManager: React.FC<StudentSubmissionsManagerProps>
             <span className="text-[11px] font-bold text-slate-500 uppercase">Đề thi đã giao</span>
             <BookOpen className="w-4 h-4 text-indigo-500" />
           </div>
-          <p className="text-2xl font-black text-slate-900">{exams.length}</p>
+          <p className="text-2xl font-black text-slate-900">{exams.filter(e => !e.isHidden).length}</p>
           <p className="text-[11px] text-slate-400 mt-0.5">Đề thi trong hệ thống</p>
         </div>
 
@@ -386,12 +386,14 @@ export const StudentSubmissionsManager: React.FC<StudentSubmissionsManagerProps>
               onChange={(e) => setSelectedExamId(e.target.value)}
               className="w-full text-xs border border-slate-200 rounded-xl px-3 py-2 bg-white font-medium text-slate-700 focus:ring-2 focus:ring-indigo-500"
             >
-              <option value="all">Tất cả đề thi ({exams.length})</option>
-              {exams.map(ex => (
-                <option key={ex.id} value={ex.id}>
-                  {ex.title} (Khối {ex.grade})
-                </option>
-              ))}
+              <option value="all">Tất cả đề thi ({exams.filter(ex => !ex.isHidden || results.some(r => r.examId === ex.id)).length})</option>
+              {exams
+                .filter(ex => !ex.isHidden || results.some(r => r.examId === ex.id))
+                .map(ex => (
+                  <option key={ex.id} value={ex.id}>
+                    {ex.title} (Khối {ex.grade})
+                  </option>
+                ))}
             </select>
           </div>
 

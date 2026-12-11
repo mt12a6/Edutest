@@ -60,6 +60,7 @@
         "startTime": { "type": "string" },
         "endTime": { "type": "string" },
         "isPublished": { "type": "boolean" },
+        "isHidden": { "type": "boolean" },
         "showAnswersAfterExam": { "type": "boolean" },
         "allowReview": { "type": "boolean" },
         "createdBy": { "type": "string", "maxLength": 128 },

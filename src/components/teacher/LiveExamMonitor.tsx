@@ -624,7 +624,7 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
             className="px-3 py-2 border border-slate-300 rounded-xl bg-white font-medium text-slate-700 max-w-[200px] truncate"
           >
             <option value="all">Tất cả đề thi</option>
-            {exams.map(ex => (
+            {exams.filter(ex => !ex.isHidden).map(ex => (
               <option key={ex.id} value={ex.id}>{ex.title}</option>
             ))}
           </select>

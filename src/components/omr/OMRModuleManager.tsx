@@ -124,7 +124,8 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
             if (mounted) setLinkedQuestions(qList);
           }
         } else {
-          targetTpl = createDefaultOMRTemplate(exams[0] || null, []);
+          const firstVisibleExam = exams.find((e) => !e.isHidden) || null;
+          targetTpl = createDefaultOMRTemplate(firstVisibleExam, []);
           await saveOMRTemplate(targetTpl);
           storedTemplates.push(targetTpl);
         }
@@ -412,11 +413,13 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
               aria-label="Liên kết đề thi EduTest"
             >
               <option value="">-- Tạo từ đề có sẵn --</option>
-              {exams.map((ex) => (
-                <option key={ex.id} value={ex.id}>
-                  Đề: {ex.title}
-                </option>
-              ))}
+              {exams
+                .filter((ex) => !ex.isHidden || ex.id === activeTemplate.linkedExamId)
+                .map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    Đề: {ex.title}
+                  </option>
+                ))}
             </select>
 
             {(activeTemplate.linkedExamId || initialExam) && (

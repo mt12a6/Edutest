@@ -89,7 +89,7 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
   });
 
   // Extract unique subjects
-  const availableSubjects = Array.from(new Set(exams.map(e => e.subjectName))).filter(Boolean);
+  const availableSubjects = Array.from(new Set(exams.filter(e => !e.isHidden).map(e => e.subjectName))).filter(Boolean);
 
   // Helper to determine schedule status (Sắp mở, Đang diễn ra, Đã kết thúc)
   const getExamScheduleStatus = (exam: Exam) => {

@@ -157,9 +157,11 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
     return Boolean(isPrivilegedStaff || (user && exam.createdBy === user.uid));
   };
 
+  const visibleExams = useMemo(() => exams.filter(e => !e.isHidden), [exams]);
+
   // Quick Stats
-  const totalExams = exams.length;
-  const activeExams = exams.filter(e => e.isPublished).length;
+  const totalExams = visibleExams.length;
+  const activeExams = visibleExams.filter(e => e.isPublished).length;
   const totalClasses = classes.length;
   const estimatedStudents = classes.reduce((sum, c) => sum + (c.studentCount || 35), 0);
 
@@ -167,11 +169,11 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   const availableSubjects = useMemo(() => {
     const set = new Set<string>();
     subjects.forEach(s => set.add(s.name));
-    exams.forEach(e => {
+    visibleExams.forEach(e => {
       if (e.subjectName) set.add(e.subjectName);
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [subjects, exams]);
+  }, [subjects, visibleExams]);
 
   // =========================================================================
   // PINNED EXAMS CALCULATION (Strict adherence to Firestore HomepageSettings)
@@ -183,7 +185,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
 
     // 1. Candidate pool: exams explicitly selected in pinnedExamIds OR marked isPinned === true
     const explicitIds = new Set(homepageSettings.pinnedExamIds || []);
-    let candidates = exams.filter(e => {
+    let candidates = visibleExams.filter(e => {
       // Must be pinned explicitly or via isPinned flag
       const isMarked = explicitIds.has(e.id) || Boolean(e.isPinned);
       if (!isMarked) return false;
@@ -245,7 +247,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
     const idSet = new Set<string>(capped.map(e => e.id));
 
     return { pinnedExams: capped, pinnedExamIdSet: idSet };
-  }, [exams, homepageSettings, canManageExam]);
+  }, [visibleExams, homepageSettings, canManageExam]);
 
   // Group pinned exams by Subject to display parallel 2 columns when 2 subjects are pinned (e.g. Toán and Tin học)
   const pinnedBySubject = useMemo(() => {
@@ -265,7 +267,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   // UNPINNED CATALOG EXAMS (Excluded pinned exams to avoid duplication)
   // =========================================================================
   const unpinnedExams = useMemo(() => {
-    return exams.filter(e => {
+    return visibleExams.filter(e => {
       // Exclude pinned exams if excludePinnedFromList is true
       if (homepageSettings.excludePinnedFromList && pinnedExamIdSet.has(e.id)) {
         return false;
@@ -292,7 +294,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       return true;
     });
   }, [
-    exams, 
+    visibleExams, 
     pinnedExamIdSet, 
     homepageSettings.excludePinnedFromList, 
     canManageExam, 
@@ -403,7 +405,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       return;
     }
 
-    const matched = exams.find(ex => {
+    const matched = visibleExams.find(ex => {
       const exCode = (ex.trialCode || '').toUpperCase();
       const examCode = (ex.examCode || '').toUpperCase();
       const exId = ex.id.toUpperCase();
@@ -1044,7 +1046,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       <PinnedExamsConfigModal
         isOpen={showPinConfigModal}
         onClose={() => setShowPinConfigModal(false)}
-        exams={exams}
+        exams={visibleExams}
         subjects={subjects}
         currentSettings={homepageSettings}
         onSaved={(newSettings) => {

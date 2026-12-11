@@ -393,9 +393,11 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   };
 
   const allGrades = ['6', '7', '8', '9', '10', '11', '12'];
+  const visibleExamsList = exams.filter(e => !e.isHidden);
+  const hiddenExamsCount = exams.length - visibleExamsList.length;
   const availableSubjectNames = Array.from(new Set([
     ...subjects.map(s => s.name),
-    ...exams.map(e => e.subjectName).filter(Boolean)
+    ...(statusFilter === 'hidden' ? exams : visibleExamsList).map(e => e.subjectName).filter(Boolean)
   ]));
 
   const filteredExams = exams.filter(e => {
@@ -1154,7 +1156,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
             <option value="published">● Đang mở thi</option>
             <option value="draft">○ Bản nháp / Đang đóng</option>
             <option value="trial">⭐ Đề thi thử tự do</option>
-            <option value="hidden">Đề đã bị ẩn</option>
+            <option value="hidden">Đề đã bị ẩn ({hiddenExamsCount})</option>
           </select>
 
           {/* Reset Filters button if any filter is active */}
@@ -1176,7 +1178,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
 
           {/* Count tag */}
           <span className="text-xs font-bold text-slate-500 shrink-0 self-center hidden sm:inline bg-slate-100 px-2.5 py-1 rounded-lg">
-            {filteredExams.length} / {exams.length} đề thi
+            {filteredExams.length} / {statusFilter === 'hidden' ? hiddenExamsCount : visibleExamsList.length} đề thi
           </span>
         </div>
 
@@ -2033,7 +2035,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
       <PinnedExamsConfigModal
         isOpen={showPinConfigModal}
         onClose={() => setShowPinConfigModal(false)}
-        exams={exams}
+        exams={visibleExamsList}
         subjects={subjects}
         currentSettings={homepageSettings}
         onSaved={(newSettings) => {

@@ -754,10 +754,12 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 onChange={(e) => setSelectedExamId(e.target.value)}
                 className="w-full text-xs border border-slate-300 rounded-xl px-2.5 py-1.5 bg-white font-medium cursor-pointer"
               >
-                <option value="all">Tất cả đề thi ({exams.length} đề)</option>
-                {exams.map(e => (
-                  <option key={e.id} value={e.id}>{e.title} (Khối {e.grade})</option>
-                ))}
+                <option value="all">Tất cả đề thi ({exams.filter(e => !e.isHidden || results.some(r => r.examId === e.id)).length} đề)</option>
+                {exams
+                  .filter(e => !e.isHidden || results.some(r => r.examId === e.id))
+                  .map(e => (
+                    <option key={e.id} value={e.id}>{e.title} (Khối {e.grade})</option>
+                  ))}
               </select>
             </div>
 

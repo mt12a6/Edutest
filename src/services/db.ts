@@ -1033,7 +1033,7 @@ export async function getExams(forceRefresh: boolean = false): Promise<Exam[]> {
 
     // Auto-generate and assign unique slugs for all exams if missing
     const existingExamSlugs: string[] = [];
-    const listWithSlugs = list.map(e => {
+    const listWithSlugs: Exam[] = list.map(e => {
       let examSlug = e.slug;
       if (!examSlug) {
         examSlug = ensureUniqueSlug(slugifyVietnamese(e.title), existingExamSlugs);
@@ -1046,8 +1046,17 @@ export async function getExams(forceRefresh: boolean = false): Promise<Exam[]> {
       };
     });
 
-    saveLocalExams(listWithSlugs);
-    const sorted = listWithSlugs.sort((a, b) => {
+    let finalList: Exam[] = listWithSlugs;
+
+    // One-time persistent migration: hide all AI-generated/seeded exams (createdBy === 'system_admin')
+    try {
+      finalList = await ensureAiExamsHiddenOnce(listWithSlugs);
+    } catch (migrationErr) {
+      console.warn('ensureAiExamsHiddenOnce note:', migrationErr);
+    }
+
+    saveLocalExams(finalList);
+    const sorted = finalList.sort((a, b) => {
       if (a.isPinned && !b.isPinned) return -1;
       if (!a.isPinned && b.isPinned) return 1;
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
@@ -1085,13 +1094,115 @@ export async function getExams(forceRefresh: boolean = false): Promise<Exam[]> {
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
 
+    const fallbackWithHidden = fallback.map(e =>
+      isAiGeneratedExam(e) && e.isHidden === undefined ? { ...e, isHidden: true } : e
+    );
+
     inMemoryExamsCache = {
-      data: fallback,
+      data: fallbackWithHidden,
       expiresAt: Date.now() + 15000
     };
 
     performanceTracker.recordSample('exam_load', 'getExams (fallback)', performance.now() - startTime, false);
-    return fallback;
+    return fallbackWithHidden;
+  }
+}
+
+const STORAGE_AI_EXAMS_HIDDEN_V1_KEY = 'edutest_ai_exams_hidden_v1';
+
+export function isAiGeneratedExam(exam: Partial<Exam> | null | undefined): boolean {
+  if (!exam) return false;
+  return (
+    exam.createdBy === 'system_admin' ||
+    exam.createdBy === 'ai' ||
+    Boolean((exam as any).isAiGenerated)
+  );
+}
+
+export async function hideAllAiGeneratedExams(examsList?: Exam[]): Promise<number> {
+  const source = examsList || (await getExams(true));
+  const targets = source.filter(e => isAiGeneratedExam(e) && !e.isHidden);
+  if (targets.length === 0) return 0;
+
+  const now = new Date().toISOString();
+  const targetIds = new Set(targets.map(e => e.id));
+
+  // Update local cache immediately
+  const updatedLocal = getLocalExams().map(e =>
+    targetIds.has(e.id) ? { ...e, isHidden: true, updatedAt: now } : e
+  );
+  saveLocalExams(updatedLocal);
+
+  // Batch update Firestore (chunks of 400)
+  for (let i = 0; i < targets.length; i += 400) {
+    const chunk = targets.slice(i, i + 400);
+    const batch = writeBatch(db);
+    chunk.forEach(ex => {
+      batch.update(doc(db, 'exams', ex.id), {
+        isHidden: true,
+        updatedAt: now
+      });
+    });
+    await batch.commit();
+  }
+
+  invalidateExamsCache();
+  return targets.length;
+}
+
+async function ensureAiExamsHiddenOnce(examsList: Exam[]): Promise<Exam[]> {
+  if (typeof window !== 'undefined' && localStorage.getItem(STORAGE_AI_EXAMS_HIDDEN_V1_KEY) === 'true') {
+    return examsList;
+  }
+
+  try {
+    const migrationRef = doc(db, 'siteSettings', 'migrations');
+    const migrationSnap = await getDoc(migrationRef);
+    const alreadyMigratedRemote = migrationSnap.exists() && migrationSnap.data()?.aiExamsHiddenV1 === true;
+
+    if (alreadyMigratedRemote) {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_AI_EXAMS_HIDDEN_V1_KEY, 'true');
+      }
+      return examsList;
+    }
+
+    const targets = examsList.filter(e => isAiGeneratedExam(e) && !e.isHidden);
+    const now = new Date().toISOString();
+
+    if (targets.length > 0) {
+      for (let i = 0; i < targets.length; i += 400) {
+        const chunk = targets.slice(i, i + 400);
+        const batch = writeBatch(db);
+        chunk.forEach(ex => {
+          batch.update(doc(db, 'exams', ex.id), {
+            isHidden: true,
+            updatedAt: now
+          });
+        });
+        await batch.commit();
+      }
+    }
+
+    await setDoc(
+      migrationRef,
+      {
+        aiExamsHiddenV1: true,
+        aiExamsHiddenAt: now,
+        aiExamsHiddenCount: targets.length
+      },
+      { merge: true }
+    );
+
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_AI_EXAMS_HIDDEN_V1_KEY, 'true');
+    }
+
+    const targetIds = new Set(targets.map(e => e.id));
+    return examsList.map(e => (targetIds.has(e.id) ? { ...e, isHidden: true, updatedAt: now } : e));
+  } catch (err) {
+    console.warn('ensureAiExamsHiddenOnce fallback note:', err);
+    return examsList.map(e => (isAiGeneratedExam(e) ? { ...e, isHidden: true } : e));
   }
 }
 
@@ -1434,6 +1545,8 @@ export async function toggleExamHide(examId: string, isHidden: boolean): Promise
   } catch (err) {
     console.warn('Toggle exam hide note:', err);
   }
+
+  invalidateExamsCache();
 }
 
 export async function toggleExamShuffle(
@@ -3724,9 +3837,15 @@ export async function checkAndSeedInitialData(): Promise<void> {
       }
     ];
 
-    // Seed into system
+    // Seed into system (hidden by default so AI sample exams do not clutter teacher/student lists)
     for (const item of seededExamsData) {
-      await createExamWithQuestions(item.exam, item.questions);
+      await createExamWithQuestions(
+        {
+          ...item.exam,
+          isHidden: true
+        },
+        item.questions
+      );
     }
 
     // Seed sample results for rich statistics

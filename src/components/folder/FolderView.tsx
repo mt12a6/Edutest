@@ -45,6 +45,7 @@ export const FolderView: React.FC<FolderViewProps> = ({
 
   // Filter exams in this folder / subject
   const folderExams = exams.filter(e => {
+    if (e.isHidden || !e.isPublished) return false;
     const matchSubject = e.subjectId === subject.id || 
                          e.subjectId === subject.code || 
                          (e.subjectName && e.subjectName.toLowerCase() === subject.name.toLowerCase());

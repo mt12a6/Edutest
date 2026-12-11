@@ -62,19 +62,21 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
     }
   }, [isOpen, currentSettings]);
 
+  const visibleExams = useMemo(() => exams.filter(e => !e.isHidden), [exams]);
+
   // Available subject options (deduplicated from both subject list and existing exams)
   const availableSubjects = useMemo(() => {
     const map = new Map<string, string>();
     subjects.forEach(s => map.set(s.name, s.name));
-    exams.forEach(e => {
+    visibleExams.forEach(e => {
       if (e.subjectName) map.set(e.subjectName, e.subjectName);
     });
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [subjects, exams]);
+  }, [subjects, visibleExams]);
 
   // Filtered exams for manual selection
   const filteredExams = useMemo(() => {
-    return exams.filter(e => {
+    return visibleExams.filter(e => {
       if (settings.publishedOnly && !e.isPublished) return false;
       if (settings.hideExpired && e.closeTime) {
         const isExpired = new Date(e.closeTime).getTime() < Date.now();
@@ -90,13 +92,13 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
       }
       return true;
     });
-  }, [exams, settings.publishedOnly, settings.hideExpired, gradeFilter, subjectFilter, searchQuery]);
+  }, [visibleExams, settings.publishedOnly, settings.hideExpired, gradeFilter, subjectFilter, searchQuery]);
 
   // Selected exams list in order
   const orderedSelectedExams = useMemo(() => {
     const idSet = new Set(settings.pinnedExamIds);
     const examMap = new Map<string, Exam>();
-    exams.forEach(e => examMap.set(e.id, e));
+    visibleExams.forEach(e => examMap.set(e.id, e));
 
     const result: Exam[] = [];
     // First push in order specified by pinnedOrder
@@ -113,7 +115,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
       }
     });
     return result;
-  }, [settings.pinnedExamIds, settings.pinnedOrder, exams]);
+  }, [settings.pinnedExamIds, settings.pinnedOrder, visibleExams]);
 
   if (!isOpen) return null;
 

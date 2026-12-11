@@ -520,7 +520,7 @@ function MainApp() {
             />
           ) : currentTab === 'plickers-live' ? (
             <PlickersScannerView
-              exam={activePlickersExam || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '10A1'] }}
+              exam={activePlickersExam || exams.find(e => !e.isHidden) || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '10A1'] }}
               questions={activePlickersQuestions.length > 0 ? activePlickersQuestions : []}
               classes={classes}
               initialClassId={activePlickersClassId || classes[0]?.id}
@@ -536,7 +536,7 @@ function MainApp() {
             />
           ) : currentTab === 'plickers-present' ? (
             <PlickersPresentationView
-              exam={activePlickersExam || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '10A1'] }}
+              exam={activePlickersExam || exams.find(e => !e.isHidden) || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '10A1'] }}
               questions={activePlickersQuestions.length > 0 ? activePlickersQuestions : []}
               classes={classes}
               initialClassId={activePlickersClassId || classes[0]?.id}
