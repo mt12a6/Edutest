@@ -43,7 +43,22 @@ import {
   renderAndProcessSinglePdfPage,
   UnifiedOMRProcessOutput,
 } from '../../utils/omrBatchProcessor';
-import { computeOMRScoreBreakdown } from '../../utils/omrSheetSpec';
+import { computeOMRScoreBreakdown, generateOMRSheetGeometry } from '../../utils/omrSheetSpec';
+import {
+  buildEffectiveAnswersAndStates,
+  buildUnifiedOMRStatistics,
+  getVerificationKeyPart1,
+  getVerificationKeyPart2,
+  getVerificationKeyPart3Short,
+  mapGradeStatusToSemantic,
+  OMR_COLOR_TOKENS,
+  OMRChangeLogEntry,
+  OMRSelectionTarget,
+  OMRVerificationMap,
+  serializeOMRTarget,
+} from '../../utils/omrGradingUIUtils';
+import { OMRSheetInteractiveViewer, OMRZoomLevel } from './OMRSheetInteractiveViewer';
+import { OMRVerificationPanel } from './OMRVerificationPanel';
 import {
   downloadDriveFileBlob,
   DriveAuthError,
@@ -116,6 +131,18 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
 
   // Inspection & Manual Override Modal
   const [inspectingId, setInspectingId] = useState<string | null>(null);
+  const [batchVerificationMaps, setBatchVerificationMaps] = useState<
+    Record<string, OMRVerificationMap>
+  >({});
+  const [batchChangeLogs, setBatchChangeLogs] = useState<
+    Record<string, OMRChangeLogEntry[]>
+  >({});
+  const [inspectTarget, setInspectTarget] = useState<OMRSelectionTarget | null>(null);
+  const [inspectZoom, setInspectZoom] = useState<OMRZoomLevel>(100);
+  const [inspectPreviewMode, setInspectPreviewMode] = useState<'overlay' | 'warped' | 'original'>('original');
+  const [inspectShowRegions, setInspectShowRegions] = useState<boolean>(true);
+  const [inspectScrollSeq, setInspectScrollSeq] = useState<number>(0);
+  const inspectRightRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (!selectedClass || selectedClass === 'Khác') {
@@ -131,6 +158,79 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
     () => queue.find((item) => item.id === inspectingId) || null,
     [queue, inspectingId]
   );
+
+  const inspectingGeometry = useMemo(() => {
+    const a = inspectingItem?.analysis;
+    return generateOMRSheetGeometry({
+      schemaVersion: a?.detectedSchemaVersion ?? template.schemaVersion,
+      sbdDigits: template.sbdDigits,
+      examCodeDigits: template.examCodeDigits,
+      part1Count: template.part1Count,
+      part2Count: template.part2Count,
+      part3ShortCount: template.part3ShortCount,
+      includePart3Essay: template.includePart3Essay,
+      sheetLayout: {
+        ...(template.sheetLayout || {}),
+        part1Cols: a?.detectedPart1Cols ?? template.sheetLayout?.part1Cols,
+      },
+    });
+  }, [inspectingItem?.analysis, template]);
+
+  const inspectingVerificationMap = inspectingItem
+    ? batchVerificationMaps[inspectingItem.id] || {}
+    : {};
+
+  const inspectingChangeLogs = inspectingItem
+    ? batchChangeLogs[inspectingItem.id] || []
+    : [];
+
+  const inspectingEffective = useMemo(() => {
+    if (!inspectingItem) return null;
+    return buildEffectiveAnswersAndStates({
+      template,
+      analysis: inspectingItem.analysis || null,
+      locked: true,
+      part1Edits: inspectingItem.part1Edits,
+      part2Edits: inspectingItem.part2Edits,
+      part3ShortEdits: inspectingItem.part3ShortEdits || {},
+      verificationMap: inspectingVerificationMap,
+    });
+  }, [inspectingItem, template, inspectingVerificationMap]);
+
+  const inspectingBreakdown = useMemo(() => {
+    if (!inspectingItem || !inspectingEffective) return null;
+    return computeOMRScoreBreakdown({
+      template,
+      examCode: inspectingItem.examCode || '__UNREADABLE__',
+      part1Answers: inspectingEffective.part1Answers,
+      part2Answers: inspectingEffective.part2Answers,
+      part1States: inspectingEffective.part1States,
+      part2States: inspectingEffective.part2States,
+      part3ShortAnswers: inspectingEffective.part3ShortAnswers,
+      part3ShortReadings: inspectingEffective.part3ShortReadings,
+      part3EssayScore: inspectingItem.part3Score,
+    });
+  }, [inspectingItem, inspectingEffective, template]);
+
+  const inspectingStats = useMemo(() => {
+    if (!inspectingItem || !inspectingEffective || !inspectingBreakdown) return null;
+    return buildUnifiedOMRStatistics({
+      template,
+      examCode: inspectingItem.examCode || '__UNREADABLE__',
+      breakdown: inspectingBreakdown,
+      analysis: inspectingItem.analysis || null,
+      verificationMap: inspectingVerificationMap,
+      part1Answers: inspectingEffective.part1Answers,
+      part2Answers: inspectingEffective.part2Answers,
+      part3ShortAnswers: inspectingEffective.part3ShortAnswers,
+    });
+  }, [
+    inspectingItem,
+    inspectingEffective,
+    inspectingBreakdown,
+    inspectingVerificationMap,
+    template,
+  ]);
 
   // Map existing saved SBD -> record ID for duplicate protection
   const existingBySbd = useMemo(() => {
@@ -817,10 +917,13 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
         | 'part3Score'
         | 'notes'
       >
-    >
+    >,
+    overrideVerificationMap?: OMRVerificationMap
   ) => {
     if (!inspectingItem) return;
     const nextItem: OMRBatchQueueItem = { ...inspectingItem, ...patch };
+    const activeVMap =
+      overrideVerificationMap || batchVerificationMaps[inspectingItem.id] || {};
 
     // Auto-match student name if SBD changed and name wasn't manually overridden or matches old pattern
     if (patch.sbd !== undefined) {
@@ -831,13 +934,25 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
       }
     }
 
+    const eff = buildEffectiveAnswersAndStates({
+      template,
+      analysis: nextItem.analysis || null,
+      locked: true,
+      part1Edits: nextItem.part1Edits,
+      part2Edits: nextItem.part2Edits,
+      part3ShortEdits: nextItem.part3ShortEdits || {},
+      verificationMap: activeVMap,
+    });
+
     const breakdown = computeOMRScoreBreakdown({
       template,
       examCode: nextItem.examCode || '__UNREADABLE__',
-      part1Answers: nextItem.part1Edits,
-      part2Answers: nextItem.part2Edits,
-      part3ShortAnswers: nextItem.part3ShortEdits,
-      part3ShortReadings: nextItem.analysis?.part3ShortReadings,
+      part1Answers: eff.part1Answers,
+      part2Answers: eff.part2Answers,
+      part1States: eff.part1States,
+      part2States: eff.part2States,
+      part3ShortAnswers: eff.part3ShortAnswers,
+      part3ShortReadings: eff.part3ShortReadings,
       part3EssayScore: nextItem.part3Score,
     });
 
@@ -875,7 +990,7 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
       blankCount: breakdown.blankCount,
       multipleCount: breakdown.multipleCount,
       ambiguousCount: breakdown.ambiguousCount,
-      needsReview: false,
+      needsReview: breakdown.needsReview,
       notes: nextItem.notes,
       updatedAt: new Date().toISOString(),
     };
@@ -887,6 +1002,188 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
         : undefined;
 
     setQueue((prev) => prev.map((q) => (q.id === nextItem.id ? nextItem : q)));
+  };
+
+  const openBatchInspection = (itemId: string) => {
+    setInspectingId(itemId);
+    setInspectTarget(null);
+    setInspectZoom(100);
+    setInspectShowRegions(true);
+    setInspectPreviewMode('original');
+  };
+
+  const appendBatchLog = (
+    itemId: string,
+    targetKey: string,
+    targetLabel: string,
+    action: 'confirm' | 'edit',
+    fromLabel: string,
+    toLabel: string
+  ) => {
+    const timeStr = new Date().toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setBatchChangeLogs((prev) => ({
+      ...prev,
+      [itemId]: [
+        {
+          id: `blog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          targetKey,
+          targetLabel,
+          action,
+          fromLabel,
+          toLabel,
+          timestamp: timeStr,
+        },
+        ...(prev[itemId] || []),
+      ],
+    }));
+  };
+
+  const handleBatchVerifyPart1 = (
+    q: number,
+    value: OMROptionLetter | null,
+    action: 'confirm' | 'edit'
+  ) => {
+    if (!inspectingItem) return;
+    const raw = inspectingItem.analysis?.part1Readings?.[q];
+    const vKey = getVerificationKeyPart1(q);
+    const prevDisp =
+      inspectingItem.part1Edits[q] ||
+      (raw?.state === 'multiple' || raw?.state === 'ambiguous'
+        ? `Cần KT (${raw.candidates.join('/') || '?'})`
+        : 'Trống');
+    const nextVMap: OMRVerificationMap = {
+      ...(batchVerificationMaps[inspectingItem.id] || {}),
+      [vKey]: {
+        source: action === 'edit' ? 'teacher_edited' : 'teacher_verified',
+        verifiedValue: value,
+        previousAutoValue: raw?.value || null,
+        previousAutoState: raw?.state || 'blank',
+        verifiedAt: new Date().toISOString(),
+      },
+    };
+    setBatchVerificationMaps((prev) => ({ ...prev, [inspectingItem.id]: nextVMap }));
+    appendBatchLog(
+      inspectingItem.id,
+      vKey,
+      `Phần I · Câu ${q}`,
+      action,
+      prevDisp,
+      value || 'Bỏ trống'
+    );
+    updateInspectingItemFields(
+      { part1Edits: { ...inspectingItem.part1Edits, [q]: value } },
+      nextVMap
+    );
+  };
+
+  const handleBatchVerifyPart2Sub = (
+    q: number,
+    subKey: OMRSubKey,
+    value: OMRTrueFalseValue | null,
+    action: 'confirm' | 'edit'
+  ) => {
+    if (!inspectingItem) return;
+    const raw = inspectingItem.analysis?.part2Readings?.[q]?.[subKey];
+    const vKey = getVerificationKeyPart2(q, subKey);
+    const prevDisp =
+      inspectingItem.part2Edits[q]?.[subKey] ||
+      (raw?.state === 'multiple' || raw?.state === 'ambiguous'
+        ? `Cần KT (${raw.candidates.join('/') || '?'})`
+        : 'Trống');
+    const nextVMap: OMRVerificationMap = {
+      ...(batchVerificationMaps[inspectingItem.id] || {}),
+      [vKey]: {
+        source: action === 'edit' ? 'teacher_edited' : 'teacher_verified',
+        verifiedValue: value,
+        previousAutoValue: raw?.value || null,
+        previousAutoState: raw?.state || 'blank',
+        verifiedAt: new Date().toISOString(),
+      },
+    };
+    setBatchVerificationMaps((prev) => ({ ...prev, [inspectingItem.id]: nextVMap }));
+    appendBatchLog(
+      inspectingItem.id,
+      vKey,
+      `Phần II · Câu ${q} ý ${subKey}`,
+      action,
+      prevDisp,
+      value || 'Bỏ trống'
+    );
+    updateInspectingItemFields(
+      {
+        part2Edits: {
+          ...inspectingItem.part2Edits,
+          [q]: {
+            ...(inspectingItem.part2Edits[q] || { a: null, b: null, c: null, d: null }),
+            [subKey]: value,
+          },
+        },
+      },
+      nextVMap
+    );
+  };
+
+  const handleBatchVerifyPart3Short = (
+    q: number,
+    value: string,
+    action: 'confirm' | 'edit'
+  ) => {
+    if (!inspectingItem) return;
+    const raw = inspectingItem.analysis?.part3ShortReadings?.[q];
+    const vKey = getVerificationKeyPart3Short(q);
+    const prevDisp = inspectingItem.part3ShortEdits?.[q] ?? raw?.recognizedText ?? '';
+    const nextVMap: OMRVerificationMap = {
+      ...(batchVerificationMaps[inspectingItem.id] || {}),
+      [vKey]: {
+        source: action === 'edit' ? 'teacher_edited' : 'teacher_verified',
+        verifiedValue: value.trim() || null,
+        previousAutoValue: raw?.recognizedText || null,
+        previousAutoState: raw?.state || 'blank',
+        verifiedAt: new Date().toISOString(),
+      },
+    };
+    setBatchVerificationMaps((prev) => ({ ...prev, [inspectingItem.id]: nextVMap }));
+    appendBatchLog(
+      inspectingItem.id,
+      vKey,
+      `Phần III · Câu ${q}`,
+      action,
+      prevDisp || 'Trống',
+      value.trim() || 'Bỏ trống'
+    );
+    updateInspectingItemFields(
+      {
+        part3ShortEdits: {
+          ...(inspectingItem.part3ShortEdits || {}),
+          [q]: value,
+        },
+      },
+      nextVMap
+    );
+  };
+
+  const handleBatchJumpNextPending = () => {
+    if (!inspectingStats || inspectingStats.pendingTargets.length === 0) return;
+    const currKey = serializeOMRTarget(inspectTarget);
+    const currIdx = inspectingStats.pendingTargets.findIndex(
+      (t) => serializeOMRTarget(t) === currKey
+    );
+    const nextT =
+      inspectingStats.pendingTargets[(currIdx + 1) % inspectingStats.pendingTargets.length];
+    setInspectTarget(nextT);
+    if (inspectZoom === 100) setInspectZoom(150);
+    setInspectScrollSeq((s) => s + 1);
+    const nk = serializeOMRTarget(nextT);
+    requestAnimationFrame(() => {
+      const el =
+        inspectRightRefs.current[nk] ||
+        (nextT.section === 'part2' ? inspectRightRefs.current[`p2:${nextT.questionNumber}`] : null);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   };
 
   const handleConfirmInspectingItem = () => {
@@ -1525,7 +1822,7 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                         {item.status !== 'pending' && item.status !== 'processing' && (
                           <button
                             type="button"
-                            onClick={() => setInspectingId(item.id)}
+                            onClick={() => openBatchInspection(item.id)}
                             className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
                             title="Xem phiếu & sửa đáp án"
                           >
@@ -1559,10 +1856,10 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
         )}
       </div>
 
-      {/* 4. Inspection & Manual Review Modal */}
-      {inspectingItem && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+      {/* 4. Inspection & Manual Review Modal (Two-way Sync + Unified 5-Color Overlay) */}
+      {inspectingItem && inspectingBreakdown && inspectingStats && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
               <div>
                 <h4 className="font-bold text-sm">
@@ -1570,9 +1867,10 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                   {inspectingItem.totalPages})
                 </h4>
                 <p className="text-xs text-slate-300 tabular-nums">
-                  SBD: {inspectingItem.sbd || '---'} · Mã đề: {inspectingItem.examCode || '---'} ·
-                  Tổng điểm: {inspectingItem.gradedRecord?.totalScore ?? 0}/
-                  {inspectingItem.gradedRecord?.maxScore ?? 0}
+                  SBD: {inspectingItem.sbd || '---'} · Mã đề: {inspectingItem.examCode || '---'} ·{' '}
+                  {inspectingStats.hasPendingVerification
+                    ? `Điểm tạm tính: ${inspectingStats.provisionalScore}/${inspectingStats.maxScore}đ (Đã XN: ${inspectingStats.confirmedScore}đ)`
+                    : `Tổng điểm đã xác nhận: ${inspectingStats.confirmedScore}/${inspectingStats.maxScore}đ`}
                 </p>
               </div>
               <button
@@ -1584,22 +1882,36 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Left: Original Image / Rendered Page */}
-              <div className="lg:col-span-5 space-y-2.5">
-                <div className="rounded-xl border border-slate-200 bg-slate-950 min-h-[340px] max-h-[540px] flex items-center justify-center overflow-hidden">
-                  {inspectingItem.previewImage?.dataUrl ? (
-                    <img
-                      src={inspectingItem.previewImage.dataUrl}
-                      alt={`Ảnh ${inspectingItem.fileName}`}
-                      className="w-full h-auto max-h-[540px] object-contain"
-                    />
-                  ) : (
-                    <span className="text-xs text-slate-400 px-4 text-center">
-                      Không có hình ảnh hiển thị cho mục này.
-                    </span>
-                  )}
-                </div>
+            <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Left: Interactive 5-Color Sheet Viewer */}
+              <div className="lg:col-span-6 space-y-2.5">
+                <OMRSheetInteractiveViewer
+                  analysis={inspectingItem.analysis || null}
+                  geometry={inspectingGeometry}
+                  capturedImage={inspectingItem.previewImage || null}
+                  breakdown={inspectingBreakdown}
+                  verificationMap={inspectingVerificationMap}
+                  selectedTarget={inspectTarget}
+                  onSelectTarget={(target) => {
+                    setInspectTarget(target);
+                    const key = serializeOMRTarget(target);
+                    requestAnimationFrame(() => {
+                      const el =
+                        inspectRightRefs.current[key] ||
+                        (target.section === 'part2'
+                          ? inspectRightRefs.current[`p2:${target.questionNumber}`]
+                          : null);
+                      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    });
+                  }}
+                  previewMode={inspectPreviewMode}
+                  onChangePreviewMode={setInspectPreviewMode}
+                  showRecognitionRegions={inspectShowRegions}
+                  onToggleRecognitionRegions={() => setInspectShowRegions((s) => !s)}
+                  zoomLevel={inspectZoom}
+                  onChangeZoom={setInspectZoom}
+                  scrollTriggerSeq={inspectScrollSeq}
+                />
 
                 {inspectingItem.reviewReasons.length > 0 && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-1">
@@ -1616,8 +1928,59 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                 )}
               </div>
 
-              {/* Right: Student Metadata + Interactive Bubble Overrides */}
-              <div className="lg:col-span-7 space-y-4 text-xs">
+              {/* Right: Unified Stats + Verification Inspector + Synchronized Results */}
+              <div className="lg:col-span-6 space-y-4 text-xs">
+                {/* 4 Unified Summary Cards */}
+                <div className="grid grid-cols-4 gap-2 text-center">
+                  <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
+                    <div className="text-base font-extrabold text-emerald-700 tabular-nums">
+                      {inspectingStats.correctCount}
+                    </div>
+                    <div className="text-[11px] font-semibold text-emerald-800">Đúng</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-rose-50 border border-rose-200">
+                    <div className="text-base font-extrabold text-rose-700 tabular-nums">
+                      {inspectingStats.wrongCount}
+                    </div>
+                    <div className="text-[11px] font-semibold text-rose-800">Sai</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-base font-extrabold text-slate-700 tabular-nums">
+                      {inspectingStats.blankCount}
+                    </div>
+                    <div className="text-[11px] font-semibold text-slate-600">Bỏ trống</div>
+                  </div>
+                  <div className="p-2 rounded-xl bg-amber-50 border border-amber-300">
+                    <div className="text-base font-extrabold text-amber-800 tabular-nums">
+                      {inspectingStats.needsReviewCount}
+                    </div>
+                    <div className="text-[11px] font-semibold text-amber-900">Cần KT</div>
+                  </div>
+                </div>
+
+                <OMRVerificationPanel
+                  locked={true}
+                  analysis={inspectingItem.analysis || null}
+                  breakdown={inspectingBreakdown}
+                  stats={inspectingStats}
+                  verificationMap={inspectingVerificationMap}
+                  changeLogs={inspectingChangeLogs}
+                  selectedTarget={inspectTarget}
+                  onSelectTarget={(t) => {
+                    setInspectTarget(t);
+                    if (inspectZoom === 100) setInspectZoom(150);
+                    setInspectScrollSeq((s) => s + 1);
+                  }}
+                  onJumpToNextPending={handleBatchJumpNextPending}
+                  onVerifyPart1={handleBatchVerifyPart1}
+                  onVerifyPart2Sub={handleBatchVerifyPart2Sub}
+                  onVerifyPart3Short={handleBatchVerifyPart3Short}
+                  onSwitchSheetView={(m) => {
+                    setInspectPreviewMode(m);
+                    setInspectShowRegions(true);
+                  }}
+                />
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div>
                     <label className="block font-semibold text-slate-600 mb-1">Lớp</label>
@@ -1673,80 +2036,105 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                 </div>
 
                 {/* Part I Override Grid */}
-                {template.part1Count > 0 && inspectingItem.gradedRecord && (
+                {template.part1Count > 0 && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between font-bold text-slate-800">
                       <span>
-                        Phần I: Trắc nghiệm ({inspectingItem.gradedRecord.part1Score}/
-                        {inspectingItem.gradedRecord.part1Max}đ)
+                        Phần I: Trắc nghiệm ({inspectingBreakdown.part1Score}/
+                        {inspectingBreakdown.part1Max}đ)
                       </span>
                       <span className="text-[11px] font-normal text-slate-500">
-                        Nhấn ô A/B/C/D để sửa đáp án
+                        Nhấn câu để soi trên ảnh · Viền xanh dương = ĐA chuẩn
                       </span>
                     </div>
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[220px] overflow-y-auto pr-1">
-                      {inspectingItem.gradedRecord.part1Results.map((res) => (
-                        <div
-                          key={`b-p1-${res.questionNumber}`}
-                          className={`p-2 rounded-xl border space-y-1 ${
-                            res.status === 'correct'
-                              ? 'bg-emerald-50 border-emerald-200'
-                              : res.status === 'wrong'
-                              ? 'bg-rose-50 border-rose-200'
-                              : res.status === 'ambiguous' || res.status === 'multiple'
-                              ? 'bg-amber-50 border-amber-300'
-                              : 'bg-slate-50 border-slate-200'
-                          }`}
-                        >
-                          <div className="flex justify-between font-bold text-[11px]">
-                            <span>Câu {res.questionNumber}</span>
-                            <span className="opacity-75">
-                              {res.correctOption ? `ĐA: ${res.correctOption}` : ''}
-                            </span>
+                      {inspectingBreakdown.part1Results.map((res) => {
+                        const sem = mapGradeStatusToSemantic(res.status);
+                        const isSelected =
+                          inspectTarget?.section === 'part1' &&
+                          inspectTarget.questionNumber === res.questionNumber;
+                        return (
+                          <div
+                            key={`b-p1-${res.questionNumber}`}
+                            ref={(el) => {
+                              inspectRightRefs.current[`p1:${res.questionNumber}`] = el;
+                            }}
+                            onClick={() => {
+                              setInspectTarget({
+                                section: 'part1',
+                                questionNumber: res.questionNumber,
+                              });
+                              if (inspectZoom === 100) setInspectZoom(150);
+                              setInspectScrollSeq((s) => s + 1);
+                            }}
+                            className={`p-2 rounded-xl border space-y-1 cursor-pointer ${
+                              OMR_COLOR_TOKENS[sem].cardClass
+                            } ${isSelected ? 'ring-2 ring-blue-600' : ''}`}
+                          >
+                            <div className="flex justify-between font-bold text-[11px]">
+                              <span>Câu {res.questionNumber}</span>
+                              <span className="text-blue-700">
+                                {res.correctOption ? `ĐA: ${res.correctOption}` : ''}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => {
+                                const active = res.selectedOption === opt;
+                                const isKey = res.correctOption === opt;
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setInspectTarget({
+                                        section: 'part1',
+                                        questionNumber: res.questionNumber,
+                                      });
+                                      handleBatchVerifyPart1(
+                                        res.questionNumber,
+                                        active ? null : opt,
+                                        'edit'
+                                      );
+                                    }}
+                                    className={`py-1 rounded font-bold text-[11px] cursor-pointer ${
+                                      active
+                                        ? sem === 'correct'
+                                          ? 'bg-emerald-700 text-white'
+                                          : sem === 'wrong'
+                                          ? 'bg-rose-700 text-white'
+                                          : 'bg-slate-900 text-white'
+                                        : isKey && sem !== 'correct'
+                                        ? 'bg-blue-50 text-blue-800 border-2 border-blue-600'
+                                        : 'bg-white text-slate-700 border border-slate-200'
+                                    }`}
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
-                          <div className="grid grid-cols-4 gap-1">
-                            {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => {
-                              const active = res.selectedOption === opt;
-                              return (
-                                <button
-                                  key={opt}
-                                  type="button"
-                                  onClick={() =>
-                                    updateInspectingItemFields({
-                                      part1Edits: {
-                                        ...inspectingItem.part1Edits,
-                                        [res.questionNumber]: active ? null : opt,
-                                      },
-                                    })
-                                  }
-                                  className={`py-1 rounded font-bold text-[11px] cursor-pointer ${
-                                    active
-                                      ? 'bg-slate-900 text-white'
-                                      : 'bg-white text-slate-700 border border-slate-200'
-                                  }`}
-                                >
-                                  {opt}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
 
-                {/* Part II Override Grid */}
-                {template.part2Count > 0 && inspectingItem.gradedRecord && (
+                {/* Part II Override Grid (Independent a, b, c, d sub-items) */}
+                {template.part2Count > 0 && (
                   <div className="space-y-2">
                     <div className="font-bold text-slate-800">
-                      Phần II: Đúng / Sai ({inspectingItem.gradedRecord.part2Score}/
-                      {inspectingItem.gradedRecord.part2Max}đ)
+                      Phần II: Đúng / Sai ({inspectingBreakdown.part2Score}/
+                      {inspectingBreakdown.part2Max}đ)
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[170px] overflow-y-auto pr-1">
-                      {inspectingItem.gradedRecord.part2Results.map((blk) => (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[190px] overflow-y-auto pr-1">
+                      {inspectingBreakdown.part2Results.map((blk) => (
                         <div
                           key={`b-p2-${blk.questionNumber}`}
+                          ref={(el) => {
+                            inspectRightRefs.current[`p2:${blk.questionNumber}`] = el;
+                          }}
                           className="p-2 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5"
                         >
                           <div className="flex justify-between font-bold">
@@ -1756,6 +2144,11 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                           <div className="grid grid-cols-4 gap-1">
                             {(['a', 'b', 'c', 'd'] as OMRSubKey[]).map((sk) => {
                               const it = blk.items[sk];
+                              const sem = mapGradeStatusToSemantic(it.status);
+                              const isSubFocus =
+                                inspectTarget?.section === 'part2' &&
+                                inspectTarget.questionNumber === blk.questionNumber &&
+                                inspectTarget.subKey === sk;
                               const nextVal = (): OMRTrueFalseValue | null => {
                                 if (it.selectedValue === 'Đ') return 'S';
                                 if (it.selectedValue === 'S') return null;
@@ -1765,31 +2158,39 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                                 <button
                                   key={sk}
                                   type="button"
-                                  onClick={() =>
-                                    updateInspectingItemFields({
-                                      part2Edits: {
-                                        ...inspectingItem.part2Edits,
-                                        [blk.questionNumber]: {
-                                          ...(inspectingItem.part2Edits[blk.questionNumber] || {
-                                            a: null,
-                                            b: null,
-                                            c: null,
-                                            d: null,
-                                          }),
-                                          [sk]: nextVal(),
-                                        },
-                                      },
-                                    })
-                                  }
-                                  className={`py-1 rounded border text-[11px] font-bold cursor-pointer ${
-                                    it.status === 'correct'
-                                      ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
-                                      : it.status === 'wrong'
-                                      ? 'bg-rose-100 border-rose-300 text-rose-900'
-                                      : 'bg-white border-slate-200 text-slate-700'
-                                  }`}
+                                  ref={(el) => {
+                                    inspectRightRefs.current[`p2:${blk.questionNumber}:${sk}`] =
+                                      el as any;
+                                  }}
+                                  onClick={() => {
+                                    setInspectTarget({
+                                      section: 'part2',
+                                      questionNumber: blk.questionNumber,
+                                      subKey: sk,
+                                    });
+                                    if (inspectZoom === 100) setInspectZoom(150);
+                                    setInspectScrollSeq((s) => s + 1);
+                                    if (isSubFocus) {
+                                      handleBatchVerifyPart2Sub(
+                                        blk.questionNumber,
+                                        sk,
+                                        nextVal(),
+                                        'edit'
+                                      );
+                                    }
+                                  }}
+                                  className={`py-1 rounded border text-[11px] font-bold cursor-pointer flex flex-col items-center leading-tight ${
+                                    OMR_COLOR_TOKENS[sem].cardClass
+                                  } ${isSubFocus ? 'ring-2 ring-blue-600' : ''}`}
                                 >
-                                  {sk}: {it.selectedValue || '-'}
+                                  <span>
+                                    {sk}: {it.selectedValue || (sem === 'needs_review' ? '?' : '-')}
+                                  </span>
+                                  {it.correctValue && sem !== 'correct' && (
+                                    <span className="text-[9px] font-extrabold text-blue-700">
+                                      ĐA:{it.correctValue}
+                                    </span>
+                                  )}
                                 </button>
                               );
                             })}
@@ -1801,52 +2202,60 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                 )}
 
                 {/* Part III Short Answer Override Grid */}
-                {(template.part3ShortCount || 0) > 0 && inspectingItem.gradedRecord && (
+                {(template.part3ShortCount || 0) > 0 && (
                   <div className="space-y-2">
                     <div className="font-bold text-slate-800">
-                      Phần III: Trả lời ngắn ({inspectingItem.gradedRecord.part3ShortScore || 0}/
-                      {inspectingItem.gradedRecord.part3ShortMax || 0}đ)
+                      Phần III: Trả lời ngắn ({inspectingBreakdown.part3ShortScore || 0}/
+                      {inspectingBreakdown.part3ShortMax || 0}đ)
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[170px] overflow-y-auto pr-1">
-                      {(inspectingItem.gradedRecord.part3ShortResults || []).map((sr) => (
-                        <div
-                          key={`b-p3s-${sr.questionNumber}`}
-                          className={`p-2 rounded-xl border space-y-1 ${
-                            sr.status === 'correct'
-                              ? 'bg-emerald-50 border-emerald-200'
-                              : sr.status === 'wrong'
-                              ? 'bg-rose-50 border-rose-200'
-                              : sr.status === 'manual_pending' || sr.status === 'ambiguous' || sr.status === 'multiple'
-                              ? 'bg-amber-50 border-amber-300'
-                              : 'bg-slate-50 border-slate-200'
-                          }`}
-                        >
-                          <div className="flex justify-between font-bold text-[11px]">
-                            <span>Câu {sr.questionNumber}</span>
-                            <span className="opacity-80">
-                              {sr.status === 'correct'
-                                ? `Đúng (+${sr.earnedPoints}đ)`
-                                : sr.acceptableAnswers[0]
-                                ? `ĐA: ${sr.acceptableAnswers[0]}`
-                                : ''}
-                            </span>
+                      {inspectingBreakdown.part3ShortResults.map((sr) => {
+                        const sem = mapGradeStatusToSemantic(sr.status);
+                        return (
+                          <div
+                            key={`b-p3s-${sr.questionNumber}`}
+                            ref={(el) => {
+                              inspectRightRefs.current[`p3s:${sr.questionNumber}`] = el;
+                            }}
+                            onClick={() => {
+                              setInspectTarget({
+                                section: 'part3_short',
+                                questionNumber: sr.questionNumber,
+                              });
+                              if (inspectZoom === 100) setInspectZoom(150);
+                              setInspectScrollSeq((s) => s + 1);
+                            }}
+                            className={`p-2 rounded-xl border space-y-1 cursor-pointer ${
+                              OMR_COLOR_TOKENS[sem].cardClass
+                            }`}
+                          >
+                            <div className="flex justify-between font-bold text-[11px]">
+                              <span>Câu {sr.questionNumber}</span>
+                              <span className="text-blue-700">
+                                {sr.status === 'correct'
+                                  ? `Đúng (+${sr.earnedPoints}đ)`
+                                  : sr.acceptableAnswers[0]
+                                  ? `ĐA: ${sr.acceptableAnswers[0]}`
+                                  : ''}
+                              </span>
+                            </div>
+                            <input
+                              type="text"
+                              value={inspectingItem.part3ShortEdits?.[sr.questionNumber] ?? sr.enteredAnswer}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) =>
+                                handleBatchVerifyPart3Short(
+                                  sr.questionNumber,
+                                  e.target.value,
+                                  'edit'
+                                )
+                              }
+                              placeholder="Trống"
+                              className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white font-mono font-bold text-[11px]"
+                            />
                           </div>
-                          <input
-                            type="text"
-                            value={inspectingItem.part3ShortEdits?.[sr.questionNumber] ?? sr.enteredAnswer}
-                            onChange={(e) =>
-                              updateInspectingItemFields({
-                                part3ShortEdits: {
-                                  ...(inspectingItem.part3ShortEdits || {}),
-                                  [sr.questionNumber]: e.target.value,
-                                },
-                              })
-                            }
-                            placeholder="Trống"
-                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white font-mono font-bold text-[11px]"
-                          />
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}

@@ -174,6 +174,7 @@ export interface OMRScanAnalysis {
   part1Readings: Record<number, OMRRowReading<OMROptionLetter>>;
   part2Readings: Record<number, Record<OMRSubKey, OMRRowReading<OMRTrueFalseValue>>>;
   part3ShortReadings?: Record<number, OMRPart3ShortReading>;
+  cleanWarpedDataUrl?: string; // un-annotated canonical 1000x1414 rectified grayscale preview
   warpedPreviewDataUrl?: string; // canonical 1000x1414 rectified preview or compressed original
   annotatedOverlayDataUrl?: string;
   failureReason?: string;

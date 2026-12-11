@@ -15,7 +15,8 @@ import {
   VolumeX,
   HelpCircle,
   Check,
-  XCircle
+  XCircle,
+  ShieldCheck,
 } from 'lucide-react';
 import { PlickersStudent, SchoolClass } from '../../types';
 import {
@@ -25,21 +26,39 @@ import {
   OMRScanAnalysis,
   OMRSubKey,
   OMRTemplateConfig,
-  OMRTrueFalseValue
+  OMRTrueFalseValue,
 } from '../../types/omr';
 import {
   analyzeOMRImageData,
-  drawOMROverlayHUD
+  drawOMROverlayHUD,
 } from '../../utils/omrVisionEngine';
 import {
   decodeImageBlobToUnifiedPayload,
-  extractVideoFrameToUnifiedPayload
+  extractVideoFrameToUnifiedPayload,
 } from '../../utils/omrImagePreprocess';
 import { processImageDataThroughUnifiedOMR } from '../../utils/omrBatchProcessor';
 import {
   computeOMRScoreBreakdown,
-  generateOMRSheetGeometry
+  generateOMRSheetGeometry,
 } from '../../utils/omrSheetSpec';
+import {
+  buildEffectiveAnswersAndStates,
+  buildUnifiedOMRStatistics,
+  getVerificationKeyPart1,
+  getVerificationKeyPart2,
+  getVerificationKeyPart3Short,
+  mapGradeStatusToSemantic,
+  OMR_COLOR_TOKENS,
+  OMRChangeLogEntry,
+  OMRSelectionTarget,
+  OMRVerificationMap,
+  serializeOMRTarget,
+} from '../../utils/omrGradingUIUtils';
+import {
+  OMRSheetInteractiveViewer,
+  OMRZoomLevel,
+} from './OMRSheetInteractiveViewer';
+import { OMRVerificationPanel } from './OMRVerificationPanel';
 import { getPlickersStudents } from '../../services/db';
 
 interface OMRLiveScannerProps {
@@ -83,6 +102,8 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     height: number;
   } | null>(null);
   const [previewMode, setPreviewMode] = useState<'overlay' | 'warped' | 'original'>('overlay');
+  const [showRecognitionRegions, setShowRecognitionRegions] = useState<boolean>(true);
+  const [zoomLevel, setZoomLevel] = useState<OMRZoomLevel>(100);
   const [isUploadingFile, setIsUploadingFile] = useState<boolean>(false);
 
   // Editable teacher-verified fields
@@ -100,6 +121,16 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   const [notesInput, setNotesInput] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
+
+  // Two-way interactive selection, verification tracking, and change log
+  const [verificationMap, setVerificationMap] = useState<OMRVerificationMap>({});
+  const [changeLogs, setChangeLogs] = useState<OMRChangeLogEntry[]>([]);
+  const [selectedTarget, setSelectedTarget] = useState<OMRSelectionTarget | null>(null);
+  const [scrollTriggerSeq, setScrollTriggerSeq] = useState<number>(0);
+  const [resultFilter, setResultFilter] = useState<
+    'ALL' | 'needs_review' | 'wrong' | 'correct' | 'blank'
+  >('ALL');
+  const rightItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const geometry = useMemo(
     () =>
@@ -189,86 +220,74 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     return template.examCodes.find((v) => v.code === code) || template.examCodes[0] || null;
   }, [lockedAnalysis, examCodeInput, activeAnalysis?.examCodeValue, template.examCodes]);
 
-  // Compute live or locked score breakdown
-  const breakdown = useMemo(() => {
-    const p1Answers: Record<number, OMROptionLetter | null> = {};
-    const p1States: Record<number, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }> = {};
-    for (let q = 1; q <= template.part1Count; q++) {
-      const r = activeAnalysis?.part1Readings?.[q];
-      if (lockedAnalysis) {
-        p1Answers[q] = part1Edits[q] ?? null;
-        p1States[q] = { state: part1Edits[q] ? 'selected' : r?.state || 'blank' };
-      } else {
-        p1Answers[q] = r?.state === 'selected' ? r.value : null;
-        p1States[q] = { state: r?.state || 'blank' };
-      }
-    }
-
-    const p2Answers: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>> = {};
-    const p2States: Record<
-      number,
-      Record<OMRSubKey, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }>
-    > = {};
-    const subKeys: OMRSubKey[] = ['a', 'b', 'c', 'd'];
-
-    for (let q = 1; q <= template.part2Count; q++) {
-      const rBlock = activeAnalysis?.part2Readings?.[q];
-      p2Answers[q] = { a: null, b: null, c: null, d: null };
-      p2States[q] = {
-        a: { state: 'blank' },
-        b: { state: 'blank' },
-        c: { state: 'blank' },
-        d: { state: 'blank' },
-      };
-      for (const sk of subKeys) {
-        const sr = rBlock?.[sk];
-        if (lockedAnalysis) {
-          p2Answers[q][sk] = part2Edits[q]?.[sk] ?? null;
-          p2States[q][sk] = { state: part2Edits[q]?.[sk] ? 'selected' : sr?.state || 'blank' };
-        } else {
-          p2Answers[q][sk] = sr?.state === 'selected' ? sr.value : null;
-          p2States[q][sk] = { state: sr?.state || 'blank' };
-        }
-      }
-    }
-
-    const p3ShortAnswers: Record<number, string> = {};
-    const p3ShortCount = Math.max(0, template.part3ShortCount || 0);
-    for (let q = 1; q <= p3ShortCount; q++) {
-      if (lockedAnalysis) {
-        p3ShortAnswers[q] = part3ShortEdits[q] ?? '';
-      } else {
-        p3ShortAnswers[q] = activeAnalysis?.part3ShortReadings?.[q]?.recognizedText ?? '';
-      }
-    }
-
-    const effectiveCode = lockedAnalysis
-      ? examCodeInput
-      : activeAnalysis?.examCodeValue && !activeAnalysis.examCodeValue.includes('?')
-      ? activeAnalysis.examCodeValue
-      : examCodeInput;
-
-    return computeOMRScoreBreakdown({
+  // Merge raw analysis + teacher edits + explicit verification status (single source of truth)
+  const effectiveInputs = useMemo(
+    () =>
+      buildEffectiveAnswersAndStates({
+        template,
+        analysis: activeAnalysis,
+        locked: Boolean(lockedAnalysis),
+        part1Edits,
+        part2Edits,
+        part3ShortEdits,
+        verificationMap,
+      }),
+    [
       template,
-      examCode: effectiveCode,
-      part1Answers: p1Answers,
-      part2Answers: p2Answers,
-      part1States: p1States,
-      part2States: p2States,
-      part3ShortAnswers: p3ShortAnswers,
-      part3ShortReadings: activeAnalysis?.part3ShortReadings,
-      part3EssayScore: part3ScoreInput,
-    });
-  }, [
-    template,
-    activeAnalysis,
-    lockedAnalysis,
-    part1Edits,
-    part2Edits,
-    part3ShortEdits,
-    examCodeInput,
-    part3ScoreInput,
-  ]);
+      activeAnalysis,
+      lockedAnalysis,
+      part1Edits,
+      part2Edits,
+      part3ShortEdits,
+      verificationMap,
+    ]
+  );
+
+  const effectiveExamCode = lockedAnalysis
+    ? examCodeInput
+    : activeAnalysis?.examCodeValue && !activeAnalysis.examCodeValue.includes('?')
+    ? activeAnalysis.examCodeValue
+    : examCodeInput;
+
+  // Compute live or locked score breakdown using preserved grading engine
+  const breakdown = useMemo(
+    () =>
+      computeOMRScoreBreakdown({
+        template,
+        examCode: effectiveExamCode,
+        part1Answers: effectiveInputs.part1Answers,
+        part2Answers: effectiveInputs.part2Answers,
+        part1States: effectiveInputs.part1States,
+        part2States: effectiveInputs.part2States,
+        part3ShortAnswers: effectiveInputs.part3ShortAnswers,
+        part3ShortReadings: effectiveInputs.part3ShortReadings,
+        part3EssayScore: part3ScoreInput,
+      }),
+    [template, effectiveExamCode, effectiveInputs, part3ScoreInput]
+  );
+
+  // Unified statistics synchronized with every card and left-sheet overlay
+  const unifiedStats = useMemo(
+    () =>
+      buildUnifiedOMRStatistics({
+        template,
+        examCode: effectiveExamCode,
+        breakdown,
+        analysis: activeAnalysis,
+        verificationMap,
+        part1Answers: effectiveInputs.part1Answers,
+        part2Answers: effectiveInputs.part2Answers,
+        part3ShortAnswers: effectiveInputs.part3ShortAnswers,
+      }),
+    [
+      template,
+      effectiveExamCode,
+      breakdown,
+      activeAnalysis,
+      verificationMap,
+      effectiveInputs,
+    ]
+  );
 
   const playBeep = () => {
     if (!soundEnabled || typeof window === 'undefined') return;
@@ -346,6 +365,12 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
 
     setPart3ScoreInput(0);
     setNotesInput('');
+    setVerificationMap({});
+    setChangeLogs([]);
+    setResultFilter('ALL');
+    setZoomLevel(100);
+    setShowRecognitionRegions(true);
+    setSelectedTarget(null);
   };
 
   const stopCamera = () => {
@@ -646,7 +671,176 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     setSbdInput('');
     setPart3ShortEdits({});
     setNotesInput('');
+    setVerificationMap({});
+    setChangeLogs([]);
+    setSelectedTarget(null);
+    setResultFilter('ALL');
+    setZoomLevel(100);
     stableHitsRef.current = { signature: '', count: 0 };
+  };
+
+  // Two-way selection handlers
+  const handleSelectTargetFromRight = (target: OMRSelectionTarget) => {
+    setSelectedTarget(target);
+    if (zoomLevel === 100) {
+      setZoomLevel(150);
+    }
+    setScrollTriggerSeq((s) => s + 1);
+  };
+
+  const handleSelectTargetFromLeftSheet = (target: OMRSelectionTarget) => {
+    setSelectedTarget(target);
+    // Ensure target is visible in right list even if a status filter was active
+    setResultFilter('ALL');
+    const key = serializeOMRTarget(target);
+    requestAnimationFrame(() => {
+      const el =
+        rightItemRefs.current[key] ||
+        (target.section === 'part2' ? rightItemRefs.current[`p2:${target.questionNumber}`] : null);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  };
+
+  const appendChangeLog = (
+    targetKey: string,
+    targetLabel: string,
+    action: 'confirm' | 'edit',
+    fromLabel: string,
+    toLabel: string
+  ) => {
+    const timeStr = new Date().toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setChangeLogs((prev) => [
+      {
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        targetKey,
+        targetLabel,
+        action,
+        fromLabel,
+        toLabel,
+        timestamp: timeStr,
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleVerifyPart1 = (
+    q: number,
+    value: OMROptionLetter | null,
+    action: 'confirm' | 'edit'
+  ) => {
+    if (!lockedAnalysis) return;
+    const raw = lockedAnalysis.part1Readings?.[q];
+    const vKey = getVerificationKeyPart1(q);
+    const prevDisp =
+      part1Edits[q] ||
+      (raw?.state === 'multiple' || raw?.state === 'ambiguous'
+        ? `${raw.state === 'multiple' ? 'Tô nhiều' : 'Cần KT'} (${raw.candidates.join('/') || '?'})`
+        : 'Trống');
+    const nextDisp = value || 'Bỏ trống';
+
+    setPart1Edits((prev) => ({ ...prev, [q]: value }));
+    setVerificationMap((prev) => ({
+      ...prev,
+      [vKey]: {
+        source: action === 'edit' ? 'teacher_edited' : 'teacher_verified',
+        verifiedValue: value,
+        previousAutoValue: raw?.value || null,
+        previousAutoState: raw?.state || 'blank',
+        verifiedAt: new Date().toISOString(),
+      },
+    }));
+    appendChangeLog(vKey, `Phần I · Câu ${q}`, action, prevDisp, nextDisp);
+  };
+
+  const handleVerifyPart2Sub = (
+    q: number,
+    subKey: OMRSubKey,
+    value: OMRTrueFalseValue | null,
+    action: 'confirm' | 'edit'
+  ) => {
+    if (!lockedAnalysis) return;
+    const raw = lockedAnalysis.part2Readings?.[q]?.[subKey];
+    const vKey = getVerificationKeyPart2(q, subKey);
+    const currentVal = part2Edits[q]?.[subKey] ?? null;
+    const prevDisp =
+      currentVal ||
+      (raw?.state === 'multiple' || raw?.state === 'ambiguous'
+        ? `Cần KT (${raw.candidates.join('/') || '?'})`
+        : 'Trống');
+    const nextDisp = value || 'Bỏ trống';
+
+    setPart2Edits((prev) => ({
+      ...prev,
+      [q]: {
+        ...(prev[q] || { a: null, b: null, c: null, d: null }),
+        [subKey]: value,
+      },
+    }));
+    setVerificationMap((prev) => ({
+      ...prev,
+      [vKey]: {
+        source: action === 'edit' ? 'teacher_edited' : 'teacher_verified',
+        verifiedValue: value,
+        previousAutoValue: raw?.value || null,
+        previousAutoState: raw?.state || 'blank',
+        verifiedAt: new Date().toISOString(),
+      },
+    }));
+    appendChangeLog(vKey, `Phần II · Câu ${q} ý ${subKey}`, action, prevDisp, nextDisp);
+  };
+
+  const handleVerifyPart3Short = (
+    q: number,
+    value: string,
+    action: 'confirm' | 'edit'
+  ) => {
+    if (!lockedAnalysis) return;
+    const raw = lockedAnalysis.part3ShortReadings?.[q];
+    const vKey = getVerificationKeyPart3Short(q);
+    const prevVal = part3ShortEdits[q] ?? raw?.recognizedText ?? '';
+    setPart3ShortEdits((prev) => ({ ...prev, [q]: value }));
+    setVerificationMap((prev) => ({
+      ...prev,
+      [vKey]: {
+        source: action === 'edit' ? 'teacher_edited' : 'teacher_verified',
+        verifiedValue: value.trim() || null,
+        previousAutoValue: raw?.recognizedText || null,
+        previousAutoState: raw?.state || 'blank',
+        verifiedAt: new Date().toISOString(),
+      },
+    }));
+    appendChangeLog(
+      vKey,
+      `Phần III · Câu ${q}`,
+      action,
+      prevVal || 'Trống',
+      value.trim() || 'Bỏ trống'
+    );
+  };
+
+  const handleJumpToNextPending = () => {
+    if (unifiedStats.pendingTargets.length === 0) return;
+    const currKey = serializeOMRTarget(selectedTarget);
+    const currIdx = unifiedStats.pendingTargets.findIndex(
+      (t) => serializeOMRTarget(t) === currKey
+    );
+    const nextTarget =
+      unifiedStats.pendingTargets[(currIdx + 1) % unifiedStats.pendingTargets.length];
+    setResultFilter('ALL');
+    handleSelectTargetFromRight(nextTarget);
+    const nextKey = serializeOMRTarget(nextTarget);
+    requestAnimationFrame(() => {
+      const el =
+        rightItemRefs.current[nextKey] ||
+        (nextTarget.section === 'part2'
+          ? rightItemRefs.current[`p2:${nextTarget.questionNumber}`]
+          : null);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   };
 
   const handleSaveConfirmedResult = async () => {
@@ -700,18 +894,8 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   };
 
   const renderPart1StatusClass = (status: string) => {
-    switch (status) {
-      case 'correct':
-        return 'bg-emerald-50 border-emerald-300 text-emerald-800';
-      case 'wrong':
-        return 'bg-rose-50 border-rose-300 text-rose-800';
-      case 'multiple':
-        return 'bg-orange-50 border-orange-300 text-orange-800';
-      case 'ambiguous':
-        return 'bg-amber-50 border-amber-400 text-amber-900';
-      default:
-        return 'bg-slate-50 border-slate-200 text-slate-500';
-    }
+    const sem = mapGradeStatusToSemantic(status as any);
+    return OMR_COLOR_TOKENS[sem].cardClass;
   };
 
   return (
@@ -844,100 +1028,103 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </div>
         )}
 
-        {/* Camera Viewport with 1:1 object-contain HUD Overlay & Pre-Save Inspection Preview */}
-        <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-[3/4] max-h-[640px] w-full flex items-center justify-center shadow-lg">
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className={`w-full h-full object-contain ${cameraActive && !lockedAnalysis ? 'block' : 'hidden'}`}
+        {/* Left Scanned Sheet Viewer (Interactive 5-Color Overlay + Zoom + Scroll) vs Live Camera Viewfinder */}
+        {lockedAnalysis && capturedImage?.dataUrl ? (
+          <OMRSheetInteractiveViewer
+            analysis={lockedAnalysis}
+            geometry={resolveDisplayGeometry(lockedAnalysis)}
+            capturedImage={capturedImage}
+            breakdown={breakdown}
+            verificationMap={verificationMap}
+            selectedTarget={selectedTarget}
+            onSelectTarget={handleSelectTargetFromLeftSheet}
+            previewMode={previewMode}
+            onChangePreviewMode={setPreviewMode}
+            showRecognitionRegions={showRecognitionRegions}
+            onToggleRecognitionRegions={() => setShowRecognitionRegions((s) => !s)}
+            onResetScan={handleResetScan}
+            zoomLevel={zoomLevel}
+            onChangeZoom={setZoomLevel}
+            scrollTriggerSeq={scrollTriggerSeq}
           />
-
-          {/* Show locked/uploaded inspection preview when locked or camera is off */}
-          {lockedAnalysis && capturedImage?.dataUrl && (
-            <img
-              src={
-                previewMode === 'warped' && lockedAnalysis.warpedPreviewDataUrl
-                  ? lockedAnalysis.warpedPreviewDataUrl
-                  : previewMode === 'overlay' && lockedAnalysis.annotatedOverlayDataUrl
-                  ? lockedAnalysis.annotatedOverlayDataUrl
-                  : capturedImage.dataUrl
-              }
-              alt="Ảnh phiếu OMR đã chụp"
-              className="w-full h-full object-contain bg-slate-950"
+        ) : (
+          <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 aspect-[3/4] max-h-[640px] w-full flex items-center justify-center shadow-lg">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`w-full h-full object-contain ${cameraActive && !lockedAnalysis ? 'block' : 'hidden'}`}
             />
-          )}
 
-          {!cameraActive && !capturedImage && (
-            <div className="text-center px-6 space-y-3 text-slate-300">
-              <div className="w-14 h-14 rounded-2xl bg-slate-800/90 border border-slate-700 flex items-center justify-center mx-auto">
-                <Camera className="w-7 h-7 text-emerald-400" />
+            {!cameraActive && !capturedImage && (
+              <div className="text-center px-6 space-y-3 text-slate-300">
+                <div className="w-14 h-14 rounded-2xl bg-slate-800/90 border border-slate-700 flex items-center justify-center mx-auto">
+                  <Camera className="w-7 h-7 text-emerald-400" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-white">Sẵn sàng chấm phiếu trực tiếp</p>
+                  <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
+                    Mở camera trên điện thoại hoặc máy tính và đưa cả 4 ô vuông định vị góc vào khung hình.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => startCamera('environment')}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Mở Camera ngay</span>
+                </button>
               </div>
-              <div className="space-y-1">
-                <p className="text-sm font-bold text-white">Sẵn sàng chấm phiếu trực tiếp</p>
-                <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
-                  Mở camera trên điện thoại hoặc máy tính và đưa cả 4 ô vuông định vị góc vào khung hình.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => startCamera('environment')}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Camera className="w-4 h-4" />
-                <span>Mở Camera ngay</span>
-              </button>
-            </div>
-          )}
+            )}
 
-          {/* Live HUD Canvas Overlay (exact 1:1 object-contain match with video stream) */}
-          {cameraActive && !lockedAnalysis && (
-            <canvas
-              ref={overlayCanvasRef}
-              className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-            />
-          )}
+            {/* Live HUD Canvas Overlay (exact 1:1 object-contain match with video stream) */}
+            {cameraActive && !lockedAnalysis && (
+              <canvas
+                ref={overlayCanvasRef}
+                className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+              />
+            )}
 
-          {/* Live Floating Score Strip (top overlay inside camera) */}
-          {(cameraActive || lockedAnalysis) && (
-            <div className="absolute top-3 inset-x-3 flex items-center justify-between gap-2 pointer-events-none">
-              <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 backdrop-blur-xs text-white text-xs font-semibold border border-white/15 flex items-center gap-2">
-                {activeAnalysis?.detected ? (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>
-                      {lockedAnalysis ? 'Đã chốt phiếu' : 'Đang nhận diện'}
-                      {activeAnalysis.orientation !== '0' ? ` (Xoay ${activeAnalysis.orientation}°)` : ''}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
-                    <span>Căn 4 ô vuông góc vào khung</span>
-                  </>
+            {/* Live Floating Score Strip (top overlay inside camera) */}
+            {cameraActive && (
+              <div className="absolute top-3 inset-x-3 flex items-center justify-between gap-2 pointer-events-none">
+                <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 backdrop-blur-xs text-white text-xs font-semibold border border-white/15 flex items-center gap-2">
+                  {activeAnalysis?.detected ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>
+                        Đang nhận diện
+                        {activeAnalysis.orientation !== '0' ? ` (Xoay ${activeAnalysis.orientation}°)` : ''}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                      <span>Căn 4 ô vuông góc vào khung</span>
+                    </>
+                  )}
+                </div>
+
+                {activeAnalysis?.detected && (
+                  <div className="px-3 py-1.5 rounded-xl bg-emerald-600/95 text-white text-xs font-extrabold shadow-md tabular-nums">
+                    {unifiedStats.provisionalScore} / {unifiedStats.maxScore} đ
+                  </div>
                 )}
               </div>
+            )}
 
-              {activeAnalysis?.detected && (
-                <div className="px-3 py-1.5 rounded-xl bg-emerald-600/95 text-white text-xs font-extrabold shadow-md tabular-nums">
-                  {breakdown.totalScore} / {breakdown.maxScore} đ
-                </div>
-              )}
-            </div>
-          )}
+            {/* Bottom live diagnostic warning + manual shutter bar */}
+            {cameraActive && (
+              <div className="absolute bottom-3 inset-x-3 space-y-2">
+                {activeAnalysis && (!activeAnalysis.detected || activeAnalysis.quality.warnings.length > 0) && (
+                  <div className="px-3 py-2 rounded-xl bg-amber-950/85 backdrop-blur-xs border border-amber-500/40 text-amber-200 text-[11px] font-medium">
+                    {activeAnalysis.failureReason || activeAnalysis.quality.warnings[0]}
+                  </div>
+                )}
 
-          {/* Bottom live diagnostic warning + manual shutter / inspection toggle bar */}
-          {(cameraActive || lockedAnalysis) && (
-            <div className="absolute bottom-3 inset-x-3 space-y-2">
-              {activeAnalysis && (!activeAnalysis.detected || activeAnalysis.quality.warnings.length > 0) && (
-                <div className="px-3 py-2 rounded-xl bg-amber-950/85 backdrop-blur-xs border border-amber-500/40 text-amber-200 text-[11px] font-medium">
-                  {activeAnalysis.failureReason || activeAnalysis.quality.warnings[0]}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                {cameraActive && !lockedAnalysis && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={handleManualSnapshot}
@@ -946,62 +1133,11 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
                     <Camera className="w-4 h-4 text-emerald-600" />
                     <span>Chụp &amp; Chấm ngay</span>
                   </button>
-                )}
-
-                {lockedAnalysis && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={handleResetScan}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-white font-bold text-xs border border-white/20 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Quét lại</span>
-                    </button>
-                    {lockedAnalysis.annotatedOverlayDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewMode('overlay')}
-                        className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                          previewMode === 'overlay'
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-slate-900/85 text-slate-200 border border-white/20'
-                        }`}
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Vùng nhận diện</span>
-                      </button>
-                    )}
-                    {lockedAnalysis.warpedPreviewDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setPreviewMode('warped')}
-                        className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
-                          previewMode === 'warped'
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-900/85 text-slate-200 border border-white/20'
-                        }`}
-                      >
-                        <span>Ảnh căn phẳng</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setPreviewMode('original')}
-                      className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                        previewMode === 'original'
-                          ? 'bg-white text-slate-900'
-                          : 'bg-slate-900/85 text-slate-200 border border-white/20'
-                      }`}
-                    >
-                      <span>Ảnh gốc</span>
-                    </button>
-                  </>
-                )}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Right Zone: Live / Locked Result Verification & Edit Panel */}
@@ -1012,13 +1148,36 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               {lockedAnalysis ? 'Kiểm tra & Xác nhận Kết quả' : 'Kết quả Nhận diện Trực tiếp'}
             </h3>
             <p className="text-xs text-slate-500">
-              Kiểm tra các ô đánh dấu cần rà soát, nhập điểm Tự luận (nếu có) trước khi lưu.
+              Chạm từng câu để phóng to vị trí trên ảnh phiếu bên trái và đối chiếu đáp án chuẩn.
             </p>
           </div>
           <div className="text-right">
-            <div className="text-2xl font-black text-emerald-700 tabular-nums leading-none">
-              {breakdown.totalScore} <span className="text-sm font-semibold text-slate-400">/ {breakdown.maxScore}</span>
-            </div>
+            {unifiedStats.hasPendingVerification ? (
+              <div>
+                <div className="text-[11px] font-bold text-amber-700">
+                  Điểm tạm tính (còn {unifiedStats.needsReviewCount} mục chờ KT)
+                </div>
+                <div className="text-2xl font-black text-amber-700 tabular-nums leading-none">
+                  {unifiedStats.provisionalScore}{' '}
+                  <span className="text-sm font-semibold text-slate-400">
+                    / {unifiedStats.maxScore}
+                  </span>
+                </div>
+                <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 tabular-nums">
+                  Đã xác nhận: {unifiedStats.confirmedScore}đ
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="text-[11px] font-bold text-emerald-700">Tổng điểm đã xác nhận</div>
+                <div className="text-2xl font-black text-emerald-700 tabular-nums leading-none">
+                  {unifiedStats.confirmedScore}{' '}
+                  <span className="text-sm font-semibold text-slate-400">
+                    / {unifiedStats.maxScore}
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
               {template.part1Count > 0 ? `P.I: ${breakdown.part1Score}đ` : ''}
               {template.part2Count > 0 ? ` · P.II: ${breakdown.part2Score}đ` : ''}
@@ -1028,29 +1187,94 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </div>
         </div>
 
-        {/* Summary Counters */}
-        <div className="grid grid-cols-5 gap-2 text-center text-xs">
-          <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
-            <div className="text-base font-extrabold text-emerald-700 tabular-nums">{breakdown.correctCount}</div>
-            <div className="text-[11px] font-semibold text-emerald-800">Đúng</div>
-          </div>
-          <div className="p-2 rounded-xl bg-rose-50 border border-rose-200">
-            <div className="text-base font-extrabold text-rose-700 tabular-nums">{breakdown.wrongCount}</div>
-            <div className="text-[11px] font-semibold text-rose-800">Sai</div>
-          </div>
-          <div className="p-2 rounded-xl bg-slate-50 border border-slate-200">
-            <div className="text-base font-extrabold text-slate-700 tabular-nums">{breakdown.blankCount}</div>
-            <div className="text-[11px] font-semibold text-slate-600">Bỏ trống</div>
-          </div>
-          <div className="p-2 rounded-xl bg-orange-50 border border-orange-200">
-            <div className="text-base font-extrabold text-orange-700 tabular-nums">{breakdown.multipleCount}</div>
-            <div className="text-[11px] font-semibold text-orange-800">Tô nhiều</div>
-          </div>
-          <div className="p-2 rounded-xl bg-amber-50 border border-amber-300">
-            <div className="text-base font-extrabold text-amber-800 tabular-nums">{breakdown.ambiguousCount}</div>
-            <div className="text-[11px] font-semibold text-amber-900">Cần KT</div>
-          </div>
+        {/* Unified 5-Color Summary Counters (Single Source of Truth) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
+          <button
+            type="button"
+            onClick={() => setResultFilter((f) => (f === 'correct' ? 'ALL' : 'correct'))}
+            className={`p-2 rounded-xl border transition-all cursor-pointer ${
+              resultFilter === 'correct'
+                ? 'bg-emerald-100 border-emerald-500 ring-2 ring-emerald-400'
+                : 'bg-emerald-50 border-emerald-200 hover:border-emerald-400'
+            }`}
+          >
+            <div className="text-base font-extrabold text-emerald-700 tabular-nums">
+              {unifiedStats.correctCount}
+            </div>
+            <div className="text-[11px] font-semibold text-emerald-800">Đúng (Xanh lá)</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setResultFilter((f) => (f === 'wrong' ? 'ALL' : 'wrong'))}
+            className={`p-2 rounded-xl border transition-all cursor-pointer ${
+              resultFilter === 'wrong'
+                ? 'bg-rose-100 border-rose-500 ring-2 ring-rose-400'
+                : 'bg-rose-50 border-rose-200 hover:border-rose-400'
+            }`}
+          >
+            <div className="text-base font-extrabold text-rose-700 tabular-nums">
+              {unifiedStats.wrongCount}
+            </div>
+            <div className="text-[11px] font-semibold text-rose-800">Sai (Đỏ)</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setResultFilter((f) => (f === 'blank' ? 'ALL' : 'blank'))}
+            className={`p-2 rounded-xl border transition-all cursor-pointer ${
+              resultFilter === 'blank'
+                ? 'bg-slate-200 border-slate-500 ring-2 ring-slate-400'
+                : 'bg-slate-50 border-slate-200 hover:border-slate-400'
+            }`}
+          >
+            <div className="text-base font-extrabold text-slate-700 tabular-nums">
+              {unifiedStats.blankCount}
+            </div>
+            <div className="text-[11px] font-semibold text-slate-600">Bỏ trống (Xám)</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setResultFilter((f) => (f === 'needs_review' ? 'ALL' : 'needs_review'))}
+            className={`p-2 rounded-xl border transition-all cursor-pointer ${
+              resultFilter === 'needs_review'
+                ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400'
+                : 'bg-amber-50 border-amber-300 hover:border-amber-500'
+            }`}
+          >
+            <div className="text-base font-extrabold text-amber-800 tabular-nums">
+              {unifiedStats.needsReviewCount}
+            </div>
+            <div className="text-[11px] font-semibold text-amber-900">Cần kiểm tra (Vàng)</div>
+          </button>
         </div>
+
+        {/* Unified Verification Inspector + Legend + Change History */}
+        {activeAnalysis && (
+          <OMRVerificationPanel
+            locked={Boolean(lockedAnalysis)}
+            analysis={activeAnalysis}
+            breakdown={breakdown}
+            stats={unifiedStats}
+            verificationMap={verificationMap}
+            changeLogs={changeLogs}
+            selectedTarget={selectedTarget}
+            onSelectTarget={handleSelectTargetFromRight}
+            onJumpToNextPending={handleJumpToNextPending}
+            onVerifyPart1={handleVerifyPart1}
+            onVerifyPart2Sub={handleVerifyPart2Sub}
+            onVerifyPart3Short={handleVerifyPart3Short}
+            onSwitchSheetView={
+              lockedAnalysis
+                ? (mode) => {
+                    setPreviewMode(mode);
+                    setShowRecognitionRegions(true);
+                  }
+                : undefined
+            }
+          />
+        )}
 
         {/* Student Metadata Inputs */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
@@ -1130,6 +1354,31 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </div>
         )}
 
+        {/* Filter Indicator Bar */}
+        {resultFilter !== 'ALL' && (
+          <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-slate-100 text-xs text-slate-700">
+            <span>
+              Đang lọc nhóm:{' '}
+              <strong>
+                {resultFilter === 'needs_review'
+                  ? 'Cần kiểm tra (Vàng)'
+                  : resultFilter === 'wrong'
+                  ? 'Sai (Đỏ)'
+                  : resultFilter === 'correct'
+                  ? 'Đúng (Xanh lá)'
+                  : 'Bỏ trống (Xám)'}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setResultFilter('ALL')}
+              className="text-blue-700 font-bold hover:underline cursor-pointer"
+            >
+              Hiện tất cả
+            </button>
+          </div>
+        )}
+
         {/* Part I Interactive Answer Grid */}
         {template.part1Count > 0 && (
           <div className="space-y-2">
@@ -1137,123 +1386,238 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               <span className="font-bold text-slate-800">
                 Phần I: Trắc nghiệm ({breakdown.part1Score}/{breakdown.part1Max} đ)
               </span>
-              <span className="text-[11px] text-slate-500">Chạm ô câu hỏi để sửa nhanh đáp án</span>
+              <span className="text-[11px] text-slate-500">
+                Nhấn câu để soi trên phiếu · Chạm A/B/C/D để sửa
+              </span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[280px] overflow-y-auto pr-1">
-              {breakdown.part1Results.map((item) => {
-                const isLocked = Boolean(lockedAnalysis);
-                const opts: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
-                return (
-                  <div
-                    key={`p1-res-${item.questionNumber}`}
-                    className={`p-2 rounded-xl border text-xs space-y-1.5 ${renderPart1StatusClass(item.status)}`}
-                  >
-                    <div className="flex items-center justify-between font-bold tabular-nums">
-                      <span>Câu {item.questionNumber}</span>
-                      <span className="text-[10px]">
-                        {item.status === 'correct'
-                          ? 'Đúng'
-                          : item.status === 'wrong'
-                          ? `Sai (${item.correctOption})`
-                          : item.status === 'multiple'
-                          ? 'Tô nhiều'
-                          : item.status === 'ambiguous'
-                          ? 'Cần KT'
-                          : 'Trống'}
-                      </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[300px] overflow-y-auto pr-1">
+              {breakdown.part1Results
+                .filter((item) => {
+                  if (resultFilter === 'ALL') return true;
+                  return mapGradeStatusToSemantic(item.status) === resultFilter;
+                })
+                .map((item) => {
+                  const isLocked = Boolean(lockedAnalysis);
+                  const opts: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
+                  const sem = mapGradeStatusToSemantic(item.status);
+                  const vEntry = verificationMap[getVerificationKeyPart1(item.questionNumber)];
+                  const isSelectedTarget =
+                    selectedTarget?.section === 'part1' &&
+                    selectedTarget.questionNumber === item.questionNumber;
+
+                  return (
+                    <div
+                      key={`p1-res-${item.questionNumber}`}
+                      ref={(el) => {
+                        rightItemRefs.current[`p1:${item.questionNumber}`] = el;
+                      }}
+                      onClick={() =>
+                        handleSelectTargetFromRight({
+                          section: 'part1',
+                          questionNumber: item.questionNumber,
+                        })
+                      }
+                      className={`p-2 rounded-xl border text-xs space-y-1.5 cursor-pointer transition-all ${renderPart1StatusClass(
+                        item.status
+                      )} ${isSelectedTarget ? 'ring-2 ring-blue-600 shadow-sm' : ''}`}
+                    >
+                      <div className="flex items-center justify-between font-bold tabular-nums gap-1">
+                        <span className="inline-flex items-center gap-1">
+                          <span>C.{item.questionNumber}</span>
+                          {vEntry && (
+                            <span
+                              title={
+                                vEntry.source === 'teacher_edited'
+                                  ? 'Giáo viên đã chỉnh sửa'
+                                  : 'Giáo viên đã xác nhận'
+                              }
+                            >
+                              <ShieldCheck className="w-3 h-3 text-blue-700 shrink-0" />
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[10px]">
+                          {sem === 'correct'
+                            ? 'Đúng'
+                            : sem === 'wrong'
+                            ? 'Sai'
+                            : sem === 'needs_review'
+                            ? item.status === 'multiple'
+                              ? 'Tô nhiều'
+                              : 'Cần KT'
+                            : 'Trống'}
+                        </span>
+                      </div>
+
+                      {/* Standard Key vs Student Answer distinction when not correct */}
+                      {item.correctOption && sem !== 'correct' && (
+                        <div className="text-[10px] font-bold text-blue-700 flex items-center justify-between">
+                          <span>ĐA chuẩn: {item.correctOption}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-4 gap-1">
+                        {opts.map((opt) => {
+                          const isSel = item.selectedOption === opt;
+                          const isKeyOpt = item.correctOption === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              disabled={!isLocked}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectTargetFromRight({
+                                  section: 'part1',
+                                  questionNumber: item.questionNumber,
+                                });
+                                const nextVal = item.selectedOption === opt ? null : opt;
+                                handleVerifyPart1(item.questionNumber, nextVal, 'edit');
+                              }}
+                              className={`py-1 rounded-md text-[11px] font-bold transition-colors ${
+                                isSel
+                                  ? sem === 'correct'
+                                    ? 'bg-emerald-700 text-white'
+                                    : sem === 'wrong'
+                                    ? 'bg-rose-700 text-white'
+                                    : 'bg-slate-900 text-white'
+                                  : isKeyOpt && sem !== 'correct'
+                                  ? 'bg-blue-50 text-blue-800 border-2 border-blue-600'
+                                  : 'bg-white/85 text-slate-700 border border-slate-200/80'
+                              } ${isLocked ? 'cursor-pointer hover:opacity-90' : 'cursor-default'}`}
+                              title={
+                                isKeyOpt ? `Đáp án chuẩn: ${opt}` : `Chọn đáp án ${opt}`
+                              }
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-4 gap-1">
-                      {opts.map((opt) => {
-                        const isSel = item.selectedOption === opt;
-                        return (
-                          <button
-                            key={opt}
-                            type="button"
-                            disabled={!isLocked}
-                            onClick={() =>
-                              setPart1Edits((prev) => ({
-                                ...prev,
-                                [item.questionNumber]: prev[item.questionNumber] === opt ? null : opt,
-                              }))
-                            }
-                            className={`py-1 rounded-md text-[11px] font-bold transition-colors ${
-                              isSel
-                                ? 'bg-slate-900 text-white'
-                                : 'bg-white/80 text-slate-700 border border-slate-200/80'
-                            } ${isLocked ? 'cursor-pointer hover:bg-slate-200' : 'cursor-default'}`}
-                          >
-                            {opt}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
             </div>
           </div>
         )}
 
-        {/* Part II True/False Interactive Grid */}
+        {/* Part II True/False Interactive Grid (Each sub-item a, b, c, d evaluated & colored independently!) */}
         {template.part2Count > 0 && (
           <div className="space-y-2 pt-2 border-t border-slate-100">
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-slate-800">
                 Phần II: Đúng / Sai ({breakdown.part2Score}/{breakdown.part2Max} đ)
               </span>
+              <span className="text-[11px] text-slate-500">
+                Mỗi ý a, b, c, d đối chiếu độc lập · Viền xanh dương = ĐA chuẩn
+              </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-1">
-              {breakdown.part2Results.map((block) => (
-                <div
-                  key={`p2-res-${block.questionNumber}`}
-                  className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1.5 text-xs"
-                >
-                  <div className="flex items-center justify-between font-bold text-slate-800">
-                    <span>Câu {block.questionNumber}</span>
-                    <span className="tabular-nums text-emerald-700">
-                      {block.matchedSubCount}/4 ý ({block.earnedPoints}đ)
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(['a', 'b', 'c', 'd'] as const).map((sk) => {
-                      const it = block.items[sk];
-                      const nextVal = (): OMRTrueFalseValue | null => {
-                        if (it.selectedValue === 'Đ') return 'S';
-                        if (it.selectedValue === 'S') return null;
-                        return 'Đ';
-                      };
-                      return (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
+              {breakdown.part2Results
+                .filter((block) => {
+                  if (resultFilter === 'ALL') return true;
+                  return (['a', 'b', 'c', 'd'] as const).some(
+                    (sk) => mapGradeStatusToSemantic(block.items[sk].status) === resultFilter
+                  );
+                })
+                .map((block) => {
+                  const isBlockFocused =
+                    selectedTarget?.section === 'part2' &&
+                    selectedTarget.questionNumber === block.questionNumber;
+                  return (
+                    <div
+                      key={`p2-res-${block.questionNumber}`}
+                      ref={(el) => {
+                        rightItemRefs.current[`p2:${block.questionNumber}`] = el;
+                      }}
+                      className={`p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2 text-xs ${
+                        isBlockFocused ? 'ring-2 ring-blue-600' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-bold text-slate-800">
                         <button
-                          key={sk}
                           type="button"
-                          disabled={!lockedAnalysis}
                           onClick={() =>
-                            setPart2Edits((prev) => ({
-                              ...prev,
-                              [block.questionNumber]: {
-                                ...(prev[block.questionNumber] || { a: null, b: null, c: null, d: null }),
-                                [sk]: nextVal(),
-                              },
-                            }))
+                            handleSelectTargetFromRight({
+                              section: 'part2',
+                              questionNumber: block.questionNumber,
+                            })
                           }
-                          className={`py-1.5 px-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
-                            it.status === 'correct'
-                              ? 'bg-emerald-100 border-emerald-300 text-emerald-900'
-                              : it.status === 'wrong'
-                              ? 'bg-rose-100 border-rose-300 text-rose-900'
-                              : it.status === 'ambiguous' || it.status === 'multiple'
-                              ? 'bg-amber-100 border-amber-400 text-amber-900'
-                              : 'bg-white border-slate-200 text-slate-600'
-                          }`}
-                          title={`Ý ${sk}: nhấn để đổi Đ / S / Trống`}
+                          className="hover:text-blue-700 cursor-pointer"
                         >
-                          {sk}: {it.selectedValue || (it.status === 'ambiguous' ? '?' : '-')}
+                          Câu {block.questionNumber}
                         </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+                        <span className="tabular-nums text-emerald-700">
+                          {block.matchedSubCount}/4 ý ({block.earnedPoints}đ)
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {(['a', 'b', 'c', 'd'] as const).map((sk) => {
+                          const it = block.items[sk];
+                          const sem = mapGradeStatusToSemantic(it.status);
+                          const vEntry =
+                            verificationMap[getVerificationKeyPart2(block.questionNumber, sk)];
+                          const isSubFocused =
+                            isBlockFocused && selectedTarget?.subKey === sk;
+                          const matchesFilter =
+                            resultFilter === 'ALL' || sem === resultFilter;
+
+                          const nextVal = (): OMRTrueFalseValue | null => {
+                            if (it.selectedValue === 'Đ') return 'S';
+                            if (it.selectedValue === 'S') return null;
+                            return 'Đ';
+                          };
+
+                          return (
+                            <button
+                              key={sk}
+                              type="button"
+                              ref={(el) => {
+                                rightItemRefs.current[`p2:${block.questionNumber}:${sk}`] = el as any;
+                              }}
+                              onClick={() => {
+                                handleSelectTargetFromRight({
+                                  section: 'part2',
+                                  questionNumber: block.questionNumber,
+                                  subKey: sk,
+                                });
+                                if (lockedAnalysis && isSubFocused) {
+                                  handleVerifyPart2Sub(
+                                    block.questionNumber,
+                                    sk,
+                                    nextVal(),
+                                    'edit'
+                                  );
+                                }
+                              }}
+                              className={`py-1.5 px-1 rounded-lg border text-[11px] font-bold cursor-pointer flex flex-col items-center leading-tight transition-all ${
+                                OMR_COLOR_TOKENS[sem].cardClass
+                              } ${isSubFocused ? 'ring-2 ring-blue-600' : ''} ${
+                                !matchesFilter ? 'opacity-45' : ''
+                              }`}
+                              title={`Ý ${sk}: HS=${it.selectedValue || 'Trống'} | ĐA chuẩn=${
+                                it.correctValue || '--'
+                              }. Nhấn để soi, nhấn tiếp để đổi Đ/S/Trống`}
+                            >
+                              <span className="inline-flex items-center gap-0.5">
+                                <span>
+                                  {sk}: {it.selectedValue || (sem === 'needs_review' ? '?' : '-')}
+                                </span>
+                                {vEntry && <ShieldCheck className="w-2.5 h-2.5 text-blue-700" />}
+                              </span>
+                              {it.correctValue && sem !== 'correct' && (
+                                <span className="text-[9px] font-extrabold text-blue-700">
+                                  ĐA:{it.correctValue}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           </div>
         )}
@@ -1268,48 +1632,75 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               <span className="text-[11px] text-slate-500">Sửa ký tự nếu nét tô bị mờ</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[210px] overflow-y-auto pr-1">
-              {breakdown.part3ShortResults.map((sr) => (
-                <div
-                  key={`p3s-res-${sr.questionNumber}`}
-                  className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
-                    sr.status === 'correct'
-                      ? 'bg-emerald-50 border-emerald-200'
-                      : sr.status === 'wrong'
-                      ? 'bg-rose-50 border-rose-200'
-                      : sr.status === 'manual_pending' || sr.status === 'ambiguous' || sr.status === 'multiple'
-                      ? 'bg-amber-50 border-amber-300'
-                      : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-bold">
-                    <span className="text-slate-800">Câu {sr.questionNumber}</span>
-                    <span className="tabular-nums text-[11px]">
-                      {sr.status === 'correct'
-                        ? `Đúng (+${sr.earnedPoints}đ)`
-                        : sr.status === 'wrong'
-                        ? `Sai (ĐA: ${sr.acceptableAnswers[0] || '?'})`
-                        : sr.status === 'manual_pending'
-                        ? 'Cần chấm tay'
-                        : sr.status === 'ambiguous' || sr.status === 'multiple'
-                        ? 'Cần KT'
-                        : 'Trống'}
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    disabled={!lockedAnalysis}
-                    value={lockedAnalysis ? part3ShortEdits[sr.questionNumber] ?? sr.enteredAnswer : sr.enteredAnswer}
-                    onChange={(e) =>
-                      setPart3ShortEdits((prev) => ({
-                        ...prev,
-                        [sr.questionNumber]: e.target.value,
-                      }))
-                    }
-                    placeholder="Trống"
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-slate-900 text-xs disabled:opacity-75"
-                  />
-                </div>
-              ))}
+              {breakdown.part3ShortResults
+                .filter((sr) => {
+                  if (resultFilter === 'ALL') return true;
+                  return mapGradeStatusToSemantic(sr.status) === resultFilter;
+                })
+                .map((sr) => {
+                  const sem = mapGradeStatusToSemantic(sr.status);
+                  const isFocused =
+                    selectedTarget?.section === 'part3_short' &&
+                    selectedTarget.questionNumber === sr.questionNumber;
+                  return (
+                    <div
+                      key={`p3s-res-${sr.questionNumber}`}
+                      ref={(el) => {
+                        rightItemRefs.current[`p3s:${sr.questionNumber}`] = el;
+                      }}
+                      onClick={() =>
+                        handleSelectTargetFromRight({
+                          section: 'part3_short',
+                          questionNumber: sr.questionNumber,
+                        })
+                      }
+                      className={`p-2.5 rounded-xl border text-xs space-y-1.5 cursor-pointer ${
+                        OMR_COLOR_TOKENS[sem].cardClass
+                      } ${isFocused ? 'ring-2 ring-blue-600' : ''}`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="text-slate-800">Câu {sr.questionNumber}</span>
+                        <span className="tabular-nums text-[11px]">
+                          {sr.status === 'correct'
+                            ? `Đúng (+${sr.earnedPoints}đ)`
+                            : sr.status === 'wrong'
+                            ? 'Sai'
+                            : sr.status === 'manual_pending'
+                            ? 'Cần chấm tay'
+                            : sr.status === 'ambiguous' || sr.status === 'multiple'
+                            ? 'Cần KT'
+                            : 'Trống'}
+                        </span>
+                      </div>
+                      {sr.acceptableAnswers[0] && sem !== 'correct' && (
+                        <div className="text-[10px] font-bold text-blue-700">
+                          ĐA chuẩn: {sr.acceptableAnswers[0]}
+                        </div>
+                      )}
+                      <input
+                        type="text"
+                        disabled={!lockedAnalysis}
+                        value={
+                          lockedAnalysis
+                            ? part3ShortEdits[sr.questionNumber] ?? sr.enteredAnswer
+                            : sr.enteredAnswer
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectTargetFromRight({
+                            section: 'part3_short',
+                            questionNumber: sr.questionNumber,
+                          });
+                        }}
+                        onChange={(e) =>
+                          handleVerifyPart3Short(sr.questionNumber, e.target.value, 'edit')
+                        }
+                        placeholder="Trống"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white font-mono font-bold text-slate-900 text-xs disabled:opacity-75"
+                      />
+                    </div>
+                  );
+                })}
             </div>
           </div>
         )}

@@ -280,6 +280,7 @@ export function analyzeOMRImageData(
     }
   }
 
+  let cleanWarpedDataUrl: string | undefined;
   let warpedPreviewDataUrl: string | undefined;
   let annotatedOverlayDataUrl: string | undefined;
 
@@ -306,6 +307,11 @@ export function analyzeOMRImageData(
   };
 
   if (options.generateWarpedPreview && typeof document !== 'undefined') {
+    cleanWarpedDataUrl = renderCleanWarpedGrayscaleDataUrl(
+      warped,
+      OMR_CANVAS_W,
+      OMR_CANVAS_H
+    );
     warpedPreviewDataUrl = renderAnnotatedWarpedPreviewDataUrl(
       warped,
       OMR_CANVAS_W,
@@ -324,6 +330,7 @@ export function analyzeOMRImageData(
 
   return {
     ...partialResult,
+    cleanWarpedDataUrl,
     warpedPreviewDataUrl,
     annotatedOverlayDataUrl,
   };
@@ -2010,6 +2017,32 @@ function sampleAndClassifyGroup<T extends string>(
   };
 }
 
+function renderCleanWarpedGrayscaleDataUrl(
+  warped: Uint8Array,
+  w: number,
+  h: number
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  const imgData = ctx.createImageData(w, h);
+  const dst = imgData.data;
+  for (let i = 0, p = 0; i < warped.length; i++, p += 4) {
+    const v = warped[i];
+    dst[p] = v;
+    dst[p + 1] = v;
+    dst[p + 2] = v;
+    dst[p + 3] = 255;
+  }
+  ctx.putImageData(imgData, 0, 0);
+  const url = canvas.toDataURL('image/jpeg', 0.86);
+  canvas.width = 0;
+  canvas.height = 0;
+  return url;
+}
+
 function renderAnnotatedWarpedPreviewDataUrl(
   warped: Uint8Array,
   w: number,
@@ -2394,21 +2427,23 @@ export function drawOMROverlayHUD(
       };
 
       const avgScale = dist(qPts[0], qPts[1]) / (geometry.fiducials.tr.x - geometry.fiducials.tl.x);
-      const drawBubbleDot = (u: number, v: number, r: number, color: string, fillAlpha = 0.55) => {
+      const drawBubbleDot = (u: number, v: number, r: number, color: string, fillAlpha = 0.14) => {
         const pt = project(u, v);
         const rad = Math.max(3.5, r * avgScale);
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, rad, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.globalAlpha = fillAlpha;
-        ctx.fill();
-        ctx.globalAlpha = 1;
+        if (fillAlpha > 0) {
+          ctx.fillStyle = color;
+          ctx.globalAlpha = fillAlpha;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
         ctx.strokeStyle = color;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 2;
         ctx.stroke();
       };
 
-      // Part I bubble overlays
+      // Part I bubble overlays (Green=correct, Red=wrong, Blue=standard key, Yellow=needs review, Gray=blank)
       for (const row of geometry.part1Section.rows) {
         const reading = analysis.part1Readings[row.questionNumber];
         const keyOpt = activeKeyVariant?.part1Keys?.[row.questionNumber];
@@ -2419,32 +2454,33 @@ export function drawOMROverlayHUD(
           const correctBubble = keyOpt ? row.bubbles.find((b) => b.label === keyOpt) : undefined;
           const isCorrect = keyOpt ? reading.value === keyOpt : true;
           if (chosen) {
-            drawBubbleDot(chosen.cx, chosen.cy, chosen.r, isCorrect ? '#10b981' : '#ef4444');
+            drawBubbleDot(chosen.cx, chosen.cy, chosen.r, isCorrect ? '#16a34a' : '#dc2626', 0.12);
           }
           if (!isCorrect && correctBubble) {
-            drawBubbleDot(correctBubble.cx, correctBubble.cy, correctBubble.r, '#10b981', 0.2);
+            drawBubbleDot(correctBubble.cx, correctBubble.cy, correctBubble.r, '#2563eb', 0.08);
           }
         } else if (reading.state === 'multiple' || reading.state === 'ambiguous') {
           for (const cand of reading.candidates) {
             const b = row.bubbles.find((bb) => bb.label === cand);
             if (b) {
-              drawBubbleDot(
-                b.cx,
-                b.cy,
-                b.r,
-                reading.state === 'multiple' ? '#f97316' : '#f59e0b'
-              );
+              drawBubbleDot(b.cx, b.cy, b.r, '#eab308', 0.14);
+            }
+          }
+          if (keyOpt) {
+            const correctBubble = row.bubbles.find((b) => b.label === keyOpt);
+            if (correctBubble) {
+              drawBubbleDot(correctBubble.cx, correctBubble.cy, correctBubble.r, '#2563eb', 0.05);
             }
           }
         } else if (keyOpt) {
           const correctBubble = row.bubbles.find((b) => b.label === keyOpt);
           if (correctBubble) {
-            drawBubbleDot(correctBubble.cx, correctBubble.cy, correctBubble.r, '#94a3b8', 0.15);
+            drawBubbleDot(correctBubble.cx, correctBubble.cy, correctBubble.r, '#2563eb', 0.06);
           }
         }
       }
 
-      // Part II bubble overlays
+      // Part II bubble overlays (independent a, b, c, d sub-items)
       for (const block of geometry.part2Section.blocks) {
         const qReading = analysis.part2Readings[block.questionNumber];
         const qKey = activeKeyVariant?.part2Keys?.[block.questionNumber];
@@ -2456,12 +2492,23 @@ export function drawOMROverlayHUD(
           if (r.state === 'selected' && r.value) {
             const b = subRow.bubbles.find((bb) => bb.label === r.value);
             const ok = expected ? r.value === expected : true;
-            if (b) drawBubbleDot(b.cx, b.cy, b.r, ok ? '#10b981' : '#ef4444');
+            if (b) drawBubbleDot(b.cx, b.cy, b.r, ok ? '#16a34a' : '#dc2626', 0.12);
+            if (!ok && expected) {
+              const kb = subRow.bubbles.find((bb) => bb.label === expected);
+              if (kb) drawBubbleDot(kb.cx, kb.cy, kb.r, '#2563eb', 0.08);
+            }
           } else if (r.state === 'multiple' || r.state === 'ambiguous') {
             for (const cand of r.candidates) {
               const b = subRow.bubbles.find((bb) => bb.label === cand);
-              if (b) drawBubbleDot(b.cx, b.cy, b.r, '#f59e0b');
+              if (b) drawBubbleDot(b.cx, b.cy, b.r, '#eab308', 0.14);
             }
+            if (expected) {
+              const kb = subRow.bubbles.find((bb) => bb.label === expected);
+              if (kb) drawBubbleDot(kb.cx, kb.cy, kb.r, '#2563eb', 0.06);
+            }
+          } else if (expected) {
+            const kb = subRow.bubbles.find((bb) => bb.label === expected);
+            if (kb) drawBubbleDot(kb.cx, kb.cy, kb.r, '#2563eb', 0.06);
           }
         }
       }
@@ -2490,17 +2537,17 @@ export function drawOMROverlayHUD(
           if (colReading.state === 'selected' && colReading.value) {
             const b = col.bubbles.find((bb) => bb.label === colReading.value);
             const dotColor = sr.needsManualReview
-              ? '#f59e0b'
+              ? '#eab308'
               : isShortCorrect === true
-              ? '#10b981'
+              ? '#16a34a'
               : isShortCorrect === false
-              ? '#ef4444'
-              : '#0ea5e9';
-            if (b) drawBubbleDot(b.cx, b.cy, b.r, dotColor);
+              ? '#dc2626'
+              : '#2563eb';
+            if (b) drawBubbleDot(b.cx, b.cy, b.r, dotColor, 0.12);
           } else if (colReading.state === 'multiple' || colReading.state === 'ambiguous') {
             for (const cand of colReading.candidates) {
               const b = col.bubbles.find((bb) => bb.label === cand);
-              if (b) drawBubbleDot(b.cx, b.cy, b.r, '#f59e0b');
+              if (b) drawBubbleDot(b.cx, b.cy, b.r, '#eab308', 0.14);
             }
           }
         });

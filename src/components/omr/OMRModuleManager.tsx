@@ -48,6 +48,8 @@ import { useAuth } from '../../context/AuthContext';
 import { OMRLiveScanner } from './OMRLiveScanner';
 import { OMRSheetPrintStudio } from './OMRSheetPrintStudio';
 import { OMRBatchGrader } from './OMRBatchGrader';
+import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
+import { OMRColorLegendBar } from './OMRVerificationPanel';
 import {
   exportOMRMultiClassWorkbook,
   exportOMRSingleClassExcel,
@@ -1069,6 +1071,8 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
 
               {/* Answers Breakdown + Essay Score Adjustment */}
               <div className="space-y-4 text-xs">
+                <OMRColorLegendBar />
+
                 {activeTemplate.includePart3Essay && (
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
                     <span className="font-bold text-slate-800">
@@ -1091,23 +1095,60 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                     <div className="space-y-1.5">
                       <div className="font-bold text-slate-800">Chi tiết Phần I (Trắc nghiệm):</div>
                       <div className="grid grid-cols-3 gap-1.5">
-                        {inspectingRecord.part1Results.map((item) => (
-                          <div
-                            key={`insp-p1-${item.questionNumber}`}
-                            className={`p-2 rounded-lg border ${
-                              item.status === 'correct'
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                                : item.status === 'wrong'
-                                ? 'bg-rose-50 border-rose-200 text-rose-900'
-                                : 'bg-amber-50 border-amber-200 text-amber-900'
-                            }`}
-                          >
-                            <div className="font-bold">
-                              C.{item.questionNumber}: {item.selectedOption || 'Trống'}
+                        {inspectingRecord.part1Results.map((item) => {
+                          const sem = mapGradeStatusToSemantic(item.status);
+                          return (
+                            <div
+                              key={`insp-p1-${item.questionNumber}`}
+                              className={`p-2 rounded-lg border ${OMR_COLOR_TOKENS[sem].cardClass}`}
+                            >
+                              <div className="font-bold">
+                                C.{item.questionNumber}: {item.selectedOption || (sem === 'needs_review' ? 'Cần KT' : 'Trống')}
+                              </div>
+                              {item.correctOption && sem !== 'correct' && (
+                                <div className="text-[10px] font-bold text-blue-700">
+                                  ĐA chuẩn: {item.correctOption}
+                                </div>
+                              )}
                             </div>
-                            {item.correctOption && (
-                              <div className="text-[10px] opacity-80">ĐA: {item.correctOption}</div>
-                            )}
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {inspectingRecord.part2Results.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      <div className="font-bold text-slate-800">Chi tiết Phần II (Đúng / Sai — từng ý độc lập):</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {inspectingRecord.part2Results.map((blk) => (
+                          <div
+                            key={`insp-p2-${blk.questionNumber}`}
+                            className="p-2 rounded-lg border border-slate-200 bg-slate-50 space-y-1"
+                          >
+                            <div className="flex justify-between font-bold text-[11px]">
+                              <span>Câu {blk.questionNumber}</span>
+                              <span className="text-emerald-700">{blk.earnedPoints}đ</span>
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {(['a', 'b', 'c', 'd'] as const).map((sk) => {
+                                const it = blk.items[sk];
+                                const sem = mapGradeStatusToSemantic(it.status);
+                                return (
+                                  <div
+                                    key={sk}
+                                    className={`p-1 rounded border text-center text-[10px] font-bold ${OMR_COLOR_TOKENS[sem].cardClass}`}
+                                  >
+                                    <div>
+                                      {sk}: {it.selectedValue || '-'}
+                                    </div>
+                                    {it.correctValue && sem !== 'correct' && (
+                                      <div className="text-[9px] text-blue-700">ĐA:{it.correctValue}</div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -1118,28 +1159,33 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                     <div className="space-y-1.5 pt-2 border-t border-slate-100">
                       <div className="font-bold text-slate-800">Chi tiết Trả lời ngắn (sửa nếu cần):</div>
                       <div className="grid grid-cols-2 gap-2">
-                        {(inspectingRecord.part3ShortResults || []).map((sr) => (
-                          <div
-                            key={`insp-p3s-${sr.questionNumber}`}
-                            className="p-2 rounded-lg border border-slate-200 bg-slate-50 space-y-1"
-                          >
-                            <div className="flex justify-between font-bold text-[11px]">
-                              <span>Câu {sr.questionNumber}</span>
-                              <span>ĐA: {sr.acceptableAnswers[0] || '--'}</span>
+                        {(inspectingRecord.part3ShortResults || []).map((sr) => {
+                          const sem = mapGradeStatusToSemantic(sr.status);
+                          return (
+                            <div
+                              key={`insp-p3s-${sr.questionNumber}`}
+                              className={`p-2 rounded-lg border space-y-1 ${OMR_COLOR_TOKENS[sem].cardClass}`}
+                            >
+                              <div className="flex justify-between font-bold text-[11px]">
+                                <span>Câu {sr.questionNumber}</span>
+                                <span className="text-blue-700">
+                                  ĐA: {sr.acceptableAnswers[0] || '--'}
+                                </span>
+                              </div>
+                              <input
+                                type="text"
+                                value={editShortEdits[sr.questionNumber] ?? sr.enteredAnswer}
+                                onChange={(e) =>
+                                  setEditShortEdits((prev) => ({
+                                    ...prev,
+                                    [sr.questionNumber]: e.target.value,
+                                  }))
+                                }
+                                className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono font-bold text-xs"
+                              />
                             </div>
-                            <input
-                              type="text"
-                              value={editShortEdits[sr.questionNumber] ?? sr.enteredAnswer}
-                              onChange={(e) =>
-                                setEditShortEdits((prev) => ({
-                                  ...prev,
-                                  [sr.questionNumber]: e.target.value,
-                                }))
-                              }
-                              className="w-full px-2 py-1 rounded border border-slate-200 bg-white font-mono font-bold text-xs"
-                            />
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
