@@ -15,6 +15,7 @@ import {
   onSnapshot
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { getDefaultPointsForQuestionType } from './schoolSettingsService';
 import { 
   UserProfile, 
   SchoolClass, 
@@ -1261,7 +1262,7 @@ export async function createExamWithQuestions(
     id: `q_${examId}_${idx + 1}`,
     examId,
     questionNumber: idx + 1,
-    points: q.points || 1
+    points: q.points ?? getDefaultPointsForQuestionType(q.type)
   }));
 
   // 1. Immediately store in local cache so it appears without delay
@@ -1337,7 +1338,7 @@ export async function updateExamWithQuestions(
       id: (q as Question).id || `q_${examId}_${idx + 1}`,
       examId,
       questionNumber: idx + 1,
-      points: q.points || 1
+      points: q.points ?? getDefaultPointsForQuestionType(q.type)
     }));
     saveLocalQuestions(examId, fullQuestions);
   }

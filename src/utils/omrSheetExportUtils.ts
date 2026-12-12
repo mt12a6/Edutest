@@ -22,6 +22,7 @@ import {
 import { OMRGradedRecord, OMRTemplateConfig } from '../types/omr';
 import { OMRSheetPrefill, OMRSheetSvg } from '../components/omr/OMRSheetSvg';
 import { generateOMRSheetGeometry, SHORT_ANSWER_BUBBLE_CHARS } from './omrSheetSpec';
+import { getCachedSchoolConfig } from '../services/schoolSettingsService';
 
 function sanitizeFileSlug(text: string): string {
   return (text || 'Phieu_OMR')
@@ -41,7 +42,7 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-async function renderSvgMarkupToPngDataUrl(
+export async function renderSvgMarkupToPngDataUrl(
   svgMarkup: string,
   widthPx: number,
   heightPx: number
@@ -167,7 +168,12 @@ function createOrientationBarPngBytes(): Uint8Array {
   return data;
 }
 
-function createBubblePngBytes(label: string, fontName: string, filled = false): Uint8Array {
+function createBubblePngBytes(
+  label: string,
+  fontName: string,
+  filled = false,
+  isRedTheme = false
+): Uint8Array {
   const size = 34;
   const c = document.createElement('canvas');
   c.width = size;
@@ -186,11 +192,11 @@ function createBubblePngBytes(label: string, fontName: string, filled = false): 
   } else {
     ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.strokeStyle = '#1e293b';
+    ctx.strokeStyle = isRedTheme ? '#991b1b' : '#1e293b';
     ctx.lineWidth = 2.2;
     ctx.stroke();
 
-    ctx.fillStyle = '#64748b';
+    ctx.fillStyle = isRedTheme ? '#fca5a5' : '#64748b';
     ctx.font = `600 15px "${fontName}", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -213,6 +219,8 @@ export async function exportOMRSheetToDocx(
   prefill?: OMRSheetPrefill
 ): Promise<void> {
   const fontName = template.fontFamily === 'Times New Roman' ? 'Times New Roman' : 'Arial';
+  const isRedTheme = template.sheetLayout?.colorTheme === 'black_red';
+  const defaultSchoolUpper = getCachedSchoolConfig().schoolName.toUpperCase();
   const geom = generateOMRSheetGeometry({
     sbdDigits: template.sbdDigits,
     examCodeDigits: template.examCodeDigits,
@@ -230,19 +238,21 @@ export async function exportOMRSheetToDocx(
   const orientationBarBytes = createOrientationBarPngBytes();
   const bubbleCache = new Map<string, Uint8Array>();
   const getBubbleBytes = (label: string, filled = false) => {
-    const key = `${label}_${filled ? '1' : '0'}`;
+    const key = `${label}_${filled ? '1' : '0'}_${isRedTheme ? 'R' : 'B'}`;
     if (!bubbleCache.has(key)) {
-      bubbleCache.set(key, createBubblePngBytes(label, fontName, filled));
+      bubbleCache.set(key, createBubblePngBytes(label, fontName, filled, isRedTheme));
     }
     return bubbleCache.get(key)!;
   };
 
-  // Convert canonical 1000x1414 -> Word EMU / px anchored positions
+  // Convert canonical 1000x1414 -> Word EMU / px anchored positions (always >= 4.5mm edge clearance)
   const PAGE_PX_W = paperSize === 'A5' ? 559 : 794;
   const PAGE_PX_H = paperSize === 'A5' ? 794 : 1123;
-  const FID_SIZE_PX = paperSize === 'A5' ? 20 : 28;
-  const FID_OFFSET_X = paperSize === 'A5' ? 18 : 24;
-  const FID_OFFSET_Y = paperSize === 'A5' ? 16 : 22;
+  const scaleX = PAGE_PX_W / geom.width;
+  const scaleY = PAGE_PX_H / geom.height;
+  const FID_SIZE_PX = Math.round(geom.fiducials.outerSize * scaleX);
+  const FID_OFFSET_X = Math.round((geom.fiducials.tl.x - geom.fiducials.outerSize / 2) * scaleX);
+  const FID_OFFSET_Y = Math.round((geom.fiducials.tl.y - geom.fiducials.outerSize / 2) * scaleY);
 
   const floatingAnchorParagraph = new Paragraph({
     spacing: { before: 0, after: 0 },
@@ -325,8 +335,16 @@ export async function exportOMRSheetToDocx(
     ],
   });
 
-  const thinBorder = { style: BorderStyle.SINGLE, size: 6, color: '0F172A' };
-  const lightBorder = { style: BorderStyle.SINGLE, size: 4, color: 'CBD5E1' };
+  const borderHex = isRedTheme ? 'B91C1C' : '0F172A';
+  const lightBorderHex = isRedTheme ? 'FECACA' : 'CBD5E1';
+  const softFillHex = isRedTheme ? 'FEF2F2' : 'F8FAFC';
+  const subHeaderHex = isRedTheme ? 'FEE2E2' : 'F1F5F9';
+  const infoHeaderHex = isRedTheme ? 'FEE2E2' : 'E2E8F0';
+  const headingHex = isRedTheme ? '991B1B' : '0F172A';
+  const mutedHex = isRedTheme ? 'B91C1C' : '475569';
+
+  const thinBorder = { style: BorderStyle.SINGLE, size: 6, color: borderHex };
+  const lightBorder = { style: BorderStyle.SINGLE, size: 4, color: lightBorderHex };
   const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
 
   const makeRun = (
@@ -338,7 +356,7 @@ export async function exportOMRSheetToDocx(
       font: fontName,
       bold: opts.bold ?? false,
       size: opts.size ?? 18, // 9pt default
-      color: opts.color ?? '0F172A',
+      color: opts.color ?? headingHex,
     });
 
   const bodyChildren: (Paragraph | Table)[] = [];
@@ -352,7 +370,7 @@ export async function exportOMRSheetToDocx(
         makeRun(`PHIẾU OMR CHUẨN ${paperSize} · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP`, {
           bold: true,
           size: 14,
-          color: '475569',
+          color: mutedHex,
         }),
       ],
     })
@@ -387,13 +405,13 @@ export async function exportOMRSheetToDocx(
         children: [
           new TableCell({
             width: { size: 62, type: WidthType.PERCENTAGE },
-            shading: { fill: 'F8FAFC' },
+            shading: { fill: softFillHex },
             margins: { top: 80, bottom: 80, left: 140, right: 100 },
             children: [
               new Paragraph({
                 spacing: { after: 30 },
                 children: [
-                  makeRun((template.schoolName || 'TRƯỜNG HỌC').toUpperCase(), {
+                  makeRun((template.schoolName || defaultSchoolUpper).toUpperCase(), {
                     bold: true,
                     size: 19,
                   }),
@@ -412,7 +430,7 @@ export async function exportOMRSheetToDocx(
           }),
           new TableCell({
             width: { size: 38, type: WidthType.PERCENTAGE },
-            shading: { fill: 'F8FAFC' },
+            shading: { fill: softFillHex },
             margins: { top: 80, bottom: 80, left: 100, right: 140 },
             verticalAlign: VerticalAlign.CENTER,
             children: [
@@ -423,7 +441,7 @@ export async function exportOMRSheetToDocx(
                   makeRun(`Môn: ${template.subjectName || '---'} · Khối ${template.grade || '---'}`, {
                     bold: true,
                     size: 18,
-                    color: '334155',
+                    color: headingHex,
                   }),
                 ],
               }),
@@ -431,7 +449,7 @@ export async function exportOMRSheetToDocx(
                 alignment: AlignmentType.RIGHT,
                 spacing: { after: 0 },
                 children: [
-                  makeRun(summaryDocxParts.join(' · '), { size: 16, color: '475569' }),
+                  makeRun(summaryDocxParts.join(' · '), { size: 16, color: mutedHex }),
                 ],
               }),
             ],
@@ -463,7 +481,7 @@ export async function exportOMRSheetToDocx(
         children: [
           new TableCell({
             columnSpan: colsCount,
-            shading: { fill: '0F172A' },
+            shading: { fill: borderHex },
             margins: { top: 40, bottom: 40, left: 40, right: 40 },
             children: [
               new Paragraph({
@@ -481,7 +499,7 @@ export async function exportOMRSheetToDocx(
         children: Array.from({ length: colsCount }).map((_, cIdx) => {
           const ch = hasPre ? preChars[cIdx] : '';
           return new TableCell({
-            shading: { fill: 'F8FAFC' },
+            shading: { fill: softFillHex },
             margins: { top: 30, bottom: 30, left: 20, right: 20 },
             borders: {
               top: lightBorder,
@@ -563,7 +581,7 @@ export async function exportOMRSheetToDocx(
       new TableRow({
         children: [
           new TableCell({
-            shading: { fill: 'E2E8F0' },
+            shading: { fill: infoHeaderHex },
             margins: { top: 45, bottom: 45, left: 100, right: 100 },
             children: [
               new Paragraph({
@@ -660,7 +678,7 @@ export async function exportOMRSheetToDocx(
           (lbl) =>
             new TableCell({
               width: { size: scoreColPct, type: WidthType.PERCENTAGE },
-              shading: { fill: 'F8FAFC' },
+              shading: { fill: softFillHex },
               margins: { top: 45, bottom: 45, left: 30, right: 30 },
               children: [
                 new Paragraph({
@@ -771,7 +789,7 @@ export async function exportOMRSheetToDocx(
           children: ['Câu', 'A', 'B', 'C', 'D'].map((hdr, idx) =>
             new TableCell({
               width: { size: idx === 0 ? 24 : 19, type: WidthType.PERCENTAGE },
-              shading: { fill: 'F1F5F9' },
+              shading: { fill: subHeaderHex },
               borders: { top: thinBorder, bottom: thinBorder, left: noBorder, right: noBorder },
               margins: { top: 35, bottom: 35, left: 20, right: 20 },
               children: [
@@ -898,7 +916,7 @@ export async function exportOMRSheetToDocx(
           children: [
             new TableCell({
               width: { size: 34, type: WidthType.PERCENTAGE },
-              shading: { fill: 'F1F5F9' },
+              shading: { fill: subHeaderHex },
               borders: { top: thinBorder, bottom: thinBorder, left: noBorder, right: noBorder },
               margins: { top: 35, bottom: 35, left: 40, right: 20 },
               children: [
@@ -909,7 +927,7 @@ export async function exportOMRSheetToDocx(
             }),
             new TableCell({
               width: { size: 33, type: WidthType.PERCENTAGE },
-              shading: { fill: 'F1F5F9' },
+              shading: { fill: subHeaderHex },
               borders: { top: thinBorder, bottom: thinBorder, left: noBorder, right: noBorder },
               margins: { top: 35, bottom: 35, left: 20, right: 20 },
               children: [
@@ -921,7 +939,7 @@ export async function exportOMRSheetToDocx(
             }),
             new TableCell({
               width: { size: 33, type: WidthType.PERCENTAGE },
-              shading: { fill: 'F1F5F9' },
+              shading: { fill: subHeaderHex },
               borders: { top: thinBorder, bottom: thinBorder, left: noBorder, right: noBorder },
               margins: { top: 35, bottom: 35, left: 20, right: 20 },
               children: [
@@ -1051,7 +1069,7 @@ export async function exportOMRSheetToDocx(
           children: [
             new TableCell({
               columnSpan: shortCharCount + 1,
-              shading: { fill: 'F1F5F9' },
+              shading: { fill: subHeaderHex },
               borders: { top: thinBorder, bottom: thinBorder, left: noBorder, right: noBorder },
               margins: { top: 30, bottom: 30, left: 30, right: 30 },
               children: [
@@ -1074,7 +1092,7 @@ export async function exportOMRSheetToDocx(
               () =>
                 new TableCell({
                   width: { size: shortColPct, type: WidthType.PERCENTAGE },
-                  shading: { fill: 'F8FAFC' },
+                  shading: { fill: softFillHex },
                   borders: {
                     top: lightBorder,
                     bottom: thinBorder,
@@ -1210,7 +1228,7 @@ export async function exportOMRSheetToDocx(
           new TableRow({
             children: [
               new TableCell({
-                shading: { fill: 'F1F5F9' },
+                shading: { fill: subHeaderHex },
                 margins: { top: 45, bottom: 45, left: 100, right: 100 },
                 children: [
                   new Paragraph({

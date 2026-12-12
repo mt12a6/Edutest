@@ -4,7 +4,7 @@ import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { Footer } from './components/layout/Footer';
 import { HomeLanding } from './components/home/HomeLanding';
-import { WordExamUploadModal } from './components/teacher/WordExamUploadModal';
+import { WordExamUploadModal, PostSaveExamQuickAction } from './components/teacher/WordExamUploadModal';
 import { ExamManager } from './components/teacher/ExamManager';
 import { ExamResultsViewer } from './components/teacher/ExamResultsViewer';
 import { StudentSubmissionsManager } from './components/teacher/StudentSubmissionsManager';
@@ -34,6 +34,9 @@ import {
   ExamResult 
 } from './types';
 import { SecureExamStudentSelectModal } from './components/common/SecureExamStudentSelectModal';
+import { ExamPrintModal, ExamPrintMode } from './components/common/ExamPrintModal';
+import { SchoolSettingsModal } from './components/common/SchoolSettingsModal';
+import { ShuffledExamExportModal } from './components/teacher/ShuffledExamExportModal';
 import { FolderView } from './components/folder/FolderView';
 import { NotFoundView } from './components/common/NotFoundView';
 import { VanNgheScoringManager } from './components/vannghe/VanNgheScoringManager';
@@ -73,6 +76,20 @@ function MainApp() {
   const [viewingResultsExam, setViewingResultsExam] = useState<Exam | null>(null);
   const [viewingResultsTab, setViewingResultsTab] = useState<'by_class' | 'students' | 'questions' | 'essay_grading' | 'omr_print' | 'omr_scan'>('by_class');
   const [recentlyCreatedExamId, setRecentlyCreatedExamId] = useState<string | null>(null);
+  const [showSchoolSettings, setShowSchoolSettings] = useState<boolean>(false);
+  const [quickPrintTarget, setQuickPrintTarget] = useState<{
+    exam: Exam;
+    questions: Question[];
+    mode: ExamPrintMode;
+  } | null>(null);
+  const [quickShuffleTarget, setQuickShuffleTarget] = useState<{
+    exam: Exam;
+    questions: Question[];
+  } | null>(null);
+  const [omrInitialTarget, setOmrInitialTarget] = useState<{
+    exam: Exam;
+    subTab: 'scan' | 'print';
+  } | null>(null);
 
   const handleStartEditExam = async (exam: Exam) => {
     try {
@@ -81,6 +98,41 @@ function MainApp() {
       setShowWordUpload(true);
     } catch (err) {
       console.error('Không thể tải câu hỏi để chỉnh sửa:', err);
+    }
+  };
+
+  const handlePostSaveQuickAction = async (action: PostSaveExamQuickAction, examId: string) => {
+    setShowWordUpload(false);
+    setEditingExamSession(null);
+    setRecentlyCreatedExamId(examId);
+    reloadData();
+
+    try {
+      const [fetchedExam, qList] = await Promise.all([
+        getExamById(examId),
+        getExamQuestions(examId),
+      ]);
+      const targetExam = fetchedExam || exams.find((e) => e.id === examId) || null;
+      if (!targetExam) {
+        navigateTo('/teacher-exams', 'teacher-exams');
+        return;
+      }
+
+      if (action === 'create_codes') {
+        setQuickShuffleTarget({ exam: targetExam, questions: qList });
+      } else if (action === 'view_answers' || action === 'print_answers') {
+        setQuickPrintTarget({ exam: targetExam, questions: qList, mode: 'answers' });
+      } else if (action === 'print_exam') {
+        setQuickPrintTarget({ exam: targetExam, questions: qList, mode: 'exam' });
+      } else if (action === 'print_exam_with_omr') {
+        setQuickPrintTarget({ exam: targetExam, questions: qList, mode: 'exam_with_omr' });
+      } else if (action === 'create_omr') {
+        setOmrInitialTarget({ exam: targetExam, subTab: 'print' });
+        navigateTo('/omr-grading', 'omr-grading');
+      }
+    } catch (err) {
+      console.error('Lỗi thực hiện thao tác nhanh sau khi lưu đề:', err);
+      navigateTo('/teacher-exams', 'teacher-exams');
     }
   };
 
@@ -230,6 +282,9 @@ function MainApp() {
     setActiveFolderSubject(null);
     setViewingResultsExam(null);
     setViewingResultSession(null);
+    if (tabName !== 'omr-grading') {
+      setOmrInitialTarget(null);
+    }
     setCurrentTab(tabName);
   };
 
@@ -425,6 +480,7 @@ function MainApp() {
                 setEditingExamSession(null);
                 setShowWordUpload(true);
               }}
+              onOpenSchoolSettings={() => setShowSchoolSettings(true)}
               onSelectExamToTake={(exam, questions) => {
                 setLobbyExam({ exam, questions });
               }}
@@ -598,6 +654,8 @@ function MainApp() {
             <OMRModuleManager
               exams={exams}
               classes={classes}
+              initialExam={omrInitialTarget?.exam || null}
+              initialSubTab={omrInitialTarget?.subTab || 'scan'}
               onGradedSuccess={reloadData}
             />
           ) : (
@@ -605,11 +663,12 @@ function MainApp() {
               exams={exams}
               classes={classes}
               subjects={subjects}
-              onNavigateTab={setCurrentTab}
+              onNavigateTab={(tab) => navigateTo(tab === 'home' ? '/' : `/${tab}`, tab)}
               onOpenWordUpload={() => {
                 setEditingExamSession(null);
                 setShowWordUpload(true);
               }}
+              onOpenSchoolSettings={() => setShowSchoolSettings(true)}
               onSelectExamToTake={(exam, questions) => {
                 setLobbyExam({ exam, questions });
               }}
@@ -631,7 +690,7 @@ function MainApp() {
       {/* Persistent EduTest PRO Footer */}
       <Footer />
 
-      {/* Word / PDF / JSON Upload & Edit Modal */}
+      {/* Word / PDF / Link / JSON Upload & Edit Modal */}
       {showWordUpload && (
         <WordExamUploadModal
           isOpen={showWordUpload}
@@ -646,8 +705,9 @@ function MainApp() {
             setEditingExamSession(null);
             setRecentlyCreatedExamId(newExamId);
             reloadData();
-            setCurrentTab('teacher-exams');
+            navigateTo('/teacher-exams', 'teacher-exams');
           }}
+          onQuickAction={handlePostSaveQuickAction}
           classes={classes}
           subjects={subjects}
         />
@@ -725,6 +785,33 @@ function MainApp() {
           onClose={() => setShowPrintCardsModal(false)}
         />
       )}
+
+      {/* Post-Save Quick Print Modal */}
+      {quickPrintTarget && (
+        <ExamPrintModal
+          isOpen={Boolean(quickPrintTarget)}
+          exam={quickPrintTarget.exam}
+          questions={quickPrintTarget.questions}
+          mode={quickPrintTarget.mode}
+          onClose={() => setQuickPrintTarget(null)}
+        />
+      )}
+
+      {/* Post-Save Quick Shuffle Codes Modal */}
+      {quickShuffleTarget && (
+        <ShuffledExamExportModal
+          isOpen={Boolean(quickShuffleTarget)}
+          exam={quickShuffleTarget.exam}
+          questions={quickShuffleTarget.questions}
+          onClose={() => setQuickShuffleTarget(null)}
+        />
+      )}
+
+      {/* Global School & Default Scoring Config Modal */}
+      <SchoolSettingsModal
+        isOpen={showSchoolSettings}
+        onClose={() => setShowSchoolSettings(false)}
+      />
     </div>
 
   );

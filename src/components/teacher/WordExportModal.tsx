@@ -3,17 +3,18 @@ import {
   FileText, 
   X, 
   Download, 
-  CheckCircle2, 
-  Settings2, 
   FileDown, 
   Check, 
-  BookOpen, 
-  HelpCircle,
-  Sparkles
+  ClipboardCheck
 } from 'lucide-react';
-import { Exam, Question } from '../../types';
+import { Exam } from '../../types';
 import { exportExamToWord, WordExportMode } from '../../utils/docxExportUtils';
 import { getExamQuestions } from '../../services/db';
+import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
+import {
+  buildExamPrintOMRTemplate,
+  exportExamBundleToPdf,
+} from '../../utils/examBundleExportUtils';
 
 interface WordExportModalProps {
   isOpen: boolean;
@@ -26,38 +27,73 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
   exam,
   onClose
 }) => {
+  const schoolCfg = getCachedSchoolConfig();
   const [selectedMode, setSelectedMode] = useState<WordExportMode>('exam_only');
-  const [schoolName, setSchoolName] = useState<string>('TRƯỜNG THCS & THPT EDUTEST');
-  const [departmentName, setDepartmentName] = useState<string>('SỞ GIÁO DỤC VÀ ĐÀO TẠO');
+  const [schoolName, setSchoolName] = useState<string>(schoolCfg.schoolName.toUpperCase());
+  const [departmentName, setDepartmentName] = useState<string>(schoolCfg.departmentName.toUpperCase());
+  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>(
+    schoolCfg.defaultFontFamily || 'Arial'
+  );
   const [fontSize, setFontSize] = useState<number>(22); // 11pt
   const [includeStudentBox, setIncludeStudentBox] = useState<boolean>(true);
+  const [includeOMRSheet, setIncludeOMRSheet] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const handleExport = async () => {
+  const handleExport = async (targetFormat: 'docx' | 'pdf' = 'docx') => {
     setIsExporting(true);
     setErrorMessage(null);
     try {
       const questions = await getExamQuestions(exam.id);
       if (!questions || questions.length === 0) {
-        setErrorMessage('Đề thi chưa có câu hỏi nào để xuất Word.');
+        setErrorMessage('Đề thi chưa có câu hỏi nào để xuất.');
         setIsExporting(false);
         return;
       }
 
-      await exportExamToWord(exam, questions, selectedMode, {
-        schoolName,
-        departmentName,
-        fontSize,
-        includeStudentBox
-      });
+      if (targetFormat === 'pdf') {
+        const omrTpl = buildExamPrintOMRTemplate(exam, questions, {
+          presetId: 'auto',
+          schoolName,
+          paperSize: 'A4',
+          fontFamily,
+        });
+        await exportExamBundleToPdf({
+          exam,
+          questions,
+          mode:
+            selectedMode === 'answers_only'
+              ? 'answers'
+              : includeOMRSheet
+              ? 'exam_with_omr'
+              : 'exam',
+          codes: [exam.examCode || exam.trialCode || '101'],
+          schoolName,
+          departmentName,
+          examHeaderTitle: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
+          teacherName: exam.createdByName || 'Tổ bộ môn',
+          fontFamily,
+          omrTemplate: omrTpl,
+          preFillExamCodeBubbles: true,
+          includeAnswerKeyAtEnd: selectedMode === 'full_combined',
+        });
+      } else {
+        await exportExamToWord(exam, questions, selectedMode, {
+          schoolName,
+          departmentName,
+          fontSize,
+          fontFamily,
+          includeStudentBox,
+          includeOMRSheet: includeOMRSheet && selectedMode !== 'answers_only',
+        });
+      }
 
       onClose();
     } catch (err: any) {
-      console.error('Lỗi xuất Word:', err);
-      setErrorMessage(err.message || 'Không thể tạo file Word. Vui lòng thử lại.');
+      console.error('Lỗi xuất tài liệu:', err);
+      setErrorMessage(err.message || 'Không thể tạo file xuất. Vui lòng thử lại.');
     } finally {
       setIsExporting(false);
     }
@@ -108,13 +144,13 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold flex items-center gap-2">
-                Tùy chọn Xuất Đề thi sang Word (.docx)
+                Xuất Đề thi Word (.docx) &amp; PDF chuẩn
                 <span className="text-[10px] bg-blue-500 text-white px-2 py-0.5 rounded-full font-black">
                   OFFICE MATH OMML
                 </span>
               </h2>
               <p className="text-xs text-slate-300">
-                Chuyển đổi công thức toán học thành công thức Office Math chỉnh sửa được
+                Font {fontFamily} Unicode chuẩn Windows/Word · Hỗ trợ kèm Phiếu trả lời OMR 1:1
               </p>
             </div>
           </div>
@@ -213,6 +249,18 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
               </div>
 
               <div className="space-y-1">
+                <label className="font-semibold text-slate-600">Font chữ chuẩn Unicode:</label>
+                <select
+                  value={fontFamily}
+                  onChange={(e) => setFontFamily(e.target.value as 'Arial' | 'Times New Roman')}
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                >
+                  <option value="Arial">Arial (Mặc định rõ nét)</option>
+                  <option value="Times New Roman">Times New Roman (Chuẩn văn bản)</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
                 <label className="font-semibold text-slate-600">Cỡ chữ văn bản:</label>
                 <select
                   value={fontSize}
@@ -224,42 +272,67 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
                   <option value={24}>12 pt (Lớn, dễ đọc)</option>
                 </select>
               </div>
+            </div>
 
-              <div className="flex items-center pt-5">
-                <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+            <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={includeStudentBox}
+                  onChange={(e) => setIncludeStudentBox(e.target.checked)}
+                  className="w-4 h-4 rounded accent-blue-600"
+                />
+                <span>Kèm khung thông tin Thí sinh &amp; Mã đề</span>
+              </label>
+
+              {selectedMode !== 'answers_only' && (
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-emerald-800">
                   <input
                     type="checkbox"
-                    checked={includeStudentBox}
-                    onChange={(e) => setIncludeStudentBox(e.target.checked)}
-                    className="w-4 h-4 rounded text-blue-600 border-slate-300"
+                    checked={includeOMRSheet}
+                    onChange={(e) => setIncludeOMRSheet(e.target.checked)}
+                    className="w-4 h-4 rounded accent-emerald-600"
                   />
-                  <span>Kèm khung thông tin Thí sinh &amp; Mã đề</span>
+                  <ClipboardCheck className="w-4 h-4 text-emerald-600" />
+                  <span>Kèm Phiếu trả lời OMR A4 chuẩn 1:1 ở trang cuối</span>
                 </label>
-              </div>
+              )}
             </div>
           </div>
 
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-white border-t border-slate-200 flex items-center justify-between shrink-0">
+        <div className="p-4 bg-white border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 rounded-xl"
+            className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 rounded-xl cursor-pointer"
           >
             Đóng
           </button>
 
-          <button
-            type="button"
-            onClick={handleExport}
-            disabled={isExporting}
-            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50 active:scale-95"
-          >
-            <Download className="w-4 h-4" />
-            <span>{isExporting ? 'Đang tạo file Word...' : 'Tải file Word (.docx)'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExport('pdf')}
+              disabled={isExporting}
+              className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <FileText className="w-4 h-4" />
+              <span>{isExporting ? 'Đang xử lý...' : 'Tải file PDF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleExport('docx')}
+              disabled={isExporting}
+              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all flex items-center gap-2 cursor-pointer disabled:opacity-50 active:scale-95"
+            >
+              <Download className="w-4 h-4" />
+              <span>{isExporting ? 'Đang tạo file...' : 'Tải file Word (.docx)'}</span>
+            </button>
+          </div>
         </div>
 
       </div>

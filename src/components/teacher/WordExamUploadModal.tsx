@@ -22,7 +22,7 @@ import {
   CheckSquare,
   AlertCircle
 } from 'lucide-react';
-import { parseExamFile } from '../../utils/docxParser';
+import { parseExamFile, parseExamFromUrl } from '../../utils/docxParser';
 import { normalizeMathFormulas } from '../../utils/mathFormatter';
 import { ParsedDocxQuestion, SchoolClass, Subject, QuestionType, TrueFalseItem, Exam, Question } from '../../types';
 import { downloadSampleJsonExam, downloadSampleLatexExam } from '../../utils/sampleExamTemplates';
@@ -33,16 +33,37 @@ import {
   getDefaultSubjects,
   getDefaultClasses
 } from '../../services/db';
+import { getDefaultPointsForQuestionType } from '../../services/schoolSettingsService';
 import { useAuth } from '../../context/AuthContext';
 import { MathRenderer } from '../common/MathRenderer';
 import { RichTextEditorToolbar } from '../common/RichTextEditorToolbar';
 import { createBackupGoogleForm, generateGoogleAppsScriptCode } from '../../services/googleFormsService';
-import { Key, Globe, ExternalLink, Share2, Copy } from 'lucide-react';
+import {
+  Key,
+  Globe,
+  ExternalLink,
+  Share2,
+  Copy,
+  Link2,
+  Printer,
+  Shuffle,
+  SlidersHorizontal,
+  ClipboardCheck
+} from 'lucide-react';
+
+export type PostSaveExamQuickAction =
+  | 'create_codes'
+  | 'view_answers'
+  | 'create_omr'
+  | 'print_exam'
+  | 'print_answers'
+  | 'print_exam_with_omr';
 
 interface WordExamUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onExamCreated: (examId: string) => void;
+  onQuickAction?: (action: PostSaveExamQuickAction, examId: string) => void;
   classes: SchoolClass[];
   subjects: Subject[];
   initialExam?: Exam | null;
@@ -53,6 +74,7 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
   isOpen,
   onClose,
   onExamCreated,
+  onQuickAction,
   classes,
   subjects,
   initialExam = null,
@@ -61,10 +83,30 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
   const { user, profile, getGoogleAccessToken, requestGoogleScopes } = useAuth();
   const isEditing = Boolean(initialExam);
 
-  // Wizard steps: 'upload' -> 'preview_edit' -> 'settings_save'
-  const [step, setStep] = useState<'upload' | 'preview_edit' | 'settings_save'>(
+  // Wizard steps: 'upload' -> 'preview_edit' -> 'settings_save' -> 'saved_actions'
+  const [step, setStep] = useState<'upload' | 'preview_edit' | 'settings_save' | 'saved_actions'>(
     initialExam ? 'preview_edit' : 'upload'
   );
+  const [uploadSourceTab, setUploadSourceTab] = useState<'word' | 'pdf' | 'link'>('word');
+  const [importUrl, setImportUrl] = useState<string>('');
+  const [isImportingUrl, setIsImportingUrl] = useState<boolean>(false);
+  const [urlNeedsGoogleAuth, setUrlNeedsGoogleAuth] = useState<boolean>(false);
+
+  // Step 2 filter & Bulk Score Editor
+  const [questionFilter, setQuestionFilter] = useState<'all' | 'needs_review'>('all');
+  const [showBulkScorePanel, setShowBulkScorePanel] = useState<boolean>(false);
+  const [bulkScoreScope, setBulkScoreScope] = useState<'all' | 'multiple_choice' | 'true_false' | 'fill_blank' | 'essay'>('multiple_choice');
+  const [bulkScoreValue, setBulkScoreValue] = useState<number>(() => getDefaultPointsForQuestionType('multiple_choice'));
+  const [bulkTargetTotal, setBulkTargetTotal] = useState<number>(10);
+
+  // Saved workflow state
+  const [savedExamResult, setSavedExamResult] = useState<{
+    examId: string;
+    title: string;
+    questionCount: number;
+    isPublished: boolean;
+    missingKeyCount: number;
+  } | null>(null);
   
   // File and questions state
   const [fileName, setFileName] = useState<string>(initialExam ? `${initialExam.title}.docx` : '');
@@ -82,7 +124,7 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
         acceptableAnswers: q.acceptableAnswers,
         sampleAnswer: q.sampleAnswer,
         explanation: q.explanation,
-        points: q.points || 1,
+        points: q.points ?? getDefaultPointsForQuestionType(q.type),
         warnings: []
       }));
     }
@@ -257,6 +299,41 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
 
   if (!isOpen) return null;
 
+  const applyParseResult = (result: Awaited<ReturnType<typeof parseExamFile>>, fallbackTitle: string) => {
+    setParsedQuestions(result.questions);
+    setRawText(result.rawText);
+    const totalPts = result.questions.reduce(
+      (sum, q) => sum + Number(q.points ?? getDefaultPointsForQuestionType(q.type)),
+      0
+    );
+    if (totalPts > 0) {
+      setMaxScore(Number(totalPts.toFixed(2)));
+    }
+    if (result.detectedTitle) {
+      setTitle(result.detectedTitle);
+    } else {
+      setTitle(fallbackTitle);
+    }
+    if (result.detectedGrade) {
+      setGrade(result.detectedGrade);
+    }
+    if (result.detectedSubject) {
+      const found = effectiveSubjects.find(s => 
+        s.name.toLowerCase().includes(result.detectedSubject!.toLowerCase()) || 
+        s.code.toLowerCase().includes(result.detectedSubject!.toLowerCase())
+      );
+      if (found) {
+        setSubjectId(found.code);
+        setIsCustomSubject(false);
+      }
+    }
+    const missingCount = result.questions.filter(
+      q => (q.type === 'multiple_choice' && !q.correctOption) || (q.type === 'fill_blank' && (!q.acceptableAnswers || q.acceptableAnswers.filter(Boolean).length === 0))
+    ).length;
+    setQuestionFilter(missingCount > 0 ? 'needs_review' : 'all');
+    setStep('preview_edit');
+  };
+
   // Handle local .docx, .pdf, or .json file upload
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -284,33 +361,44 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
         setIsParsing(false);
         return;
       }
-
-      setParsedQuestions(result.questions);
-      setRawText(result.rawText);
-      if (result.detectedTitle) {
-        setTitle(result.detectedTitle);
-      } else {
-        setTitle(file.name.replace(/\.[^/.]+$/, ''));
-      }
-      if (result.detectedGrade) {
-        setGrade(result.detectedGrade);
-      }
-      if (result.detectedSubject) {
-        const found = effectiveSubjects.find(s => 
-          s.name.toLowerCase().includes(result.detectedSubject!.toLowerCase()) || 
-          s.code.toLowerCase().includes(result.detectedSubject!.toLowerCase())
-        );
-        if (found) {
-          setSubjectId(found.code);
-          setIsCustomSubject(false);
-        }
-      }
-      setStep('preview_edit');
+      applyParseResult(result, file.name.replace(/\.[^/.]+$/, ''));
     } catch (err: any) {
       console.error('Lỗi phân tích tệp:', err);
       setParseError(err?.message || 'Không thể đọc tệp đề thi. Vui lòng đảm bảo tệp không bị khóa hoặc hỏng.');
     } finally {
       setIsParsing(false);
+    }
+  };
+
+  const handleImportFromLink = async (withGoogleOAuth = false) => {
+    const trimmed = importUrl.trim();
+    if (!trimmed) {
+      setParseError('Vui lòng dán đường link Google Drive, Google Docs hoặc URL chứa file đề thi (.docx / .pdf).');
+      return;
+    }
+    setIsImportingUrl(true);
+    setParseError(null);
+    setUrlNeedsGoogleAuth(false);
+    try {
+      let token: string | null = null;
+      if (withGoogleOAuth) {
+        token = await requestGoogleScopes(['https://www.googleapis.com/auth/drive.readonly']);
+      } else {
+        token = await getGoogleAccessToken();
+      }
+      const result = await parseExamFromUrl(trimmed, token);
+      if (!result.questions || result.questions.length === 0) {
+        setParseError('Không tìm thấy câu hỏi nào từ đường link này. Vui lòng kiểm tra lại định dạng nội dung.');
+        return;
+      }
+      setFileName(result.detectedTitle || trimmed);
+      applyParseResult(result, 'Đề thi từ đường link');
+    } catch (err: any) {
+      console.error('Lỗi import từ link:', err);
+      setUrlNeedsGoogleAuth(Boolean(err?.requiresGoogleAuth));
+      setParseError(err?.message || 'Không thể tải hoặc bóc tách đề thi từ đường link.');
+    } finally {
+      setIsImportingUrl(false);
     }
   };
 
@@ -472,12 +560,64 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
   };
 
 
+  // Bulk Scoring helpers
+  const syncMaxScoreFromQuestions = (list: ParsedDocxQuestion[]) => {
+    const sum = list.reduce(
+      (acc, q) => acc + Number(q.points ?? getDefaultPointsForQuestionType(q.type || 'multiple_choice')),
+      0
+    );
+    if (sum > 0) setMaxScore(Number(sum.toFixed(2)));
+  };
+
+  const handleApplyBulkScore = () => {
+    const nextVal = Math.max(0.1, Number(bulkScoreValue) || 0.25);
+    const updated = parsedQuestions.map((q) => {
+      const qType = q.type || 'multiple_choice';
+      if (bulkScoreScope === 'all' || qType === bulkScoreScope) {
+        return { ...q, points: nextVal };
+      }
+      return q;
+    });
+    setParsedQuestions(updated);
+    syncMaxScoreFromQuestions(updated);
+  };
+
+  const handleApplyStandardDefaults = () => {
+    const updated = parsedQuestions.map((q) => ({
+      ...q,
+      points: getDefaultPointsForQuestionType(q.type || 'multiple_choice'),
+    }));
+    setParsedQuestions(updated);
+    syncMaxScoreFromQuestions(updated);
+  };
+
+  const handleDistributeTotalScore = () => {
+    const scoped = parsedQuestions.filter(
+      (q) => bulkScoreScope === 'all' || (q.type || 'multiple_choice') === bulkScoreScope
+    );
+    if (scoped.length === 0) return;
+    const perQ = Number((Math.max(1, Number(bulkTargetTotal) || 10) / scoped.length).toFixed(3));
+    const updated = parsedQuestions.map((q) =>
+      bulkScoreScope === 'all' || (q.type || 'multiple_choice') === bulkScoreScope
+        ? { ...q, points: perQ }
+        : q
+    );
+    setParsedQuestions(updated);
+    syncMaxScoreFromQuestions(updated);
+  };
+
   // Question editing helpers
   const handleUpdateQuestion = (index: number, updated: ParsedDocxQuestion) => {
     const list = [...parsedQuestions];
-    list[index] = updated;
-    list[index].warnings = [];
-    list[index].isAmbiguous = false;
+    const qType = updated.type || 'multiple_choice';
+    const stillMissingKey =
+      (qType === 'multiple_choice' && !updated.correctOption) ||
+      (qType === 'fill_blank' && (!updated.acceptableAnswers || updated.acceptableAnswers.filter(Boolean).length === 0));
+    list[index] = {
+      ...updated,
+      warnings: stillMissingKey ? ['Chưa có đáp án đúng — vui lòng chọn hoặc nhập thủ công.'] : [],
+      isAmbiguous: stillMissingKey,
+    };
     setParsedQuestions(list);
   };
 
@@ -500,17 +640,18 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
         C: 'Phương án C',
         D: 'Phương án D'
       } : undefined,
-      correctOption: type === 'multiple_choice' ? 'A' : undefined,
+      correctOption: undefined,
       subQuestions: type === 'true_false' ? [
         { key: 'a', text: 'Ý kiến a', correct: true },
         { key: 'b', text: 'Ý kiến b', correct: false },
         { key: 'c', text: 'Ý kiến c', correct: true },
         { key: 'd', text: 'Ý kiến d', correct: false }
       ] : undefined,
-      acceptableAnswers: type === 'fill_blank' ? [''] : undefined,
+      acceptableAnswers: type === 'fill_blank' ? [] : undefined,
       explanation: '',
-      points: 1,
-      warnings: []
+      points: getDefaultPointsForQuestionType(type),
+      isAmbiguous: type === 'multiple_choice' || type === 'fill_blank',
+      warnings: type === 'multiple_choice' || type === 'fill_blank' ? ['Vui lòng chọn đáp án đúng cho câu mới.'] : []
     };
     setParsedQuestions([...parsedQuestions, newQ]);
   };
@@ -567,24 +708,32 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
       return;
     }
 
-    // Auto-repair missing prompts and answers so teacher is never blocked from saving
-    const sanitizedQuestions = parsedQuestions.map(q => {
-      let prompt = q.prompt?.trim() || `Câu hỏi số ${q.questionNumber}`;
-      let correctOption = q.correctOption;
-      if (q.type === 'multiple_choice' && !correctOption) {
-        correctOption = 'A';
-      }
-      let acceptableAnswers = q.acceptableAnswers;
-      if (q.type === 'fill_blank' && (!acceptableAnswers || acceptableAnswers.length === 0)) {
-        acceptableAnswers = ['1'];
-      }
-      return {
-        ...q,
-        prompt,
-        correctOption,
-        acceptableAnswers
-      };
+    const finalPublished = publishOverride !== undefined ? publishOverride : isPublished;
+
+    // Never guess missing answer keys! Block publishing if any MC / fill_blank key is unset; allow draft saving with explicit warnings.
+    const missingAnswerQuestions = parsedQuestions.filter((q) => {
+      const qType = q.type || 'multiple_choice';
+      if (qType === 'multiple_choice' && !q.correctOption) return true;
+      if (qType === 'fill_blank' && (!q.acceptableAnswers || q.acceptableAnswers.filter(Boolean).length === 0)) return true;
+      return false;
     });
+
+    if (finalPublished && missingAnswerQuestions.length > 0) {
+      const nums = missingAnswerQuestions.slice(0, 8).map((q) => `Câu ${q.questionNumber}`).join(', ');
+      setValidationError(
+        `Chưa có đáp án chuẩn cho ${missingAnswerQuestions.length} câu (${nums}${missingAnswerQuestions.length > 8 ? '...' : ''}). Hệ thống KHÔNG tự đoán đáp án. Vui lòng chọn đáp án ở Bước 2 trước khi xuất bản, hoặc chọn "Lưu bản nháp (Chưa mở)".`
+      );
+      setQuestionFilter('needs_review');
+      setStep('preview_edit');
+      return;
+    }
+
+    const sanitizedQuestions = parsedQuestions.map(q => ({
+      ...q,
+      prompt: q.prompt?.trim() || `Câu hỏi số ${q.questionNumber}`,
+      correctOption: q.correctOption || undefined,
+      acceptableAnswers: q.acceptableAnswers?.filter(Boolean),
+    }));
 
     setIsSaving(true);
     try {
@@ -648,14 +797,17 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
       };
 
       const questionsToSave = sanitizedQuestions.map(q => {
+        const qType = q.type || 'multiple_choice';
         const item: any = {
           questionNumber: q.questionNumber,
-          type: q.type || 'multiple_choice',
+          type: qType,
           prompt: q.prompt,
-          correctOption: q.correctOption,
           explanation: q.explanation || '',
-          points: q.points || 1
+          points: q.points ?? getDefaultPointsForQuestionType(qType)
         };
+        if (q.correctOption) {
+          item.correctOption = q.correctOption;
+        }
         if (q.imageUrl && q.imageUrl.trim()) {
           item.imageUrl = q.imageUrl.trim();
         }
@@ -741,10 +893,17 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
       }
 
       setIsSaving(false);
-      setTimeout(() => {
-        if (savedExamId) onExamCreated(savedExamId);
-        onClose();
-      }, 1000);
+      if (savedExamId) {
+        onExamCreated(savedExamId);
+        setSavedExamResult({
+          examId: savedExamId,
+          title: examData.title,
+          questionCount: questionsToSave.length,
+          isPublished: finalPublished,
+          missingKeyCount: missingAnswerQuestions.length,
+        });
+        setStep('saved_actions');
+      }
     } catch (err: any) {
       console.error('Lỗi khi lưu đề thi:', err);
       setValidationError(`Có lỗi khi lưu đề thi: ${err?.message || 'Lỗi hệ thống'}. Dữ liệu đề thi đã được lưu tạm, vui lòng thử lại.`);
@@ -844,67 +1003,178 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
           )}
           {/* STEP 1: UPLOAD */}
           {step === 'upload' && (
-            <div className="space-y-6 max-w-2xl mx-auto py-4">
-              <div className="border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-3xl p-8 text-center bg-slate-50 hover:bg-emerald-50/20 transition-all">
-                <input
-                  type="file"
-                  id="docxInput"
-                  accept=".docx,.pdf,.json,.tex,.latex"
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
-                <label 
-                  htmlFor="docxInput" 
-                  className="cursor-pointer flex flex-col items-center justify-center gap-3"
+            <div className="space-y-5 max-w-2xl mx-auto py-3">
+              {/* Source Switcher Tabs */}
+              <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => { setUploadSourceTab('word'); setParseError(null); }}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    uploadSourceTab === 'word'
+                      ? 'bg-white text-emerald-700 shadow-xs border border-emerald-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shadow-inner">
-                    <Upload className="w-8 h-8" />
-                  </div>
-                  <div>
-                    <p className="text-base font-bold text-slate-800">
-                      Chọn tệp Word (.docx), PDF (.pdf), JSON (.json) hoặc LaTeX (.tex)
-                    </p>
-                    <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                      Tự động trích xuất toàn bộ hình vẽ minh họa, cấu trúc 4 phần, bảng đáp án và chuẩn hóa công thức toán sang mã KaTeX LaTeX ($...$)
-                    </p>
-                  </div>
-                  <span className="mt-2 inline-flex items-center px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs">
-                    Tải tệp đề thi lên
-                  </span>
-                </label>
-
-                {/* Sample Download Action Bar */}
-                <div className="mt-5 pt-4 border-t border-slate-200/80 flex flex-wrap items-center justify-center gap-2 text-xs">
-                  <span className="text-slate-400 font-semibold text-[11px]">Tải tệp mẫu chuẩn:</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      downloadSampleJsonExam();
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-indigo-400 text-indigo-700 font-bold text-[11px] shadow-2xs hover:bg-indigo-50 transition-colors cursor-pointer"
-                    title="Tải tệp JSON chuẩn 4 phần của hệ thống EduTest"
-                  >
-                    📄 Tệp mẫu JSON (.json)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      downloadSampleLatexExam();
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-emerald-400 text-emerald-700 font-bold text-[11px] shadow-2xs hover:bg-emerald-50 transition-colors cursor-pointer"
-                    title="Tải tệp LaTeX (.tex) gói ex_test chuẩn câu hỏi & công thức toán"
-                  >
-                    📐 Tệp mẫu LaTeX (.tex)
-                  </button>
-                </div>
+                  <FileText className="w-4 h-4" />
+                  <span>Từ file Word (.docx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setUploadSourceTab('pdf'); setParseError(null); }}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    uploadSourceTab === 'pdf'
+                      ? 'bg-white text-rose-700 shadow-xs border border-rose-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <FileUp className="w-4 h-4" />
+                  <span>Từ PDF / PDF Scan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setUploadSourceTab('link'); setParseError(null); }}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    uploadSourceTab === 'link'
+                      ? 'bg-white text-indigo-700 shadow-xs border border-indigo-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Link2 className="w-4 h-4" />
+                  <span>Từ Link / Drive</span>
+                </button>
               </div>
 
-              {isParsing && (
+              {uploadSourceTab === 'link' ? (
+                <div className="border-2 border-indigo-200 rounded-3xl p-6 sm:p-7 bg-indigo-50/35 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                      <Globe className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">
+                        Nhập đề thi trực tiếp từ đường link công khai hoặc Google Docs / Drive
+                      </h4>
+                      <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                        Hỗ trợ link trực tiếp tới tệp <code>.docx</code>, <code>.pdf</code>, link Google Docs, file Google Drive công khai hoặc trang web đề thi. Nếu đề chưa kèm đáp án, hệ thống giữ nguyên trạng thái chờ để giáo viên chọn thủ công (không tự đoán).
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="url"
+                      value={importUrl}
+                      onChange={(e) => setImportUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleImportFromLink(false);
+                        }
+                      }}
+                      placeholder="https://drive.google.com/file/d/... hoặc https://docs.google.com/document/d/... hoặc link .docx/.pdf"
+                      className="flex-1 px-3.5 py-2.5 text-xs bg-white border border-indigo-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={isImportingUrl}
+                      onClick={() => handleImportFromLink(false)}
+                      className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <Link2 className="w-4 h-4" />
+                      <span>{isImportingUrl ? 'Đang tải & phân tích...' : 'Tải đề từ Link'}</span>
+                    </button>
+                  </div>
+
+                  {urlNeedsGoogleAuth && (
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <span className="text-amber-900 font-medium">
+                        Tài liệu Google Drive đang giới hạn quyền xem. Bạn có thể cấp quyền đọc Google Drive để tải trực tiếp:
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isImportingUrl}
+                        onClick={() => handleImportFromLink(true)}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs cursor-pointer shrink-0"
+                      >
+                        Kết nối Google Drive &amp; Tải lại
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-3xl p-8 text-center bg-slate-50 hover:bg-emerald-50/20 transition-all">
+                  <input
+                    type="file"
+                    id="docxInput"
+                    accept={uploadSourceTab === 'pdf' ? '.pdf' : '.docx,.pdf,.json,.tex,.latex'}
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                  <label 
+                    htmlFor="docxInput" 
+                    className="cursor-pointer flex flex-col items-center justify-center gap-3"
+                  >
+                    <div className={`w-16 h-16 rounded-2xl flex items-center justify-center shadow-inner ${
+                      uploadSourceTab === 'pdf' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'
+                    }`}>
+                      <Upload className="w-8 h-8" />
+                    </div>
+                    <div>
+                      <p className="text-base font-bold text-slate-800">
+                        {uploadSourceTab === 'pdf'
+                          ? 'Chọn tệp PDF văn bản hoặc PDF Scan (.pdf)'
+                          : 'Chọn tệp Word (.docx), PDF (.pdf), JSON (.json) hoặc LaTeX (.tex)'}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                        {uploadSourceTab === 'pdf'
+                          ? 'Hỗ trợ trích xuất chữ trực tiếp và tự động OCR nhận diện trang ảnh cho file PDF scan; câu thiếu đáp án được đánh dấu rõ để bạn tự chọn.'
+                          : 'Tự động trích xuất hình vẽ minh họa, cấu trúc 4 phần, bảng đáp án, công thức KaTeX LaTeX và áp dụng thang điểm mặc định (0,25đ/câu TN).'}
+                      </p>
+                    </div>
+                    <span className={`mt-2 inline-flex items-center px-4 py-2 rounded-xl text-white text-xs font-semibold shadow-xs ${
+                      uploadSourceTab === 'pdf' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}>
+                      {uploadSourceTab === 'pdf' ? 'Chọn file PDF lên' : 'Tải tệp đề thi lên'}
+                    </span>
+                  </label>
+
+                  {/* Sample Download Action Bar */}
+                  <div className="mt-5 pt-4 border-t border-slate-200/80 flex flex-wrap items-center justify-center gap-2 text-xs">
+                    <span className="text-slate-400 font-semibold text-[11px]">Tải tệp mẫu chuẩn:</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        downloadSampleJsonExam();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-indigo-400 text-indigo-700 font-bold text-[11px] shadow-2xs hover:bg-indigo-50 transition-colors cursor-pointer"
+                      title="Tải tệp JSON chuẩn 4 phần của hệ thống EduTest"
+                    >
+                      📄 Tệp mẫu JSON (.json)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        downloadSampleLatexExam();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:border-emerald-400 text-emerald-700 font-bold text-[11px] shadow-2xs hover:bg-emerald-50 transition-colors cursor-pointer"
+                      title="Tải tệp LaTeX (.tex) gói ex_test chuẩn câu hỏi & công thức toán"
+                    >
+                      📐 Tệp mẫu LaTeX (.tex)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(isParsing || isImportingUrl) && (
                 <div className="flex items-center justify-center gap-3 p-4 bg-emerald-50 text-emerald-800 rounded-xl text-sm font-medium">
                   <div className="w-4 h-4 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin"></div>
-                  <span>Đang bóc tách đề thi, trích xuất hình vẽ minh họa và chuẩn hóa công thức toán học...</span>
+                  <span>
+                    {isImportingUrl
+                      ? 'Đang tải tài liệu từ đường link và trích xuất câu hỏi...'
+                      : 'Đang bóc tách đề thi (hỗ trợ OCR PDF scan), trích xuất hình vẽ và chuẩn hóa công thức toán...'}
+                  </span>
                 </div>
               )}
 
@@ -976,19 +1246,56 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
           )}
 
           {/* STEP 2: PREVIEW & EDIT QUESTIONS */}
-          {step === 'preview_edit' && (
-            <div className="space-y-6">
+          {step === 'preview_edit' && (() => {
+            const totalComputedScore = Number(
+              parsedQuestions
+                .reduce(
+                  (sum, q) =>
+                    sum + Number(q.points ?? getDefaultPointsForQuestionType(q.type || 'multiple_choice')),
+                  0
+                )
+                .toFixed(2)
+            );
+            const missingReviewIndices = new Set(
+              parsedQuestions
+                .map((q, idx) => {
+                  const qt = q.type || 'multiple_choice';
+                  const missingKey =
+                    (qt === 'multiple_choice' && !q.correctOption) ||
+                    (qt === 'fill_blank' && (!q.acceptableAnswers || q.acceptableAnswers.filter(Boolean).length === 0));
+                  return missingKey || (q.warnings && q.warnings.length > 0) ? idx : -1;
+                })
+                .filter((i) => i >= 0)
+            );
+
+            return (
+            <div className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <div>
                   <h4 className="font-bold text-slate-900 text-sm">
-                    Xem trước và duyệt danh sách {parsedQuestions.length} câu hỏi
+                    Xem trước và duyệt danh sách {parsedQuestions.length} câu hỏi · Tổng điểm:{' '}
+                    <span className="text-emerald-700 font-black">{totalComputedScore} điểm</span>
                   </h4>
                   <p className="text-xs text-slate-500">
-                    Tùy chỉnh dạng câu hỏi, hình ảnh đính kèm, công thức toán LaTeX và đáp án
+                    Tùy chỉnh đáp án, thang điểm mặc định (TN 0,25đ), công thức toán LaTeX và hình ảnh đính kèm
                   </p>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkScorePanel((v) => !v)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors shadow-2xs ${
+                      showBulkScorePanel
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                    }`}
+                    title="Chỉnh sửa điểm hàng loạt hoặc chia đều theo tổng điểm"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Chỉnh sửa điểm hàng loạt</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleAiCheckExam}
@@ -1007,11 +1314,12 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                     title="Tự động chuẩn hóa toàn bộ công thức toán học trong đề sang KaTeX LaTeX chuẩn"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Tự động chuẩn hóa công thức ($...$)</span>
+                    <span>Chuẩn hóa công thức ($...$)</span>
                   </button>
 
                   <div className="relative group">
                     <button
+                      type="button"
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1019,24 +1327,28 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                     </button>
                     <div className="absolute right-0 mt-1 w-48 bg-white border border-slate-200 rounded-xl shadow-lg p-1 hidden group-hover:block z-20">
                       <button
+                        type="button"
                         onClick={() => handleAddNewQuestion('multiple_choice')}
                         className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
                       >
                         + Trắc nghiệm (A, B, C, D)
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleAddNewQuestion('true_false')}
                         className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
                       >
                         + Đúng / Sai (a, b, c, d)
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleAddNewQuestion('fill_blank')}
                         className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
                       >
                         + Trả lời ngắn
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleAddNewQuestion('essay')}
                         className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 rounded-lg"
                       >
@@ -1046,6 +1358,7 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => setStep('settings_save')}
                     className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
                   >
@@ -1055,16 +1368,147 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                 </div>
               </div>
 
+              {/* Filter Tabs for Missing Answers / All */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQuestionFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl font-bold border cursor-pointer transition-colors ${
+                      questionFilter === 'all'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    Tất cả ({parsedQuestions.length} câu)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuestionFilter('needs_review')}
+                    className={`px-3 py-1.5 rounded-xl font-bold border cursor-pointer transition-colors flex items-center gap-1.5 ${
+                      questionFilter === 'needs_review'
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : missingReviewIndices.size > 0
+                        ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                        : 'bg-white text-slate-500 border-slate-200'
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span>Thiếu đáp án / Cần kiểm tra ({missingReviewIndices.size})</span>
+                  </button>
+                </div>
+
+                {missingReviewIndices.size > 0 && (
+                  <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                    Hệ thống giữ trống các câu chưa rõ đáp án để bạn chọn chính xác.
+                  </span>
+                )}
+              </div>
+
+              {/* Bulk Score Editor Panel */}
+              {showBulkScorePanel && (
+                <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-4 h-4 text-amber-600" />
+                      Chỉnh sửa điểm hàng loạt &amp; Tự động cộng tổng điểm đề
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleApplyStandardDefaults}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold hover:bg-amber-100 cursor-pointer"
+                    >
+                      Áp dụng chuẩn mặc định (TN 0,25 · Đ/S 1,0 · TL ngắn 0,5)
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">Phạm vi câu hỏi:</label>
+                      <select
+                        value={bulkScoreScope}
+                        onChange={(e) => setBulkScoreScope(e.target.value as any)}
+                        className="w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white font-semibold"
+                      >
+                        <option value="multiple_choice">Tất cả câu Trắc nghiệm (A/B/C/D)</option>
+                        <option value="true_false">Tất cả câu Đúng / Sai</option>
+                        <option value="fill_blank">Tất cả câu Trả lời ngắn</option>
+                        <option value="essay">Tất cả câu Tự luận</option>
+                        <option value="all">Toàn bộ các câu trong đề</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1">
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">Điểm mỗi câu:</label>
+                        <input
+                          type="number"
+                          min={0.1}
+                          max={20}
+                          step={0.05}
+                          value={bulkScoreValue}
+                          onChange={(e) => setBulkScoreValue(Number(e.target.value))}
+                          className="w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white font-bold tabular-nums"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleApplyBulkScore}
+                        className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer shrink-0"
+                      >
+                        Áp dụng
+                      </button>
+                    </div>
+
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1">
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">Hoặc chia đều vào tổng:</label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          step={0.5}
+                          value={bulkTargetTotal}
+                          onChange={(e) => setBulkTargetTotal(Number(e.target.value))}
+                          className="w-full px-2.5 py-2 rounded-xl border border-amber-200 bg-white font-bold tabular-nums"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDistributeTotalScore}
+                        className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer shrink-0"
+                      >
+                        Chia đều
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Questions List */}
               <div className="space-y-5">
                 {parsedQuestions.map((q, index) => {
                   const qType = q.type || 'multiple_choice';
+                  const hasReviewFlag = missingReviewIndices.has(index);
+                  if (questionFilter === 'needs_review' && !hasReviewFlag) {
+                    return null;
+                  }
 
                   return (
                     <div 
                       key={index} 
-                      className="p-5 rounded-2xl border border-slate-200 bg-white shadow-xs space-y-4"
+                      className={`p-5 rounded-2xl border bg-white shadow-xs space-y-4 ${
+                        hasReviewFlag ? 'border-amber-300 ring-1 ring-amber-200' : 'border-slate-200'
+                      }`}
                     >
+                      {hasReviewFlag && (
+                        <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span>
+                            {(q.warnings && q.warnings[0]) || 'Câu này chưa có đáp án chuẩn — vui lòng chọn hoặc nhập thủ công.'}
+                          </span>
+                        </div>
+                      )}
                       {/* Question Header & Type Selector */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-100">
                         <div className="flex items-center gap-3">
@@ -1132,12 +1576,19 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                             <span>Điểm:</span>
                             <input
                               type="number"
-                              min={0.25}
-                              max={10}
-                              step={0.25}
-                              value={q.points || 1}
-                              onChange={(e) => handleUpdateQuestion(index, { ...q, points: Number(e.target.value) })}
-                              className="w-14 p-1 text-xs border border-slate-300 rounded-lg text-center"
+                              min={0.1}
+                              max={20}
+                              step={0.05}
+                              value={q.points ?? getDefaultPointsForQuestionType(qType)}
+                              onChange={(e) => {
+                                const nextPts = Math.max(0.05, Number(e.target.value) || 0.25);
+                                const nextList = parsedQuestions.map((item, i) =>
+                                  i === index ? { ...item, points: nextPts } : item
+                                );
+                                handleUpdateQuestion(index, { ...q, points: nextPts });
+                                syncMaxScoreFromQuestions(nextList);
+                              }}
+                              className="w-16 p-1 text-xs border border-slate-300 rounded-lg text-center font-bold tabular-nums"
                             />
                           </div>
 
@@ -1687,7 +2138,8 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* STEP 3: SETTINGS & SAVE */}
           {step === 'settings_save' && (
@@ -2294,10 +2746,143 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
               </div>
             </div>
           )}
+          {/* STEP 4: POST-SAVE QUICK WORKFLOW */}
+          {step === 'saved_actions' && savedExamResult && (
+            <div className="max-w-2xl mx-auto py-4 space-y-5">
+              <div className="p-5 rounded-3xl bg-emerald-50 border border-emerald-200 flex items-start gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-base font-extrabold text-emerald-950">
+                    {isEditing ? 'Đã cập nhật đề thi thành công!' : 'Đã tạo và lưu đề thi mới thành công!'}
+                  </h4>
+                  <p className="text-xs text-emerald-900">
+                    Đề thi: <strong>{savedExamResult.title}</strong> · {savedExamResult.questionCount} câu ·{' '}
+                    {savedExamResult.isPublished ? 'Đang mở thi' : 'Bản nháp'}
+                  </p>
+                  {savedExamResult.missingKeyCount > 0 && (
+                    <p className="text-xs font-semibold text-amber-800 bg-amber-100 px-2.5 py-1 rounded-lg inline-block mt-1">
+                      Lưu ý: Còn {savedExamResult.missingKeyCount} câu chưa gắn đáp án chuẩn (đang lưu ở chế độ nháp).
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-700">
+                  Chọn thao tác tiếp theo với đề thi vừa lưu:
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAction) onQuickAction('create_codes', savedExamResult.examId);
+                      else onClose();
+                    }}
+                    className="p-3.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <Shuffle className="w-5 h-5 text-indigo-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-indigo-950 block">Tạo mã đề hoán vị</span>
+                      <span className="text-[11px] text-indigo-700">Sinh nhiều mã đề 101, 102, 103, 104...</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAction) onQuickAction('view_answers', savedExamResult.examId);
+                      else onClose();
+                    }}
+                    className="p-3.5 rounded-2xl border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <ClipboardCheck className="w-5 h-5 text-teal-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-teal-950 block">Tạo &amp; Xem đáp án</span>
+                      <span className="text-[11px] text-teal-700">Xem bảng ma trận đáp án và xuất Word/PDF</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAction) onQuickAction('create_omr', savedExamResult.examId);
+                      else onClose();
+                    }}
+                    className="p-3.5 rounded-2xl border border-sky-200 bg-sky-50/70 hover:bg-sky-100 text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <CheckSquare className="w-5 h-5 text-sky-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-sky-950 block">Tạo phiếu trả lời OMR</span>
+                      <span className="text-[11px] text-sky-700">Mở xưởng thiết kế &amp; in phiếu OMR khớp đề</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAction) onQuickAction('print_exam', savedExamResult.examId);
+                      else onClose();
+                    }}
+                    className="p-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <Printer className="w-5 h-5 text-slate-700 shrink-0" />
+                    <div>
+                      <span className="font-bold text-slate-900 block">In đề thi chuẩn A4</span>
+                      <span className="text-[11px] text-slate-500">In hoặc xuất PDF / Word đề phát học sinh</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAction) onQuickAction('print_answers', savedExamResult.examId);
+                      else onClose();
+                    }}
+                    className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <FileText className="w-5 h-5 text-amber-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-amber-950 block">In đáp án riêng</span>
+                      <span className="text-[11px] text-amber-700">Bảng đáp án theo từng mã đề để chấm bài</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onQuickAction) onQuickAction('print_exam_with_omr', savedExamResult.examId);
+                      else onClose();
+                    }}
+                    className="p-3.5 rounded-2xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <Layers className="w-5 h-5 text-emerald-700 shrink-0" />
+                    <div>
+                      <span className="font-bold text-emerald-950 block">In đề thi kèm phiếu trả lời OMR</span>
+                      <span className="text-[11px] text-emerald-700">Gộp Đề thi + Phiếu OMR trang cuối (1:1 A4)</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}
         <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+          {step === 'saved_actions' ? (
+            <div className="w-full flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-5 py-2.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-xl cursor-pointer"
+              >
+                Hoàn tất &amp; Đóng
+              </button>
+            </div>
+          ) : (
+          <>
           <button
             onClick={() => {
               if (step === 'settings_save') setStep('preview_edit');
@@ -2325,7 +2910,7 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                 onClick={() => setStep('settings_save')}
                 className="px-5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer"
               >
-                Cấu hình & Lưu
+                Cấu hình &amp; Lưu
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
@@ -2356,6 +2941,8 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
         {/* AI Exam Review & Reminder Modal */}
         {showAiReviewModal && aiReviewResult && (

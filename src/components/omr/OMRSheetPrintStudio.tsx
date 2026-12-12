@@ -10,11 +10,17 @@ import {
   ChevronLeft,
   ChevronRight,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  ShieldCheck,
+  Lock,
+  Copy,
+  Library,
+  Palette
 } from 'lucide-react';
 import { SchoolClass, PlickersStudent } from '../../types';
 import {
   OMRPart2ScoringMode,
+  OMRSheetColorTheme,
   OMRSheetFontFamily,
   OMRSheetLayoutConfig,
   OMRTemplateConfig,
@@ -22,18 +28,28 @@ import {
 import { OMRSheetPrefill, OMRSheetSvg } from './OMRSheetSvg';
 import { getPlickersStudents } from '../../services/db';
 import { exportOMRSheetToDocx, exportOMRSheetToPdf } from '../../utils/omrSheetExportUtils';
+import {
+  generateOMRSheetGeometry,
+  validateOMRFiducialSafety,
+} from '../../utils/omrSheetSpec';
+import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
 
 interface OMRSheetPrintStudioProps {
   template: OMRTemplateConfig;
   onUpdateTemplate: (next: OMRTemplateConfig) => void;
+  onCloneAsCustom?: () => void;
+  onOpenLibrary?: () => void;
   classes: SchoolClass[];
 }
 
 export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
   template,
   onUpdateTemplate,
+  onCloneAsCustom,
+  onOpenLibrary,
   classes,
 }) => {
+  const schoolCfg = getCachedSchoolConfig();
   const [printMode, setPrintMode] = useState<'blank' | 'class_batch'>('blank');
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.name || '');
   const [classStudents, setClassStudents] = useState<PlickersStudent[]>([]);
@@ -152,6 +168,40 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
 
   const layoutCfg: OMRSheetLayoutConfig = template.sheetLayout || {};
   const paperSize: 'A4' | 'A5' = layoutCfg.paperSize || 'A4';
+  const colorTheme: OMRSheetColorTheme = layoutCfg.colorTheme || 'black';
+  const fiducialInsetMm = layoutCfg.fiducialInsetMm ?? 5.5;
+  const showPrintSafeGuide = Boolean(layoutCfg.showPrintSafeGuide);
+  const isOfficialLocked = Boolean(template.isOfficialReference);
+
+  const liveGeometry = React.useMemo(
+    () =>
+      generateOMRSheetGeometry({
+        sbdDigits: template.sbdDigits,
+        examCodeDigits: template.examCodeDigits,
+        part1Count: template.part1Count,
+        part2Count: template.part2Count,
+        includePart3Essay: template.includePart3Essay,
+        schemaVersion: template.schemaVersion,
+        part3ShortCount: template.part3ShortCount,
+        sheetLayout: template.sheetLayout,
+      }),
+    [
+      template.sbdDigits,
+      template.examCodeDigits,
+      template.part1Count,
+      template.part2Count,
+      template.includePart3Essay,
+      template.schemaVersion,
+      template.part3ShortCount,
+      template.sheetLayout,
+    ]
+  );
+
+  const fiducialSafety = React.useMemo(
+    () => validateOMRFiducialSafety(liveGeometry, template),
+    [liveGeometry, template]
+  );
+
   const layoutStyle: 'minimal' | 'standard' =
     layoutCfg.style || (template.schemaVersion === 2 || (template.part3ShortCount || 0) > 0 ? 'minimal' : 'standard');
   const showScoreBox =
@@ -197,11 +247,51 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
           <div>
             <h3 className="text-base font-bold text-slate-900">Thiết kế Phiếu Trả Lời Thông Minh</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tự co giãn theo số câu, hỗ trợ Trả lời ngắn và khổ {paperSize}
+              Phiên bản {template.templateVersion || 1} (tọa độ v{template.coordinateVersion || 2}) · Khổ {paperSize}
             </p>
           </div>
-          <Sliders className="w-5 h-5 text-emerald-600 shrink-0" />
+          <div className="flex items-center gap-1.5">
+            {onOpenLibrary && (
+              <button
+                type="button"
+                onClick={onOpenLibrary}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                title="Chọn mẫu từ Thư viện OMR 2026"
+              >
+                <Library className="w-3.5 h-3.5" />
+                <span>Thư viện</span>
+              </button>
+            )}
+            <Sliders className="w-5 h-5 text-emerald-600 shrink-0" />
+          </div>
         </div>
+
+        {/* Official Reference Lock Banner */}
+        {isOfficialLocked && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+            <div className="flex items-start gap-2">
+              <Lock className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+              <div className="text-xs text-rose-900 space-y-1">
+                <p className="font-bold">
+                  Mẫu tham khảo chuẩn THPT 2026 (CV 1257/BGDĐT-QLCL) — Khóa cấu trúc
+                </p>
+                <p className="text-[11px] text-rose-800 leading-relaxed">
+                  Bảo toàn nguyên bản 40 câu P.I + 8 câu Đ/S P.II + 6 câu TL ngắn P.III, 2 màu đen-đỏ, khổ 205–210 × 295–297 mm, định lượng 100–120 g/m². Để thay đổi số câu hoặc bố cục, hãy nhân bản sang mẫu tùy chỉnh.
+                </p>
+              </div>
+            </div>
+            {onCloneAsCustom && (
+              <button
+                type="button"
+                onClick={onCloneAsCustom}
+                className="w-full py-2 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Nhân bản thành mẫu tùy chỉnh để sửa</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* School & Title */}
         <div className="space-y-3">
@@ -214,7 +304,7 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
               value={template.schoolName}
               onChange={(e) => updateField('schoolName', e.target.value)}
               className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              placeholder="Ví dụ: Trường THCS Nguyễn Văn Trỗi"
+              placeholder={schoolCfg.schoolName}
             />
           </div>
 
@@ -267,7 +357,7 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
         </div>
 
         {/* Question Counts */}
-        <div className="pt-3 border-t border-slate-100 space-y-4">
+        <fieldset disabled={isOfficialLocked} className={`pt-3 border-t border-slate-100 space-y-4 ${isOfficialLocked ? 'opacity-65' : ''}`}>
           {/* Phần I */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -611,6 +701,103 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
               </label>
             </div>
           </div>
+        </fieldset>
+
+        {/* Color Theme & Fiducial Safety Margin (>= 4.5mm) — Preview/Safe-guide always usable */}
+        <div className="pt-3 border-t border-slate-100 space-y-3 bg-slate-50/80 p-3 rounded-xl border border-slate-200/80">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-rose-600" />
+              <span>Hệ màu &amp; Định vị mép giấy (≥ 4,5 mm)</span>
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 ${
+                fiducialSafety.isSafe
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : 'bg-rose-100 text-rose-800'
+              }`}
+            >
+              <ShieldCheck className="w-3 h-3" />
+              <span>Cách mép {fiducialSafety.edgeClearanceMm} mm</span>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5 text-xs">
+            <button
+              type="button"
+              disabled={isOfficialLocked}
+              onClick={() => updateLayoutField('colorTheme', 'black')}
+              className={`py-1.5 px-2.5 rounded-lg font-semibold cursor-pointer border text-left transition-colors ${
+                colorTheme === 'black'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200'
+              } disabled:opacity-60`}
+            >
+              Đen chuẩn (tiết kiệm mực)
+            </button>
+            <button
+              type="button"
+              disabled={isOfficialLocked}
+              onClick={() => updateLayoutField('colorTheme', 'black_red')}
+              className={`py-1.5 px-2.5 rounded-lg font-semibold cursor-pointer border text-left transition-colors ${
+                colorTheme === 'black_red'
+                  ? 'bg-rose-700 text-white border-rose-700'
+                  : 'bg-white text-rose-800 border-rose-200'
+              } disabled:opacity-60`}
+            >
+              Đen &amp; Đỏ (Chuẩn 2026)
+            </button>
+          </div>
+
+          <div className="space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-700 font-medium">Lùi dấu định vị từ mép giấy:</span>
+              <span className="font-bold text-slate-900 tabular-nums">{fiducialInsetMm.toFixed(1)} mm</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={4.5}
+                max={12.0}
+                step={0.5}
+                value={fiducialInsetMm}
+                onChange={(e) => updateLayoutField('fiducialInsetMm', Number(e.target.value))}
+                className="flex-1 accent-emerald-600 cursor-pointer"
+              />
+              {[5.0, 6.5, 8.5].map((presetMm) => (
+                <button
+                  key={presetMm}
+                  type="button"
+                  onClick={() => updateLayoutField('fiducialInsetMm', presetMm)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer border ${
+                    Math.abs(fiducialInsetMm - presetMm) < 0.25
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {presetMm}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-[11px] cursor-pointer text-slate-700 font-medium">
+            <input
+              type="checkbox"
+              checked={showPrintSafeGuide}
+              onChange={(e) => updateLayoutField('showPrintSafeGuide', e.target.checked)}
+              className="accent-emerald-600"
+            />
+            <span>Hiển thị khung ranh giới an toàn 4,5 mm khi xem trước</span>
+          </label>
+
+          {fiducialSafety.warnings.length > 0 && (
+            <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px] space-y-1">
+              {fiducialSafety.warnings.map((w, i) => (
+                <p key={i}>• {w}</p>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Batch Print Options */}

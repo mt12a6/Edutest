@@ -4,6 +4,7 @@ export type OMRSubKey = 'a' | 'b' | 'c' | 'd';
 
 export type OMRPart2ScoringMode = 'moet_2025' | 'equal';
 export type OMRSheetFontFamily = 'Arial' | 'Times New Roman';
+export type OMRSheetColorTheme = 'black' | 'black_red';
 
 export type OMRShortAnswerDataType = 'integer' | 'negative' | 'decimal' | 'short_text' | 'pattern';
 export type OMRShortAnswerScoringMode = 'exact_key' | 'acceptable_list' | 'numeric_tolerance' | 'manual';
@@ -18,6 +19,15 @@ export interface OMRShortAnswerKey {
   points?: number;
 }
 
+export type OMRTemplatePresetId =
+  | 'mc_only'
+  | 'mc_tf'
+  | 'mc_short'
+  | 'combined_3parts'
+  | 'official_thpt_2026'
+  | 'edutest_primary_thcs'
+  | 'custom';
+
 export interface OMRSheetLayoutConfig {
   paperSize?: 'A4' | 'A5';
   style?: 'minimal' | 'standard';
@@ -28,6 +38,16 @@ export interface OMRSheetLayoutConfig {
   showScoreBox?: boolean;
   showSignature?: boolean;
   showBubbleGuide?: boolean;
+  /** Minimum outer edge clearance (mm) from paper edge to fiducial outer border. Must be >= 4.5mm (default 5.5mm). */
+  fiducialInsetMm?: number;
+  /** Fiducial outer square size in mm (default 8.4mm = ~40px on canonical 1000x1414 A4 canvas). */
+  fiducialSizeMm?: number;
+  /** Standard black-only or Official 2026 two-color black & red theme */
+  colorTheme?: OMRSheetColorTheme;
+  /** Paper physical spec annotation rendered on official/printed templates */
+  paperSpecNote?: string;
+  /** Preview-only visual print safety margin overlay */
+  showPrintSafeGuide?: boolean;
 }
 
 export interface OMRKeyVariant {
@@ -40,6 +60,11 @@ export interface OMRKeyVariant {
 export interface OMRTemplateConfig {
   id: string;
   schemaVersion?: 1 | 2;
+  templatePresetId?: OMRTemplatePresetId;
+  isOfficialReference?: boolean;
+  templateVersion?: string;
+  coordinateVersion?: string;
+  versionNote?: string;
   title: string;
   schoolName: string;
   subjectName: string;

@@ -177,10 +177,10 @@ app.post('/api/verify-exam-access', (req, res) => {
   });
 });
 
-// AI Exam Parser using Gemini 3.8 Flash (Multimodal: PDF and text)
+// AI Exam Parser using Gemini 4 Hydrogen (Multimodal: PDF, scanned page images, and text)
 app.post('/api/parse-exam', async (req, res) => {
   try {
-    const { fileBase64, fileName, mimeType, rawText } = req.body;
+    const { fileBase64, fileName, mimeType, rawText, pageImagesBase64 } = req.body || {};
     const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
@@ -190,29 +190,42 @@ app.post('/api/parse-exam', async (req, res) => {
       });
     }
 
-    const ai = new GoogleGenAI();
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build'
+        }
+      }
+    });
 
-    const systemPrompt = `Bạn là trợ lý chuyên gia sư phạm Việt Nam, có năng lực bóc tách và số hóa đề thi (Toán, Tin học, Khoa học tự nhiên, v.v.) từ tài liệu PDF hoặc văn bản Word.
-Nhiệm vụ của bạn:
-1. Đọc kỹ nội dung tệp đề thi được cung cấp.
-2. Tự động chuẩn hóa TẤT CẢ các công thức toán học, biểu thức, phương trình, số mũ, phân số, căn thức, ký hiệu tập hợp, hình học thành mã LaTeX chuẩn ($...$ cho inline và $$...$$ cho display) để hiển thị qua KaTeX. Ví dụ: $x^2 - 4x + 3 = 0$, $\\frac{a}{b}$, $\\sqrt{x^2+1}$, $\\Delta ABC$, $\\forall x \\in \\mathbb{R}$.
-3. Bóc tách từng câu hỏi theo đúng định dạng JSON:
+    const systemPrompt = `Bạn là trợ lý chuyên gia sư phạm Việt Nam, có năng lực bóc tách, OCR ảnh/PDF scan và số hóa đề thi (Toán, Tin học, Khoa học tự nhiên, Văn, Tiếng Anh, Lịch sử, Địa lý...) từ tài liệu PDF, ảnh chụp trang đề hoặc văn bản Word.
+
+NGUYÊN TẮC BẮT BUỘC (TUYỆT ĐỐI KHÔNG VI PHẠM):
+1. CHỈ ĐỌC VÀ TRÍCH XUẤT NỘI DUNG THỰC TẾ CÓ TRONG TÀI LIỆU.
+2. KHÔNG TỰ SUY ĐOÁN ĐÁP ÁN KHI TÀI LIỆU KHÔNG GHI RÕ:
+   - Nếu câu trắc nghiệm A/B/C/D không có dấu hiệu đánh dấu đáp án đúng (in đậm, gạch chân, dấu *, [x], bảng đáp án cuối đề...), BẮT BUỘC đặt "correctOption": null và "missingAnswerWarning": true. Tuyệt đối KHÔNG tự chọn bừa "A".
+   - Nếu câu Đúng/Sai không ghi rõ Đ/S cho từng ý, đặt "missingAnswerWarning": true.
+   - Nếu câu trả lời ngắn không có đáp số trong đề/bảng đáp án, đặt "acceptableAnswers": [] và "missingAnswerWarning": true.
+3. Tự động chuẩn hóa TẤT CẢ các công thức toán học, biểu thức, phương trình, số mũ, phân số, căn thức, ký hiệu tập hợp, hình học thành mã LaTeX chuẩn ($...$ cho inline và $$...$$ cho display) để hiển thị qua KaTeX.
+4. Bóc tách từng câu hỏi theo đúng định dạng JSON:
    - questionNumber: số thứ tự câu (1, 2, 3...)
    - type: "multiple_choice" | "true_false" | "fill_blank" | "essay"
    - prompt: Nội dung câu hỏi (chứa công thức LaTeX $...$, không chứa các phương án A, B, C, D)
-   - options: Nếu là multiple_choice thì là object { A: "...", B: "...", C: "...", D: "..." } (chứa công thức LaTeX)
-   - correctOption: "A" | "B" | "C" | "D" (nếu xác định được từ bảng đáp án hoặc dấu hiệu trong đề)
+   - options: Nếu là multiple_choice thì là object { A: "...", B: "...", C: "...", D: "..." }
+   - correctOption: "A" | "B" | "C" | "D" | null
    - subQuestions: Nếu là true_false thì là mảng 4 ý [{ key: "a", text: "...", correct: boolean }, ...]
-   - acceptableAnswers: Nếu là fill_blank thì là mảng đáp số chấp nhận được, ví dụ ["3.5", "7/2"]
-   - explanation: Lời giải chi tiết / hướng dẫn giải (chứa công thức LaTeX $...$)
-   - points: Điểm số cho câu (mặc định 1)
-   - hasDiagram: true nếu câu hỏi này có hình vẽ/hình học/đồ thị trong đề gốc
-4. Phát hiện tiêu đề đề thi (title), môn học (subject: "Toán", "Tin học", ...), khối lớp (grade: "6", "7", "8", "9", "10", "11", "12").
+   - acceptableAnswers: Nếu là fill_blank thì là mảng đáp số chấp nhận được (rỗng [] nếu không có trong nguồn)
+   - explanation: Lời giải chi tiết / hướng dẫn giải (nếu có trong nguồn, không có thì để "")
+   - points: Điểm số ghi trong đề (nếu không ghi thì trả về null để hệ thống áp dụng mặc định)
+   - missingAnswerWarning: boolean (true nếu chưa có đáp án trong tài liệu)
+   - hasDiagram: boolean (true nếu câu hỏi có hình vẽ/hình học/đồ thị trong đề gốc)
+5. Phát hiện tiêu đề đề thi (title), môn học (subject), khối lớp (grade).
 
-Trả về ĐÚNG định dạng JSON sau:
+Trả về ĐÚNG định dạng JSON:
 {
   "title": "Tên đề thi",
-  "grade": "6",
+  "grade": "9",
   "subject": "Toán",
   "questions": [
     {
@@ -220,35 +233,50 @@ Trả về ĐÚNG định dạng JSON sau:
       "type": "multiple_choice",
       "prompt": "...",
       "options": { "A": "...", "B": "...", "C": "...", "D": "..." },
-      "correctOption": "A",
-      "explanation": "...",
-      "points": 1,
+      "correctOption": null,
+      "missingAnswerWarning": true,
+      "explanation": "",
+      "points": null,
       "hasDiagram": false
     }
   ]
 }`;
 
     const contents: any[] = [];
-    if (fileBase64 && mimeType === 'application/pdf') {
+    if (Array.isArray(pageImagesBase64) && pageImagesBase64.length > 0) {
+      pageImagesBase64.slice(0, 14).forEach((imgB64: string) => {
+        const clean = imgB64.includes(',') ? imgB64.split(',')[1] : imgB64;
+        contents.push({
+          inlineData: {
+            mimeType: 'image/jpeg',
+            data: clean
+          }
+        });
+      });
+      contents.push({
+        text: `Hãy OCR và bóc tách chính xác toàn bộ câu hỏi từ ${Math.min(14, pageImagesBase64.length)} trang ảnh scan đề thi "${fileName || 'PDF Scan'}" theo đúng schema JSON. Tuyệt đối không tự bịa đáp án nếu trang ảnh không có bảng đáp án.`
+      });
+    } else if (fileBase64 && mimeType === 'application/pdf') {
+      const clean = fileBase64.includes(',') ? fileBase64.split(',')[1] : fileBase64;
       contents.push({
         inlineData: {
           mimeType: 'application/pdf',
-          data: fileBase64
+          data: clean
         }
       });
       contents.push({
-        text: 'Hãy bóc tách toàn bộ đề thi từ file PDF này sang định dạng JSON theo đúng yêu cầu.'
+        text: `Hãy bóc tách toàn bộ đề thi từ file PDF "${fileName || 'exam.pdf'}" sang định dạng JSON theo đúng yêu cầu. Tuyệt đối không tự đoán đáp án nếu đề không kèm bảng đáp án.`
       });
     } else if (rawText) {
       contents.push({
-        text: `Dưới đây là văn bản đề thi cần bóc tách và chuẩn hóa công thức toán sang LaTeX:\n\n${rawText}`
+        text: `Dưới đây là văn bản đề thi cần bóc tách và chuẩn hóa công thức toán sang LaTeX (không tự đoán đáp án nếu thiếu):\n\n${String(rawText).slice(0, 90000)}`
       });
     } else {
-      return res.status(400).json({ success: false, error: 'Thiếu dữ liệu tệp (fileBase64 hoặc rawText).' });
+      return res.status(400).json({ success: false, error: 'Thiếu dữ liệu tệp (fileBase64, pageImagesBase64 hoặc rawText).' });
     }
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents,
       config: {
         systemInstruction: systemPrompt,
@@ -268,6 +296,267 @@ Trả về ĐÚNG định dạng JSON sau:
     return res.status(500).json({
       success: false,
       error: err?.message || 'Lỗi xử lý AI bóc tách đề thi.'
+    });
+  }
+});
+
+/**
+ * SSRF guard for public URL import
+ */
+function isForbiddenImportHost(hostname: string): boolean {
+  const h = (hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (
+    h === 'localhost' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h === '::1' ||
+    h.startsWith('fe80:') ||
+    h.startsWith('fc') ||
+    h.startsWith('fd')
+  ) {
+    return true;
+  }
+  const ipv4Match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<\/(p|div|li|tr|h[1-6]|br)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Server-side Link & Google Drive / Google Docs Exam Importer
+ * Supports direct .docx/.pdf URLs, Google Docs export links, Google Drive files (public or OAuth Bearer), and web pages.
+ */
+app.post('/api/import-from-url', async (req, res) => {
+  try {
+    const rawUrl = String(req.body?.url || '').trim();
+    const googleAccessToken = typeof req.body?.googleAccessToken === 'string'
+      ? req.body.googleAccessToken.trim()
+      : '';
+
+    if (!rawUrl) {
+      return res.status(400).json({ success: false, error: 'Vui lòng nhập đường link đề thi cần tải.' });
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ success: false, error: 'Đường link không hợp lệ. Vui lòng nhập URL bắt đầu bằng https://.' });
+    }
+
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      return res.status(400).json({ success: false, error: 'Chỉ hỗ trợ đường link HTTP hoặc HTTPS.' });
+    }
+
+    if (isForbiddenImportHost(parsedUrl.hostname)) {
+      return res.status(400).json({ success: false, error: 'Không được phép truy cập địa chỉ mạng nội bộ.' });
+    }
+
+    // Resolve Google Docs / Google Drive URLs
+    let targetUrl = parsedUrl.toString();
+    let suggestedName = decodeURIComponent(parsedUrl.pathname.split('/').pop() || 'De_thi_tu_link');
+    const headers: Record<string, string> = {
+      'User-Agent': 'EduTest-ExamImporter/1.0'
+    };
+    let isGoogleDriveApi = false;
+
+    const gDocMatch = rawUrl.match(/docs\.google\.com\/document\/d\/([a-zA-Z0-9_-]+)/i);
+    const gDriveFileMatch =
+      rawUrl.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i) ||
+      rawUrl.match(/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/i) ||
+      rawUrl.match(/drive\.google\.com\/uc\?(?:.*&)?id=([a-zA-Z0-9_-]+)/i);
+
+    if (gDocMatch) {
+      const docId = gDocMatch[1];
+      targetUrl = `https://docs.google.com/document/d/${docId}/export?format=docx`;
+      suggestedName = `GoogleDoc_${docId.slice(0, 8)}.docx`;
+      if (googleAccessToken) {
+        headers['Authorization'] = `Bearer ${googleAccessToken}`;
+      }
+    } else if (gDriveFileMatch) {
+      const fileId = gDriveFileMatch[1];
+      if (googleAccessToken) {
+        targetUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
+        headers['Authorization'] = `Bearer ${googleAccessToken}`;
+        isGoogleDriveApi = true;
+      } else {
+        targetUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
+      }
+      suggestedName = `Drive_${fileId.slice(0, 8)}`;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    let response: Response;
+    try {
+      response = await fetch(targetUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'follow',
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return res.status(403).json({
+        success: false,
+        requiresGoogleAuth: Boolean(gDocMatch || gDriveFileMatch),
+        error: Boolean(gDocMatch || gDriveFileMatch)
+          ? 'Link Google Drive / Docs đang đặt chế độ riêng tư. Hãy bật chia sẻ công khai ("Bất kỳ ai có đường liên kết") hoặc bấm nút "Kết nối Google Drive" rồi thử lại.'
+          : 'Đường link yêu cầu quyền truy cập (403/401). Không thể tải tự động.'
+      });
+    }
+
+    if (!response.ok) {
+      return res.status(400).json({
+        success: false,
+        error: `Không tải được nội dung từ đường link (Mã HTTP ${response.status}). Hãy kiểm tra link còn hoạt động hay không.`
+      });
+    }
+
+    const finalUrl = response.url || targetUrl;
+    if (new URL(finalUrl).hostname.includes('accounts.google.com')) {
+      return res.status(403).json({
+        success: false,
+        requiresGoogleAuth: true,
+        error: 'Link Google Drive / Docs yêu cầu đăng nhập. Vui lòng bật quyền xem công khai hoặc kết nối tài khoản Google Drive.'
+      });
+    }
+
+    const contentDisposition = response.headers.get('content-disposition') || '';
+    const fnMatch = contentDisposition.match(/filename\*?=(?:UTF-8'')?["']?([^"';\r\n]+)["']?/i);
+    if (fnMatch && fnMatch[1]) {
+      suggestedName = decodeURIComponent(fnMatch[1].trim());
+    }
+
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength > 25 * 1024 * 1024) {
+      return res.status(413).json({
+        success: false,
+        error: 'Tệp từ link vượt quá giới hạn 25 MB.'
+      });
+    }
+    if (arrayBuffer.byteLength === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Nội dung trả về từ đường link trống.'
+      });
+    }
+
+    const buffer = Buffer.from(arrayBuffer);
+    const isPdfSignature = buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    const isZipSignature = buffer[0] === 0x50 && buffer[1] === 0x4b; // .docx is zip
+    const lowerName = suggestedName.toLowerCase();
+
+    if (
+      contentType.includes('application/pdf') ||
+      lowerName.endsWith('.pdf') ||
+      isPdfSignature
+    ) {
+      const finalFileName = lowerName.endsWith('.pdf') ? suggestedName : `${suggestedName}.pdf`;
+      return res.json({
+        success: true,
+        kind: 'pdf',
+        fileName: finalFileName,
+        base64: buffer.toString('base64')
+      });
+    }
+
+    if (
+      contentType.includes('officedocument.wordprocessingml') ||
+      lowerName.endsWith('.docx') ||
+      (isZipSignature && !contentType.includes('text/html'))
+    ) {
+      const finalFileName = lowerName.endsWith('.docx') ? suggestedName : `${suggestedName}.docx`;
+      return res.json({
+        success: true,
+        kind: 'docx',
+        fileName: finalFileName,
+        base64: buffer.toString('base64')
+      });
+    }
+
+    // HTML / plain text / Drive virus-scan interstitial detection
+    const rawStr = buffer.toString('utf8');
+    if (
+      !isGoogleDriveApi &&
+      gDriveFileMatch &&
+      (rawStr.includes('accounts.google.com') || rawStr.includes('ServiceLogin') || rawStr.includes('Access denied'))
+    ) {
+      return res.status(403).json({
+        success: false,
+        requiresGoogleAuth: true,
+        error: 'File Google Drive chưa được mở quyền xem công khai hoặc yêu cầu đăng nhập Google Drive.'
+      });
+    }
+
+    if (contentType.includes('text/html') || rawStr.trim().startsWith('<!DOCTYPE') || rawStr.trim().startsWith('<html')) {
+      const titleMatch = rawStr.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const pageTitle = titleMatch ? htmlToPlainText(titleMatch[1]).slice(0, 120) : suggestedName;
+      const plainText = htmlToPlainText(rawStr);
+      if (!plainText || plainText.length < 25) {
+        return res.status(400).json({
+          success: false,
+          error: 'Trang web không chứa văn bản đề thi đọc được (có thể trang yêu cầu JavaScript hoặc đăng nhập).'
+        });
+      }
+      return res.json({
+        success: true,
+        kind: 'html_text',
+        fileName: suggestedName,
+        title: pageTitle,
+        text: plainText,
+        html: rawStr.slice(0, 120000)
+      });
+    }
+
+    // Plain text / LaTeX / JSON fallback
+    return res.json({
+      success: true,
+      kind: 'html_text',
+      fileName: suggestedName,
+      title: suggestedName.replace(/\.[^/.]+$/, ''),
+      text: rawStr.slice(0, 120000)
+    });
+  } catch (err: any) {
+    console.error('Lỗi /api/import-from-url:', err);
+    if (err?.name === 'AbortError') {
+      return res.status(504).json({
+        success: false,
+        error: 'Quá thời gian chờ tải đường link (25 giây). Vui lòng kiểm tra kết nối hoặc tải tệp trực tiếp.'
+      });
+    }
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Không thể tải dữ liệu từ đường link.'
     });
   }
 });
@@ -333,7 +622,14 @@ app.post('/api/check-exam', async (req, res) => {
       });
     }
 
-    const ai = new GoogleGenAI();
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build'
+        }
+      }
+    });
     const systemPrompt = `Bạn là chuyên gia khảo thí và sư phạm Việt Nam. Hãy rà soát đề thi môn ${subject || 'Toán'} lớp ${grade || '6'} có tiêu đề "${title || 'Đề thi'}".
 Nhiệm vụ:
 1. Kiểm tra tính chính xác của câu hỏi và đáp án đúng.
@@ -359,7 +655,7 @@ Trả về DUY NHẤT một chuỗi JSON theo mẫu sau:
     const promptText = `Dưới đây là danh sách ${questions?.length || 0} câu hỏi trong đề thi cần bạn rà soát kiểm tra:\n\n${JSON.stringify(questions, null, 2)}`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: [{ text: promptText }],
       config: {
         systemInstruction: systemPrompt,
@@ -409,7 +705,14 @@ app.post('/api/grade-essay', async (req, res) => {
       });
     }
 
-    const ai = new GoogleGenAI();
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build'
+        }
+      }
+    });
     const systemPrompt = `Bạn là giáo viên chuyên môn chấm bài thi tự luận.
 Thang điểm tối đa cho câu này: ${maxPoints} điểm.
 Nội dung câu hỏi: ${prompt}
@@ -426,7 +729,7 @@ Trả về DUY NHẤT một chuỗi JSON theo mẫu:
 }`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: [{ text: `Bài làm của học sinh:\n"${studentAnswer}"` }],
       config: {
         systemInstruction: systemPrompt,

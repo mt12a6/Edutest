@@ -320,9 +320,10 @@ function parseFormulaToDocxMath(formula: string): DocxMath {
  */
 export function parseTextToDocxRuns(
   text: string, 
-  options: { size?: number; bold?: boolean; italics?: boolean; color?: string } = {}
+  options: { size?: number; bold?: boolean; italics?: boolean; color?: string; font?: string } = {}
 ): (TextRun | DocxMath)[] {
   if (!text) return [];
+  const runFont = options.font || 'Arial';
 
   const cleaned = stripCommentsAndHtml(text);
 
@@ -364,7 +365,7 @@ export function parseTextToDocxRuns(
           bold: options.bold,
           italics: options.italics,
           color: options.color || '0f172a',
-          font: 'Times New Roman'
+          font: runFont
         })
       );
     }

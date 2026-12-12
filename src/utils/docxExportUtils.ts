@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   Document,
   Paragraph,
@@ -10,11 +12,17 @@ import {
   BorderStyle,
   HeadingLevel,
   Packer,
-  PageBreak
+  PageBreak,
+  ImageRun,
 } from 'docx';
 import { Exam, Question } from '../types';
+import { OMRTemplateConfig } from '../types/omr';
 import { getQuestionFourSection } from './grading';
-import { parseTextToDocxRuns, stripCommentsAndHtml, latexToUnicodeMath } from './mathConverter';
+import { parseTextToDocxRuns, stripCommentsAndHtml } from './mathConverter';
+import { getCachedSchoolConfig, getDefaultPointsForQuestionType } from '../services/schoolSettingsService';
+import { OMRSheetSvg } from '../components/omr/OMRSheetSvg';
+import { renderSvgMarkupToPngDataUrl } from './omrSheetExportUtils';
+import { createDefaultOMRTemplate } from './omrSheetSpec';
 
 export type WordExportMode = 
   | 'exam_only'              // 1. Xuất đề thi không có đáp án
@@ -27,19 +35,33 @@ export interface WordExportOptions {
   schoolName?: string;
   departmentName?: string;
   fontSize?: number; // default 21 (10.5pt) or 22 (11pt)
-  fontFamily?: string;
+  fontFamily?: 'Arial' | 'Times New Roman' | string;
   includeStudentBox?: boolean;
+  examCode?: string;
+  includeOMRSheet?: boolean;
+  omrTemplate?: OMRTemplateConfig;
+  preFillExamCodeBubbles?: boolean;
+}
+
+function dataUrlToUint8ArrayDocx(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.split(',')[1] || '';
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
 }
 
 /**
- * Exports exam to native Microsoft Word (.docx) document with Office Math (OMML) support
+ * Builds native Microsoft Word (.docx) Blob for exam / keys / optional OMR sheet
  */
-export async function exportExamToWord(
+export async function buildExamWordDocumentBlob(
   exam: Exam,
   questions: Question[],
   mode: WordExportMode | 'exam' | 'answers' | 'full' = 'exam_only',
   options: WordExportOptions = {}
-): Promise<void> {
+): Promise<{ blob: Blob; fileName: string }> {
   // Normalize legacy mode arguments
   let normalizedMode: WordExportMode = 'exam_only';
   if (mode === 'exam' || mode === 'exam_only') normalizedMode = 'exam_only';
@@ -47,6 +69,13 @@ export async function exportExamToWord(
   else if (mode === 'full' || mode === 'full_combined') normalizedMode = 'full_combined';
   else if (mode === 'exam_with_key') normalizedMode = 'exam_with_key';
   else if (mode === 'exam_with_explanations') normalizedMode = 'exam_with_explanations';
+
+  const schoolCfg = getCachedSchoolConfig();
+  const resolvedFontRaw = options.fontFamily || schoolCfg.defaultFontFamily || 'Arial';
+  const fontName = resolvedFontRaw === 'Times New Roman' ? 'Times New Roman' : 'Arial';
+  const resolvedSchoolName = (options.schoolName || schoolCfg.schoolName).toUpperCase();
+  const resolvedDepartmentName = (options.departmentName || schoolCfg.departmentName).toUpperCase();
+  const resolvedExamCode = options.examCode || exam.examCode || exam.trialCode || `MĐ-${exam.grade || '10'}1`;
 
   const safeTitle = (exam.title || 'De_thi')
     .replace(/[^a-zA-Z0-9à-ỹÀ-Ỹ\s-_]/g, '')
@@ -63,7 +92,7 @@ export async function exportExamToWord(
 
   // Helper to build a question prompt paragraph with OMML math
   const createPromptParagraph = (qNum: number, promptText: string, points?: number) => {
-    const mathRuns = parseTextToDocxRuns(promptText, { size: baseSize });
+    const mathRuns = parseTextToDocxRuns(promptText, { size: baseSize, font: fontName });
     return new Paragraph({
       children: [
         new TextRun({ 
@@ -71,7 +100,7 @@ export async function exportExamToWord(
           bold: true, 
           size: baseSize, 
           color: '0f172a',
-          font: 'Times New Roman'
+          font: fontName
         }),
         ...mathRuns
       ],
@@ -99,19 +128,19 @@ export async function exportExamToWord(
               children: [
                 new Paragraph({
                   children: [
-                    new TextRun({ text: options.departmentName || 'SỞ GIÁO DỤC VÀ ĐÀO TẠO', bold: true, size: baseSize - 1, font: 'Times New Roman' }),
+                    new TextRun({ text: resolvedDepartmentName, bold: true, size: baseSize - 1, font: fontName }),
                   ],
                   alignment: AlignmentType.CENTER
                 }),
                 new Paragraph({
                   children: [
-                    new TextRun({ text: options.schoolName || 'TRƯỜNG THCS & THPT EDUTEST', bold: true, size: baseSize, font: 'Times New Roman' }),
+                    new TextRun({ text: resolvedSchoolName, bold: true, size: baseSize, font: fontName }),
                   ],
                   alignment: AlignmentType.CENTER
                 }),
                 new Paragraph({
                   children: [
-                    new TextRun({ text: '---------------------------', size: baseSize - 4, font: 'Times New Roman' }),
+                    new TextRun({ text: '---------------------------', size: baseSize - 4, font: fontName }),
                   ],
                   alignment: AlignmentType.CENTER
                 })
@@ -122,13 +151,13 @@ export async function exportExamToWord(
               children: [
                 new Paragraph({
                   children: [
-                    new TextRun({ text: 'KỲ THI KHẢO SÁT CHẤT LƯỢNG', bold: true, size: baseSize, font: 'Times New Roman' }),
+                    new TextRun({ text: 'KỲ THI KHẢO SÁT CHẤT LƯỢNG', bold: true, size: baseSize, font: fontName }),
                   ],
                   alignment: AlignmentType.CENTER
                 }),
                 new Paragraph({
                   children: [
-                    new TextRun({ text: `MÔN: ${(exam.subjectName || 'CHUNG').toUpperCase()}`, bold: true, size: baseSize, font: 'Times New Roman' }),
+                    new TextRun({ text: `MÔN: ${(exam.subjectName || 'CHUNG').toUpperCase()}`, bold: true, size: baseSize, font: fontName }),
                   ],
                   alignment: AlignmentType.CENTER
                 }),
@@ -138,7 +167,7 @@ export async function exportExamToWord(
                       text: `Khối: ${exam.grade || '10'} - Thời gian: ${exam.durationMinutes || 45} phút`,
                       italics: true,
                       size: baseSize - 2,
-                      font: 'Times New Roman'
+                      font: fontName
                     }),
                   ],
                   alignment: AlignmentType.CENTER
@@ -149,7 +178,7 @@ export async function exportExamToWord(
                       text: `(Không kể thời gian phát đề)`,
                       italics: true,
                       size: baseSize - 4,
-                      font: 'Times New Roman'
+                      font: fontName
                     }),
                   ],
                   alignment: AlignmentType.CENTER
@@ -167,7 +196,7 @@ export async function exportExamToWord(
     children.push(
       new Paragraph({
         children: [
-          new TextRun({ text: exam.title.toUpperCase(), bold: true, size: baseSize + 4, color: '1e3a8a', font: 'Times New Roman' })
+          new TextRun({ text: exam.title.toUpperCase(), bold: true, size: baseSize + 4, color: '1e3a8a', font: fontName })
         ],
         alignment: AlignmentType.CENTER,
         spacing: { before: 240, after: 120 }
@@ -194,13 +223,13 @@ export async function exportExamToWord(
                 children: [
                   new Paragraph({
                     children: [
-                      new TextRun({ text: 'Họ và tên thí sinh: ..........................................................................', size: baseSize - 2, font: 'Times New Roman' }),
+                      new TextRun({ text: 'Họ và tên thí sinh: ..........................................................................', size: baseSize - 2, font: fontName }),
                     ],
                     spacing: { before: 60, after: 60 }
                   }),
                   new Paragraph({
                     children: [
-                      new TextRun({ text: 'Lớp: .................................... Số báo danh: .................................', size: baseSize - 2, font: 'Times New Roman' }),
+                      new TextRun({ text: 'Lớp: .................................... Số báo danh: .................................', size: baseSize - 2, font: fontName }),
                     ],
                     spacing: { before: 60, after: 60 }
                   })
@@ -211,7 +240,7 @@ export async function exportExamToWord(
                 children: [
                   new Paragraph({
                     children: [
-                      new TextRun({ text: 'MÃ ĐỀ THI:', bold: true, size: baseSize - 2, font: 'Times New Roman' }),
+                      new TextRun({ text: 'MÃ ĐỀ THI:', bold: true, size: baseSize - 2, font: fontName }),
                     ],
                     alignment: AlignmentType.CENTER,
                     spacing: { before: 60 }
@@ -219,11 +248,11 @@ export async function exportExamToWord(
                   new Paragraph({
                     children: [
                       new TextRun({
-                        text: exam.examCode || `MĐ-${exam.grade || '10'}1`,
+                        text: resolvedExamCode,
                         bold: true,
                         size: baseSize + 2,
                         color: '0f172a',
-                        font: 'Times New Roman'
+                        font: fontName
                       }),
                     ],
                     alignment: AlignmentType.CENTER,
@@ -250,7 +279,7 @@ export async function exportExamToWord(
               bold: true,
               size: baseSize,
               color: '0f172a',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { before: 200, after: 60 },
@@ -265,7 +294,7 @@ export async function exportExamToWord(
               italics: true,
               size: baseSize - 2,
               color: '475569',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { after: 140 }
@@ -284,7 +313,8 @@ export async function exportExamToWord(
             const optMathRuns = parseTextToDocxRuns(optRaw, { 
               size: baseSize - 1,
               bold: isCorrect,
-              color: isCorrect ? '047857' : '1e293b'
+              color: isCorrect ? '047857' : '1e293b',
+              font: fontName
             });
 
             children.push(
@@ -295,10 +325,10 @@ export async function exportExamToWord(
                     bold: true, 
                     size: baseSize - 1, 
                     color: isCorrect ? '047857' : '0f172a',
-                    font: 'Times New Roman'
+                    font: fontName
                   }),
                   ...optMathRuns,
-                  ...(isCorrect ? [new TextRun({ text: '  ✓ [Đáp án đúng]', bold: true, size: baseSize - 3, color: '047857', italics: true })] : [])
+                  ...(isCorrect ? [new TextRun({ text: '  ✓ [Đáp án đúng]', bold: true, size: baseSize - 3, color: '047857', italics: true, font: fontName })] : [])
                 ],
                 spacing: { after: 40 }
               })
@@ -308,11 +338,11 @@ export async function exportExamToWord(
 
         // Detailed Explanation if requested
         if (normalizedMode === 'exam_with_explanations' && q.explanation) {
-          const expRuns = parseTextToDocxRuns(q.explanation, { size: baseSize - 2, italics: true, color: '0f766e' });
+          const expRuns = parseTextToDocxRuns(q.explanation, { size: baseSize - 2, italics: true, color: '0f766e', font: fontName });
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: '   ➜ Lời giải chi tiết: ', bold: true, size: baseSize - 2, color: '0f766e', font: 'Times New Roman' }),
+                new TextRun({ text: '   ➜ Lời giải chi tiết: ', bold: true, size: baseSize - 2, color: '0f766e', font: fontName }),
                 ...expRuns
               ],
               spacing: { before: 60, after: 100 }
@@ -332,7 +362,7 @@ export async function exportExamToWord(
               bold: true,
               size: baseSize,
               color: '0f172a',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { before: 260, after: 60 },
@@ -347,7 +377,7 @@ export async function exportExamToWord(
               italics: true,
               size: baseSize - 2,
               color: '475569',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { after: 140 }
@@ -361,19 +391,20 @@ export async function exportExamToWord(
         const subList = q.subQuestions || [];
         subList.forEach(sub => {
           const isKeyMode = normalizedMode === 'exam_with_key' || normalizedMode === 'exam_with_explanations';
-          const subMathRuns = parseTextToDocxRuns(sub.text, { size: baseSize - 1 });
+          const subMathRuns = parseTextToDocxRuns(sub.text, { size: baseSize - 1, font: fontName });
 
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: `   ${sub.key}) `, bold: true, size: baseSize - 1, font: 'Times New Roman' }),
+                new TextRun({ text: `   ${sub.key}) `, bold: true, size: baseSize - 1, font: fontName }),
                 ...subMathRuns,
                 ...(isKeyMode ? [
                   new TextRun({ 
                     text: sub.correct ? '  ➜ [ĐÚNG]' : '  ➜ [SAI]', 
                     bold: true, 
                     size: baseSize - 2, 
-                    color: sub.correct ? '047857' : 'b91c1c' 
+                    color: sub.correct ? '047857' : 'b91c1c',
+                    font: fontName
                   })
                 ] : [])
               ],
@@ -384,11 +415,11 @@ export async function exportExamToWord(
 
         // Explanation
         if (normalizedMode === 'exam_with_explanations' && q.explanation) {
-          const expRuns = parseTextToDocxRuns(q.explanation, { size: baseSize - 2, italics: true, color: '0f766e' });
+          const expRuns = parseTextToDocxRuns(q.explanation, { size: baseSize - 2, italics: true, color: '0f766e', font: fontName });
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: '   ➜ Lời giải chi tiết: ', bold: true, size: baseSize - 2, color: '0f766e', font: 'Times New Roman' }),
+                new TextRun({ text: '   ➜ Lời giải chi tiết: ', bold: true, size: baseSize - 2, color: '0f766e', font: fontName }),
                 ...expRuns
               ],
               spacing: { before: 60, after: 100 }
@@ -408,7 +439,7 @@ export async function exportExamToWord(
               bold: true,
               size: baseSize,
               color: '0f172a',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { before: 260, after: 60 },
@@ -423,7 +454,7 @@ export async function exportExamToWord(
               italics: true,
               size: baseSize - 2,
               color: '475569',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { after: 140 }
@@ -439,8 +470,8 @@ export async function exportExamToWord(
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: '   ➜ Đáp án chấp nhận: ', bold: true, size: baseSize - 2, color: '047857', font: 'Times New Roman' }),
-                new TextRun({ text: answers, bold: true, size: baseSize - 1, color: '047857' })
+                new TextRun({ text: '   ➜ Đáp án chấp nhận: ', bold: true, size: baseSize - 2, color: '047857', font: fontName }),
+                new TextRun({ text: answers, bold: true, size: baseSize - 1, color: '047857', font: fontName })
               ],
               spacing: { after: 40 }
             })
@@ -448,11 +479,11 @@ export async function exportExamToWord(
         }
 
         if (normalizedMode === 'exam_with_explanations' && q.explanation) {
-          const expRuns = parseTextToDocxRuns(q.explanation, { size: baseSize - 2, italics: true, color: '0f766e' });
+          const expRuns = parseTextToDocxRuns(q.explanation, { size: baseSize - 2, italics: true, color: '0f766e', font: fontName });
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: '   ➜ Lời giải chi tiết: ', bold: true, size: baseSize - 2, color: '0f766e', font: 'Times New Roman' }),
+                new TextRun({ text: '   ➜ Lời giải chi tiết: ', bold: true, size: baseSize - 2, color: '0f766e', font: fontName }),
                 ...expRuns
               ],
               spacing: { before: 60, after: 100 }
@@ -468,11 +499,11 @@ export async function exportExamToWord(
         new Paragraph({
           children: [
             new TextRun({
-              text: 'PHẦN IV. CÂU HỎI TỰ LUẬN',
+              text: `${part3Questions.length > 0 ? 'PHẦN IV' : 'PHẦN III'}. CÂU HỎI TỰ LUẬN`,
               bold: true,
               size: baseSize,
               color: '0f172a',
-              font: 'Times New Roman'
+              font: fontName
             })
           ],
           spacing: { before: 260, after: 60 },
@@ -482,15 +513,15 @@ export async function exportExamToWord(
 
       part4Questions.forEach((q, idx) => {
         const qNum = idx + 1;
-        children.push(createPromptParagraph(qNum, q.prompt, q.points));
+        children.push(createPromptParagraph(qNum, q.prompt, q.points ?? getDefaultPointsForQuestionType('essay')));
 
         if (normalizedMode === 'exam_with_explanations') {
           if (q.sampleAnswer) {
-            const ansRuns = parseTextToDocxRuns(q.sampleAnswer, { size: baseSize - 2, color: '047857' });
+            const ansRuns = parseTextToDocxRuns(q.sampleAnswer, { size: baseSize - 2, color: '047857', font: fontName });
             children.push(
               new Paragraph({
                 children: [
-                  new TextRun({ text: '   • Hướng dẫn giải mẫu: ', bold: true, size: baseSize - 2, color: '047857', font: 'Times New Roman' }),
+                  new TextRun({ text: '   • Hướng dẫn giải mẫu: ', bold: true, size: baseSize - 2, color: '047857', font: fontName }),
                   ...ansRuns
                 ],
                 spacing: { after: 40 }
@@ -501,8 +532,8 @@ export async function exportExamToWord(
             children.push(
               new Paragraph({
                 children: [
-                  new TextRun({ text: '   • Biểu điểm chi tiết: ', bold: true, size: baseSize - 2, color: '1e3a8a', font: 'Times New Roman' }),
-                  new TextRun({ text: stripCommentsAndHtml(q.rubric), size: baseSize - 2, color: '475569' })
+                  new TextRun({ text: '   • Biểu điểm chi tiết: ', bold: true, size: baseSize - 2, color: '1e3a8a', font: fontName }),
+                  new TextRun({ text: stripCommentsAndHtml(q.rubric), size: baseSize - 2, color: '475569', font: fontName })
                 ],
                 spacing: { after: 60 }
               })
@@ -516,7 +547,7 @@ export async function exportExamToWord(
     children.push(
       new Paragraph({
         children: [
-          new TextRun({ text: '---------- HẾT ----------', bold: true, size: baseSize - 2, font: 'Times New Roman' })
+          new TextRun({ text: '---------- HẾT ----------', bold: true, size: baseSize - 2, font: fontName })
         ],
         alignment: AlignmentType.CENTER,
         spacing: { before: 280, after: 200 }
@@ -534,7 +565,7 @@ export async function exportExamToWord(
     children.push(
       new Paragraph({
         children: [
-          new TextRun({ text: 'BẢNG ĐÁP ÁN VÀ HƯỚNG DẪN CHẤM CHÍNH THỨC', bold: true, size: baseSize + 3, color: '047857', font: 'Times New Roman' })
+          new TextRun({ text: 'BẢNG ĐÁP ÁN VÀ HƯỚNG DẪN CHẤM CHÍNH THỨC', bold: true, size: baseSize + 3, color: '047857', font: fontName })
         ],
         alignment: AlignmentType.CENTER,
         spacing: { before: 160, after: 80 }
@@ -544,7 +575,7 @@ export async function exportExamToWord(
     children.push(
       new Paragraph({
         children: [
-          new TextRun({ text: `ĐỀ THI: ${exam.title.toUpperCase()}`, bold: true, size: baseSize, color: '1e3a8a', font: 'Times New Roman' })
+          new TextRun({ text: `ĐỀ THI: ${exam.title.toUpperCase()}`, bold: true, size: baseSize, color: '1e3a8a', font: fontName })
         ],
         alignment: AlignmentType.CENTER,
         spacing: { after: 180 }
@@ -556,7 +587,7 @@ export async function exportExamToWord(
       children.push(
         new Paragraph({
           children: [
-            new TextRun({ text: '1. BẢNG ĐÁP ÁN PHẦN I (TRẮC NGHIỆM NHIỀU LỰA CHỌN)', bold: true, size: baseSize, color: '1e3a8a', font: 'Times New Roman' })
+            new TextRun({ text: '1. BẢNG ĐÁP ÁN PHẦN I (TRẮC NGHIỆM NHIỀU LỰA CHỌN)', bold: true, size: baseSize, color: '1e3a8a', font: fontName })
           ],
           spacing: { before: 140, after: 80 }
         })
@@ -579,12 +610,12 @@ export async function exportExamToWord(
           })
         );
 
-        // Row 2: Đáp án
+        // Row 2: Đáp án (không tự điền đáp án giả khi chưa thiết lập)
         tableRows.push(
           new TableRow({
             children: chunk.map(q => 
               new TableCell({
-                children: [new Paragraph({ children: [new TextRun({ text: q.correctOption || 'A', bold: true, color: '047857', size: baseSize - 1 })], alignment: AlignmentType.CENTER })],
+                children: [new Paragraph({ children: [new TextRun({ text: q.correctOption || '---', bold: true, color: q.correctOption ? '047857' : '94a3b8', size: baseSize - 1, font: fontName })], alignment: AlignmentType.CENTER })],
                 width: { size: 100 / chunkSize, type: WidthType.PERCENTAGE }
               })
             )
@@ -606,7 +637,7 @@ export async function exportExamToWord(
       children.push(
         new Paragraph({
           children: [
-            new TextRun({ text: '2. BẢNG ĐÁP ÁN PHẦN II (ĐÚNG / SAI)', bold: true, size: baseSize, color: '1e3a8a', font: 'Times New Roman' })
+            new TextRun({ text: '2. BẢNG ĐÁP ÁN PHẦN II (ĐÚNG / SAI)', bold: true, size: baseSize, color: '1e3a8a', font: fontName })
           ],
           spacing: { before: 140, after: 80 }
         })
@@ -658,7 +689,7 @@ export async function exportExamToWord(
       children.push(
         new Paragraph({
           children: [
-            new TextRun({ text: '3. BẢNG ĐÁP ÁN PHẦN III (TRẢ LỜI NGẮN)', bold: true, size: baseSize, color: '1e3a8a', font: 'Times New Roman' })
+            new TextRun({ text: '3. BẢNG ĐÁP ÁN PHẦN III (TRẢ LỜI NGẮN)', bold: true, size: baseSize, color: '1e3a8a', font: fontName })
           ],
           spacing: { before: 140, after: 80 }
         })
@@ -702,7 +733,7 @@ export async function exportExamToWord(
       children.push(
         new Paragraph({
           children: [
-            new TextRun({ text: '4. HƯỚNG DẪN CHẤM PHẦN IV (TỰ LUẬN)', bold: true, size: baseSize, color: '1e3a8a', font: 'Times New Roman' })
+            new TextRun({ text: '4. HƯỚNG DẪN CHẤM PHẦN IV (TỰ LUẬN)', bold: true, size: baseSize, color: '1e3a8a', font: fontName })
           ],
           spacing: { before: 140, after: 80 }
         })
@@ -712,8 +743,8 @@ export async function exportExamToWord(
         children.push(
           new Paragraph({
             children: [
-              new TextRun({ text: `Câu ${idx + 1} (${q.points || 1.5} điểm): `, bold: true, size: baseSize - 1, color: '0f172a', font: 'Times New Roman' }),
-              ...parseTextToDocxRuns(q.prompt, { size: baseSize - 1 })
+              new TextRun({ text: `Câu ${idx + 1} (${q.points ?? getDefaultPointsForQuestionType('essay')} điểm): `, bold: true, size: baseSize - 1, color: '0f172a', font: fontName }),
+              ...parseTextToDocxRuns(q.prompt, { size: baseSize - 1, font: fontName })
             ],
             spacing: { before: 100, after: 40 }
           })
@@ -723,8 +754,8 @@ export async function exportExamToWord(
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: '   • Lời giải mẫu: ', bold: true, size: baseSize - 2, color: '047857', font: 'Times New Roman' }),
-                ...parseTextToDocxRuns(q.sampleAnswer, { size: baseSize - 2, color: '047857' })
+                new TextRun({ text: '   • Lời giải mẫu: ', bold: true, size: baseSize - 2, color: '047857', font: fontName }),
+                ...parseTextToDocxRuns(q.sampleAnswer, { size: baseSize - 2, color: '047857', font: fontName })
               ],
               spacing: { after: 40 }
             })
@@ -735,8 +766,8 @@ export async function exportExamToWord(
           children.push(
             new Paragraph({
               children: [
-                new TextRun({ text: '   • Biểu điểm chi tiết: ', bold: true, size: baseSize - 2, color: '1e3a8a', font: 'Times New Roman' }),
-                new TextRun({ text: stripCommentsAndHtml(q.rubric), size: baseSize - 2, color: '475569' })
+                new TextRun({ text: '   • Biểu điểm chi tiết: ', bold: true, size: baseSize - 2, color: '1e3a8a', font: fontName }),
+                new TextRun({ text: stripCommentsAndHtml(q.rubric), size: baseSize - 2, color: '475569', font: fontName })
               ],
               spacing: { after: 60 }
             })
@@ -746,26 +777,89 @@ export async function exportExamToWord(
     }
   }
 
-  // Build Word document
-  const doc = new Document({
-    sections: [
-      {
-        properties: {
-          page: {
-            margin: {
-              top: 1440, // 1 inch
-              bottom: 1440,
-              left: 1440,
-              right: 1440
-            }
+  const sections: any[] = [
+    {
+      properties: {
+        page: {
+          margin: {
+            top: 1134, // ~20mm
+            bottom: 1134,
+            left: 1134,
+            right: 1134
           }
+        }
+      },
+      children
+    }
+  ];
+
+  // Optional 1:1 trailing A4/A5 OMR Answer Sheet section (zero margins so corner fiducials align strictly)
+  if (options.includeOMRSheet && normalizedMode !== 'answers_only' && typeof document !== 'undefined') {
+    const omrTpl: OMRTemplateConfig = options.omrTemplate || {
+      ...createDefaultOMRTemplate(exam, questions),
+      schoolName: resolvedSchoolName,
+      fontFamily: fontName,
+    };
+    const paperSize = omrTpl.sheetLayout?.paperSize || 'A4';
+    const pxW = paperSize === 'A5' ? 1480 : 2100;
+    const pxH = paperSize === 'A5' ? 2100 : 2970;
+    const pageTransformW = paperSize === 'A5' ? 559 : 794;
+    const pageTransformH = paperSize === 'A5' ? 794 : 1123;
+
+    const svgMarkup = renderToStaticMarkup(
+      React.createElement(OMRSheetSvg, {
+        template: omrTpl,
+        prefill: {
+          examCode: resolvedExamCode.replace(/\D/g, '').slice(-3) || '101',
+          preFillExamCodeBubbles: Boolean(options.preFillExamCodeBubbles ?? true),
         },
-        children
-      }
-    ]
+      })
+    );
+    const pngDataUrl = await renderSvgMarkupToPngDataUrl(svgMarkup, pxW, pxH);
+    const pngBytes = dataUrlToUint8ArrayDocx(pngDataUrl);
+
+    sections.push({
+      properties: {
+        page: {
+          size: {
+            width: paperSize === 'A5' ? 8391 : 11906,
+            height: paperSize === 'A5' ? 11906 : 16838,
+          },
+          margin: { top: 0, bottom: 0, left: 0, right: 0, header: 0, footer: 0 },
+        },
+      },
+      children: [
+        new Paragraph({
+          spacing: { before: 0, after: 0 },
+          children: [
+            new ImageRun({
+              type: 'png',
+              data: pngBytes,
+              transformation: { width: pageTransformW, height: pageTransformH },
+            }),
+          ],
+        }),
+      ],
+    });
+  }
+
+  // Build Word document with consistent Windows/Word Unicode font
+  const doc = new Document({
+    styles: {
+      default: {
+        document: {
+          run: {
+            font: fontName,
+            size: baseSize,
+            color: '0f172a',
+          },
+        },
+      },
+    },
+    sections,
   });
 
-  // Pack to Blob and trigger download
+  // Pack to Blob
   const blob = await Packer.toBlob(doc);
   const fileSuffix = normalizedMode === 'answers_only' 
     ? 'Dap_an' 
@@ -775,15 +869,29 @@ export async function exportExamToWord(
     ? 'De_thi_co_Dap_an'
     : normalizedMode === 'exam_with_explanations'
     ? 'De_thi_kem_Loi_giai'
+    : options.includeOMRSheet
+    ? 'De_thi_kem_Phieu_OMR'
     : 'De_thi';
 
   const fileName = `${fileSuffix}_${safeTitle}_${new Date().toISOString().slice(0, 10)}.docx`;
+  return { blob, fileName };
+}
 
+/**
+ * Exports exam to native Microsoft Word (.docx) document with Office Math (OMML) support
+ */
+export async function exportExamToWord(
+  exam: Exam,
+  questions: Question[],
+  mode: WordExportMode | 'exam' | 'answers' | 'full' = 'exam_only',
+  options: WordExportOptions = {}
+): Promise<void> {
+  const { blob, fileName } = await buildExamWordDocumentBlob(exam, questions, mode, options);
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
   link.download = fileName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(link.href);
+  setTimeout(() => URL.revokeObjectURL(link.href), 1500);
 }

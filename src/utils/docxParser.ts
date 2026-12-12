@@ -1,6 +1,13 @@
 import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ParsedDocxQuestion, QuestionType, TrueFalseItem } from '../types';
 import { normalizeMathFormulas } from './mathFormatter';
+import { getDefaultPointsForQuestionType } from '../services/schoolSettingsService';
+
+if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
 
 export interface ExamParseResult {
   questions: ParsedDocxQuestion[];
@@ -8,6 +15,7 @@ export interface ExamParseResult {
   detectedTitle?: string;
   detectedGrade?: string;
   detectedSubject?: string;
+  sourceMethod?: 'docx' | 'pdf_text' | 'pdf_ai' | 'pdf_ocr' | 'url_html' | 'json' | 'latex';
 }
 
 /**
@@ -164,8 +172,9 @@ export async function parseLatexFile(file: File): Promise<ExamParseResult> {
         prompt: normalizeMathFormulas(promptPart || `Câu ${qNum}`),
         subQuestions,
         explanation: normalizeMathFormulas(explanation),
-        points: 1.0,
-        warnings: []
+        points: getDefaultPointsForQuestionType('true_false'),
+        warnings: subQuestions.length < 4 ? ['Câu Đúng/Sai chưa đủ 4 ý.'] : [],
+        isAmbiguous: subQuestions.length < 4
       });
       return;
     }
@@ -175,14 +184,16 @@ export async function parseLatexFile(file: File): Promise<ExamParseResult> {
     if (shortansMatch) {
       const ansVal = cleanLatexText(shortansMatch[1]);
       const promptPart = cleanLatexText(workBlock.replace(/\\shortans\s*\{[^}]+\}/i, ''));
+      const missingAns = !ansVal;
       questions.push({
         questionNumber: qNum,
         type: 'fill_blank',
         prompt: normalizeMathFormulas(promptPart || `Câu ${qNum}`),
-        acceptableAnswers: [ansVal],
+        acceptableAnswers: ansVal ? [ansVal] : [],
         explanation: normalizeMathFormulas(explanation),
-        points: 0.5,
-        warnings: []
+        points: getDefaultPointsForQuestionType('fill_blank'),
+        isAmbiguous: missingAns,
+        warnings: missingAns ? ['Chưa có đáp số đúng trong đề gốc — cần giáo viên nhập thủ công.'] : []
       });
       return;
     }
@@ -214,8 +225,9 @@ export async function parseLatexFile(file: File): Promise<ExamParseResult> {
         options,
         correctOption: correctOpt,
         explanation: normalizeMathFormulas(explanation),
-        points: 0.25,
-        warnings: !correctOpt ? ['Chưa phát hiện đáp án \\True trong các phương án.'] : []
+        points: getDefaultPointsForQuestionType('multiple_choice'),
+        isAmbiguous: !correctOpt,
+        warnings: !correctOpt ? ['Chưa xác định được đáp án đúng từ tệp LaTeX — cần chọn thủ công.'] : []
       });
       return;
     }
@@ -228,7 +240,7 @@ export async function parseLatexFile(file: File): Promise<ExamParseResult> {
       prompt: normalizeMathFormulas(promptClean || `Câu ${qNum}: Bài tập tự luận`),
       sampleAnswer: explanation ? normalizeMathFormulas(explanation) : undefined,
       explanation: normalizeMathFormulas(explanation),
-      points: 2.0,
+      points: getDefaultPointsForQuestionType('essay'),
       warnings: []
     });
   });
@@ -282,39 +294,57 @@ export async function parseJsonFile(file: File): Promise<ExamParseResult> {
       throw new Error('Tệp JSON không chứa danh sách mảng câu hỏi (thiếu trường "questions").');
     }
 
-    const questions: ParsedDocxQuestion[] = rawList.map((q, idx) => ({
-      questionNumber: q.questionNumber || idx + 1,
-      type: q.type || 'multiple_choice',
-      prompt: q.prompt ? normalizeMathFormulas(q.prompt) : `Câu hỏi ${idx + 1}`,
-      imageUrl: q.imageUrl,
-      options: q.options ? {
-        A: q.options.A !== undefined ? normalizeMathFormulas(String(q.options.A)) : '',
-        B: q.options.B !== undefined ? normalizeMathFormulas(String(q.options.B)) : '',
-        C: q.options.C !== undefined ? normalizeMathFormulas(String(q.options.C)) : '',
-        D: q.options.D !== undefined ? normalizeMathFormulas(String(q.options.D)) : ''
-      } : undefined,
-      optionImages: q.optionImages,
-      correctOption: q.correctOption,
-      subQuestions: q.subQuestions ? q.subQuestions.map((s: any) => ({
-        key: s.key || 'a',
-        text: s.text ? normalizeMathFormulas(String(s.text)) : '',
-        correct: Boolean(s.correct),
-        points: s.points
-      })) : undefined,
-      acceptableAnswers: Array.isArray(q.acceptableAnswers) ? q.acceptableAnswers.map(String) : (q.acceptableAnswer ? [String(q.acceptableAnswer)] : undefined),
-      sampleAnswer: q.sampleAnswer ? normalizeMathFormulas(String(q.sampleAnswer)) : undefined,
-      rubric: q.rubric ? String(q.rubric) : undefined,
-      explanation: q.explanation ? normalizeMathFormulas(String(q.explanation)) : '',
-      points: Number(q.points) || 1,
-      warnings: []
-    }));
+    const questions: ParsedDocxQuestion[] = rawList.map((q, idx) => {
+      const qType: QuestionType = q.type || 'multiple_choice';
+      const correctOption = q.correctOption ? (String(q.correctOption).toUpperCase() as 'A' | 'B' | 'C' | 'D') : undefined;
+      const acceptable = Array.isArray(q.acceptableAnswers)
+        ? q.acceptableAnswers.map(String).filter(Boolean)
+        : q.acceptableAnswer
+        ? [String(q.acceptableAnswer)]
+        : undefined;
+      const warnings: string[] = [];
+      if (qType === 'multiple_choice' && !correctOption) {
+        warnings.push('Chưa có đáp án đúng trong tệp JSON — vui lòng chọn thủ công.');
+      }
+      if (qType === 'fill_blank' && (!acceptable || acceptable.length === 0)) {
+        warnings.push('Chưa có đáp số đúng trong tệp JSON — vui lòng nhập thủ công.');
+      }
+      return {
+        questionNumber: q.questionNumber || idx + 1,
+        type: qType,
+        prompt: q.prompt ? normalizeMathFormulas(q.prompt) : `Câu hỏi ${idx + 1}`,
+        imageUrl: q.imageUrl,
+        options: q.options ? {
+          A: q.options.A !== undefined ? normalizeMathFormulas(String(q.options.A)) : '',
+          B: q.options.B !== undefined ? normalizeMathFormulas(String(q.options.B)) : '',
+          C: q.options.C !== undefined ? normalizeMathFormulas(String(q.options.C)) : '',
+          D: q.options.D !== undefined ? normalizeMathFormulas(String(q.options.D)) : ''
+        } : undefined,
+        optionImages: q.optionImages,
+        correctOption,
+        subQuestions: q.subQuestions ? q.subQuestions.map((s: any) => ({
+          key: s.key || 'a',
+          text: s.text ? normalizeMathFormulas(String(s.text)) : '',
+          correct: Boolean(s.correct),
+          points: s.points
+        })) : undefined,
+        acceptableAnswers: acceptable,
+        sampleAnswer: q.sampleAnswer ? normalizeMathFormulas(String(q.sampleAnswer)) : undefined,
+        rubric: q.rubric ? String(q.rubric) : undefined,
+        explanation: q.explanation ? normalizeMathFormulas(String(q.explanation)) : '',
+        points: typeof q.points === 'number' && q.points > 0 ? q.points : getDefaultPointsForQuestionType(qType),
+        isAmbiguous: warnings.length > 0,
+        warnings
+      };
+    });
 
     return {
       questions,
       rawText: text,
       detectedTitle: title,
       detectedGrade: grade,
-      detectedSubject: subject
+      detectedSubject: subject,
+      sourceMethod: 'json'
     };
   } catch (err: any) {
     throw new Error(err?.message || 'Không thể đọc tệp đề thi JSON.');
@@ -376,68 +406,307 @@ export async function parseDocxFile(file: File): Promise<ExamParseResult> {
   };
 }
 
+function mapAiQuestionsToParsed(rawList: any[]): ParsedDocxQuestion[] {
+  return (rawList || []).map((q: any, idx: number) => {
+    const qType: QuestionType = q.type || 'multiple_choice';
+    const rawCorrect = typeof q.correctOption === 'string' ? q.correctOption.trim().toUpperCase() : '';
+    const validCorrect: 'A' | 'B' | 'C' | 'D' | undefined =
+      rawCorrect === 'A' || rawCorrect === 'B' || rawCorrect === 'C' || rawCorrect === 'D'
+        ? rawCorrect
+        : undefined;
+    const acceptable = Array.isArray(q.acceptableAnswers)
+      ? q.acceptableAnswers.map((v: any) => String(v || '').trim()).filter(Boolean)
+      : undefined;
+
+    const warnings: string[] = [];
+    if (qType === 'multiple_choice' && !validCorrect) {
+      warnings.push('Chưa có đáp án đúng trong tài liệu — vui lòng chọn A/B/C/D thủ công.');
+    }
+    if (qType === 'fill_blank' && (!acceptable || acceptable.length === 0)) {
+      warnings.push('Chưa có đáp số trả lời ngắn — vui lòng nhập thủ công.');
+    }
+    if (q.missingAnswerWarning && warnings.length === 0) {
+      warnings.push('Tài liệu gốc chưa ghi rõ đáp án — giáo viên cần rà soát lại.');
+    }
+    if (q.hasDiagram) {
+      warnings.push('Câu hỏi có hình vẽ trong tài liệu gốc — vui lòng kiểm tra/đính kèm ảnh nếu cần.');
+    }
+
+    return {
+      questionNumber: q.questionNumber || idx + 1,
+      type: qType,
+      prompt: normalizeMathFormulas(q.prompt || `Câu hỏi ${idx + 1}`),
+      options: q.options
+        ? {
+            A: normalizeMathFormulas(q.options.A || ''),
+            B: normalizeMathFormulas(q.options.B || ''),
+            C: normalizeMathFormulas(q.options.C || ''),
+            D: normalizeMathFormulas(q.options.D || ''),
+          }
+        : undefined,
+      correctOption: validCorrect,
+      subQuestions: q.subQuestions
+        ? q.subQuestions.map((s: any) => ({
+            ...s,
+            text: normalizeMathFormulas(s.text || ''),
+          }))
+        : undefined,
+      acceptableAnswers: acceptable,
+      explanation: normalizeMathFormulas(q.explanation || ''),
+      points:
+        typeof q.points === 'number' && q.points > 0
+          ? q.points
+          : getDefaultPointsForQuestionType(qType),
+      isAmbiguous: warnings.length > 0,
+      warnings,
+    };
+  });
+}
+
+async function inspectPdfTextAndRenderImages(
+  arrayBuffer: ArrayBuffer
+): Promise<{ text: string; numPages: number; isLikelyScanned: boolean; renderPages: () => Promise<string[]> }> {
+  const doc = await pdfjsLib.getDocument({ data: arrayBuffer.slice(0) }).promise;
+  const numPages = doc.numPages;
+  let fullText = '';
+
+  for (let p = 1; p <= numPages; p++) {
+    const page = await doc.getPage(p);
+    const tc = await page.getTextContent();
+    const pageStr = tc.items.map((it: any) => it.str || '').join(' ').trim();
+    if (pageStr) fullText += pageStr + '\n\n';
+  }
+
+  const avgCharsPerPage = fullText.trim().length / Math.max(1, numPages);
+  const isLikelyScanned = avgCharsPerPage < 55;
+
+  const renderPages = async (): Promise<string[]> => {
+    const images: string[] = [];
+    const limit = Math.min(numPages, 12);
+    for (let p = 1; p <= limit; p++) {
+      const page = await doc.getPage(p);
+      const viewport = page.getViewport({ scale: 1.65 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport, canvas } as any).promise;
+        images.push(canvas.toDataURL('image/jpeg', 0.84));
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+    return images;
+  };
+
+  return { text: fullText.trim(), numPages, isLikelyScanned, renderPages };
+}
+
 /**
- * Parses a .pdf File object using the multimodal Gemini API endpoint
+ * Parses a .pdf File object (supports text PDFs, AI PDF parsing, and scanned PDF OCR fallback)
  */
 export async function parsePdfFile(file: File): Promise<ExamParseResult> {
   const arrayBuffer = await file.arrayBuffer();
+  let pdfInspect: Awaited<ReturnType<typeof inspectPdfTextAndRenderImages>> | null = null;
+  try {
+    pdfInspect = await inspectPdfTextAndRenderImages(arrayBuffer);
+  } catch (err) {
+    console.warn('Không đọc được cấu trúc pdfjs trực tiếp:', err);
+  }
+
+  // 1. If PDF has readable text, try fast AI text/PDF parse or local heuristic fallback
   const bytes = new Uint8Array(arrayBuffer);
   let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   const fileBase64 = btoa(binary);
 
   try {
+    // For scanned PDFs, go straight to page image OCR if page count <= 12
+    if (pdfInspect?.isLikelyScanned && typeof document !== 'undefined') {
+      const pageImagesBase64 = await pdfInspect.renderPages();
+      if (pageImagesBase64.length > 0) {
+        const ocrRes = await fetch('/api/parse-exam', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pageImagesBase64,
+            fileName: file.name,
+            mimeType: 'image/jpeg',
+          }),
+        });
+        const ocrJson = await ocrRes.json();
+        if (ocrRes.ok && ocrJson.success && ocrJson.data?.questions?.length > 0) {
+          return {
+            questions: mapAiQuestionsToParsed(ocrJson.data.questions),
+            rawText: `[OCR PDF Scan: ${file.name} · ${pdfInspect.numPages} trang]`,
+            detectedTitle: ocrJson.data.title || file.name.replace(/\.pdf$/i, ''),
+            detectedGrade: ocrJson.data.grade || '9',
+            detectedSubject: ocrJson.data.subject || 'Toán',
+            sourceMethod: 'pdf_ocr',
+          };
+        }
+      }
+    }
+
+    // Standard PDF API parse
     const response = await fetch('/api/parse-exam', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         fileBase64,
         fileName: file.name,
-        mimeType: 'application/pdf'
-      })
+        mimeType: 'application/pdf',
+      }),
     });
 
     const result = await response.json();
-
-    if (!response.ok || !result.success) {
-      throw new Error(result.error || 'Máy chủ không thể phân tích file PDF.');
+    if (response.ok && result.success && result.data?.questions?.length > 0) {
+      return {
+        questions: mapAiQuestionsToParsed(result.data.questions),
+        rawText: pdfInspect?.text || `[Đã phân tích từ PDF: ${file.name}]`,
+        detectedTitle: result.data.title || file.name.replace(/\.pdf$/i, ''),
+        detectedGrade: result.data.grade || '9',
+        detectedSubject: result.data.subject || 'Toán',
+        sourceMethod: 'pdf_ai',
+      };
     }
 
-    const data = result.data;
-    const questions: ParsedDocxQuestion[] = (data.questions || []).map((q: any, idx: number) => ({
-      questionNumber: q.questionNumber || idx + 1,
-      type: q.type || 'multiple_choice',
-      prompt: normalizeMathFormulas(q.prompt || `Câu hỏi ${idx + 1}`),
-      options: q.options ? {
-        A: normalizeMathFormulas(q.options.A || ''),
-        B: normalizeMathFormulas(q.options.B || ''),
-        C: normalizeMathFormulas(q.options.C || ''),
-        D: normalizeMathFormulas(q.options.D || '')
-      } : undefined,
-      correctOption: q.correctOption,
-      subQuestions: q.subQuestions ? q.subQuestions.map((s: any) => ({
-        ...s,
-        text: normalizeMathFormulas(s.text || '')
-      })) : undefined,
-      acceptableAnswers: q.acceptableAnswers,
-      explanation: normalizeMathFormulas(q.explanation || ''),
-      points: q.points || 1,
-      warnings: []
-    }));
+    // Fallback to local text parser if PDF contained selectable text
+    if (pdfInspect?.text && pdfInspect.text.length >= 60) {
+      const localQs = parseExamTextAndHtml(pdfInspect.text, '');
+      if (localQs.length > 0) {
+        return {
+          questions: localQs,
+          rawText: pdfInspect.text,
+          detectedTitle: file.name.replace(/\.pdf$/i, ''),
+          detectedGrade: '9',
+          detectedSubject: 'Toán',
+          sourceMethod: 'pdf_text',
+        };
+      }
+    }
 
-    return {
-      questions,
-      rawText: `[Đã phân tích từ PDF: ${file.name}]`,
-      detectedTitle: data.title || file.name.replace(/\.pdf$/i, ''),
-      detectedGrade: data.grade || '6',
-      detectedSubject: data.subject || 'Toán'
-    };
+    throw new Error(result?.error || 'Không trích xuất được câu hỏi từ file PDF.');
   } catch (err: any) {
+    // Final offline text-PDF fallback if AI endpoint failed/missing API key
+    if (pdfInspect?.text && pdfInspect.text.length >= 60) {
+      const localQs = parseExamTextAndHtml(pdfInspect.text, '');
+      if (localQs.length > 0) {
+        return {
+          questions: localQs,
+          rawText: pdfInspect.text,
+          detectedTitle: file.name.replace(/\.pdf$/i, ''),
+          detectedGrade: '9',
+          detectedSubject: 'Toán',
+          sourceMethod: 'pdf_text',
+        };
+      }
+    }
     console.warn('Lỗi gọi API parse PDF:', err);
-    throw new Error(err.message || 'Không thể bóc tách file PDF bằng AI. Vui lòng kiểm tra lại file hoặc sử dụng định dạng file Word (.docx).');
+    throw new Error(
+      err?.message ||
+        'Không thể bóc tách file PDF (kể cả PDF scan). Vui lòng kiểm tra chất lượng file hoặc cấu hình GEMINI_API_KEY.'
+    );
   }
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * Imports an exam directly from a public URL, Google Docs link, or Google Drive file link.
+ */
+export async function parseExamFromUrl(
+  url: string,
+  googleAccessToken?: string | null
+): Promise<ExamParseResult> {
+  const res = await fetch('/api/import-from-url', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: url.trim(),
+      googleAccessToken: googleAccessToken || undefined,
+    }),
+  });
+
+  const payload = await res.json();
+  if (!res.ok || !payload.success) {
+    const err: any = new Error(payload?.error || 'Không thể tải đề thi từ đường link.');
+    err.requiresGoogleAuth = Boolean(payload?.requiresGoogleAuth);
+    throw err;
+  }
+
+  if (payload.kind === 'docx' && payload.base64) {
+    const bytes = base64ToUint8Array(payload.base64);
+    const file = new File([bytes.buffer as ArrayBuffer], payload.fileName || 'exam_from_link.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    return parseDocxFile(file);
+  }
+
+  if (payload.kind === 'pdf' && payload.base64) {
+    const bytes = base64ToUint8Array(payload.base64);
+    const file = new File([bytes.buffer as ArrayBuffer], payload.fileName || 'exam_from_link.pdf', {
+      type: 'application/pdf',
+    });
+    return parsePdfFile(file);
+  }
+
+  const rawText = String(payload.text || '');
+  const rawHtml = String(payload.html || '');
+  const localQuestions = parseExamTextAndHtml(rawText, rawHtml);
+  if (localQuestions.length >= 2) {
+    return {
+      questions: localQuestions,
+      rawText,
+      detectedTitle: payload.title || payload.fileName || 'Đề thi từ liên kết',
+      detectedGrade: '9',
+      detectedSubject: 'Toán',
+      sourceMethod: 'url_html',
+    };
+  }
+
+  // Fallback to AI text extraction for unstructured web articles
+  const aiRes = await fetch('/api/parse-exam', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      rawText,
+      fileName: payload.title || payload.fileName || url,
+    }),
+  });
+  const aiJson = await aiRes.json();
+  if (aiRes.ok && aiJson.success && aiJson.data?.questions?.length > 0) {
+    return {
+      questions: mapAiQuestionsToParsed(aiJson.data.questions),
+      rawText,
+      detectedTitle: aiJson.data.title || payload.title || 'Đề thi từ liên kết',
+      detectedGrade: aiJson.data.grade || '9',
+      detectedSubject: aiJson.data.subject || 'Toán',
+      sourceMethod: 'url_html',
+    };
+  }
+
+  if (localQuestions.length > 0) {
+    return {
+      questions: localQuestions,
+      rawText,
+      detectedTitle: payload.title || 'Đề thi từ liên kết',
+      sourceMethod: 'url_html',
+    };
+  }
+
+  throw new Error(aiJson?.error || 'Đường link không chứa nội dung đề thi trắc nghiệm/tự luận hợp lệ.');
 }
 
 /**
@@ -527,6 +796,13 @@ function parseSingleQuestionChunk(
     promptAndOptions = promptAndOptions.substring(0, explanationMatch.index).trim();
   }
 
+  let detectedCorrectFromInline: 'A' | 'B' | 'C' | 'D' | undefined = undefined;
+  const inlineAnswerMatch = promptAndOptions.match(/(?:\n|\s)+(?:Đáp án(?:\s*đúng)?|Chọn(?:\s*đáp án)?|Key)\s*[:.\-–]\s*([A-D])\b\.?\s*$/i);
+  if (inlineAnswerMatch && inlineAnswerMatch.index !== undefined) {
+    detectedCorrectFromInline = inlineAnswerMatch[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+    promptAndOptions = promptAndOptions.substring(0, inlineAnswerMatch.index).trim();
+  }
+
   // 1. Detect if this is a True / False question (4 sub-items a, b, c, d)
   const isTrueFalseFormat = /(?:đúng\s*[\/\-]\s*sai|đúng\s*hay\s*sai|khẳng định nào sau đây)/i.test(promptAndOptions) ||
     (/(?:^|\n)\s*[a-d]\s*[\)\.]/i.test(promptAndOptions) && !/(?:^|\n)\s*[A-D]\s*[\)\.]/i.test(promptAndOptions));
@@ -555,7 +831,7 @@ function parseSingleQuestionChunk(
       prompt: normalizeMathFormulas(promptAndOptions),
       imageUrl: attachedImage,
       explanation: normalizeMathFormulas(explanation),
-      points: 2,
+      points: getDefaultPointsForQuestionType('essay'),
       warnings: []
     };
   }
@@ -597,8 +873,9 @@ function parseSingleQuestionChunk(
     warnings.push('Không tìm thấy các lựa chọn A, B, C, D theo định dạng chuẩn.');
   }
 
-  let correctOption = detectedCorrectFromAsterisk 
-    || htmlCorrectMap.get(qNumber) 
+  let correctOption = detectedCorrectFromAsterisk
+    || detectedCorrectFromInline
+    || htmlCorrectMap.get(qNumber)
     || answerKeyMap.get(qNumber);
 
   if (!foundOptions.A || !foundOptions.B || !foundOptions.C || !foundOptions.D) {
@@ -606,7 +883,7 @@ function parseSingleQuestionChunk(
   }
 
   if (!correctOption) {
-    warnings.push('Chưa xác định được đáp án đúng từ tệp Word. Vui lòng chọn đáp án thủ công.');
+    warnings.push('Chưa xác định được đáp án đúng từ tài liệu. Vui lòng chọn đáp án thủ công.');
   }
 
   return {
@@ -617,7 +894,7 @@ function parseSingleQuestionChunk(
     options: foundOptions,
     correctOption,
     explanation: normalizeMathFormulas(explanation),
-    points: 1,
+    points: getDefaultPointsForQuestionType('multiple_choice'),
     isAmbiguous: warnings.length > 0,
     warnings
   };
@@ -660,7 +937,7 @@ function parseTrueFalseQuestion(
       imageUrl: attachedImage,
       subQuestions,
       explanation: normalizeMathFormulas(explanation),
-      points: 1,
+      points: getDefaultPointsForQuestionType('true_false'),
       warnings: subQuestions.length < 4 ? ['Câu hỏi Đúng/Sai có ít hơn 4 ý. Đã tự động nhận diện các ý có sẵn.'] : []
     };
   }
@@ -680,21 +957,25 @@ function parseFillBlankQuestion(
   let prompt = text;
   if (answerMatch && answerMatch.index !== undefined) {
     const rawAns = answerMatch[1].trim();
-    acceptableAnswers.push(rawAns);
-    if (rawAns.includes('.')) acceptableAnswers.push(rawAns.replace('.', ','));
-    if (rawAns.includes(',')) acceptableAnswers.push(rawAns.replace(',', '.'));
+    if (rawAns) {
+      acceptableAnswers.push(rawAns);
+      if (rawAns.includes('.')) acceptableAnswers.push(rawAns.replace('.', ','));
+      if (rawAns.includes(',')) acceptableAnswers.push(rawAns.replace(',', '.'));
+    }
     prompt = text.substring(0, answerMatch.index).trim();
   }
 
+  const missingAns = acceptableAnswers.length === 0;
   return {
     questionNumber: qNumber,
     type: 'fill_blank',
     prompt: normalizeMathFormulas(prompt),
     imageUrl: attachedImage,
-    acceptableAnswers: acceptableAnswers.length > 0 ? acceptableAnswers : [''],
+    acceptableAnswers,
     explanation: normalizeMathFormulas(explanation),
-    points: 1,
-    warnings: acceptableAnswers.length === 0 ? ['Chưa tìm thấy đáp án kết quả mẫu. Vui lòng nhập đáp số đúng thủ công.'] : []
+    points: getDefaultPointsForQuestionType('fill_blank'),
+    isAmbiguous: missingAns,
+    warnings: missingAns ? ['Chưa tìm thấy đáp án kết quả mẫu. Vui lòng nhập đáp số đúng thủ công.'] : []
   };
 }
 

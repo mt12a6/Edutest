@@ -16,6 +16,12 @@ import {
 } from 'lucide-react';
 import { Exam, Question } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
+import { getCachedSchoolConfig, getDefaultPointsForQuestionType } from '../../services/schoolSettingsService';
+import {
+  buildExamPrintOMRTemplate,
+  exportExamBundleToPdf,
+  exportExamBundleToWord,
+} from '../../utils/examBundleExportUtils';
 
 interface ShuffledExamExportModalProps {
   isOpen: boolean;
@@ -42,8 +48,13 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
   exam,
   questions
 }) => {
+  const schoolCfg = getCachedSchoolConfig();
   const [selectedCode, setSelectedCode] = useState<string>('101');
   const [viewMode, setViewMode] = useState<'overview' | 'print_exam' | 'print_key'>('overview');
+  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>(
+    schoolCfg.defaultFontFamily || 'Arial'
+  );
+  const [isExporting, setIsExporting] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [variantCodes, setVariantCodes] = useState<string[]>(['101', '102', '103', '104']);
 
@@ -90,7 +101,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
       const answerKey = combined.map(q => {
         let correctDisplay = '';
         if (q.type === 'multiple_choice') {
-          correctDisplay = q.correctOption || 'A';
+          correctDisplay = q.correctOption || '---';
         } else if (q.type === 'true_false') {
           const subAns = (q.subQuestions || []).map(s => `${s.key}: ${s.correct ? 'Đ' : 'S'}`).join('; ');
           correctDisplay = subAns;
@@ -103,7 +114,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           questionNumber: q.questionNumber,
           type: q.type,
           correctDisplay,
-          points: q.points || 1
+          points: q.points ?? getDefaultPointsForQuestionType(q.type)
         };
       });
 
@@ -129,6 +140,51 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleExportVariant = async (format: 'docx' | 'pdf', withOmr: boolean) => {
+    if (!currentVariant) return;
+    setIsExporting(true);
+    try {
+      const omrTpl = buildExamPrintOMRTemplate(exam, currentVariant.questions, {
+        presetId: 'auto',
+        schoolName: schoolCfg.schoolName.toUpperCase(),
+        paperSize: 'A4',
+        fontFamily,
+        codes: [currentVariant.code],
+      });
+      if (format === 'pdf') {
+        await exportExamBundleToPdf({
+          exam,
+          questions,
+          mode: viewMode === 'print_key' ? 'answers' : withOmr ? 'exam_with_omr' : 'exam',
+          codes: [currentVariant.code],
+          schoolName: schoolCfg.schoolName.toUpperCase(),
+          departmentName: schoolCfg.departmentName.toUpperCase(),
+          examHeaderTitle: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
+          teacherName: exam.createdByName || 'Tổ bộ môn',
+          fontFamily,
+          omrTemplate: omrTpl,
+          preFillExamCodeBubbles: true,
+          includeAnswerKeyAtEnd: false,
+        });
+      } else {
+        await exportExamBundleToWord({
+          exam,
+          questions,
+          mode: viewMode === 'print_key' ? 'answers' : withOmr ? 'exam_with_omr' : 'exam',
+          codes: [currentVariant.code],
+          schoolName: schoolCfg.schoolName.toUpperCase(),
+          departmentName: schoolCfg.departmentName.toUpperCase(),
+          fontFamily,
+          omrTemplate: omrTpl,
+          preFillExamCodeBubbles: true,
+          includeAnswerKeyAtEnd: false,
+        });
+      }
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -336,28 +392,64 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           {/* VIEW MODE 2: PRINTABLE EXAM PAPER */}
           {viewMode === 'print_exam' && currentVariant && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200 print:hidden">
-                <span className="text-xs text-slate-500">
-                  Xem trước bản in chính thức dành cho học sinh làm bài trên giấy hoặc xuất file PDF:
-                </span>
-                <button
-                  onClick={handlePrint}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>In đề thi / Lưu PDF</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 print:hidden">
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-500">Font:</span>
+                  {(['Arial', 'Times New Roman'] as const).map((fn) => (
+                    <button
+                      key={fn}
+                      type="button"
+                      onClick={() => setFontFamily(fn)}
+                      className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                        fontFamily === fn
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {fn}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => handleExportVariant('docx', true)}
+                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Word + OMR (.docx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => handleExportVariant('pdf', true)}
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>PDF Đề + OMR</span>
+                  </button>
+                  <button
+                    onClick={handlePrint}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>In ngay</span>
+                  </button>
+                </div>
               </div>
 
               {/* Printable Document Container */}
-              <div className="p-8 sm:p-10 bg-white border border-slate-200 rounded-2xl shadow-sm text-slate-900 max-w-4xl mx-auto space-y-6 font-serif">
+              <div className={`p-8 sm:p-10 bg-white border border-slate-200 rounded-2xl shadow-sm text-slate-900 max-w-4xl mx-auto space-y-6 ${fontFamily === 'Times New Roman' ? 'font-serif' : 'font-sans'}`}>
                 
                 {/* School & Exam Header */}
                 <div className="grid grid-cols-2 gap-4 pb-4 border-b-2 border-slate-900 text-xs leading-normal">
                   <div className="space-y-1">
-                    <p className="font-bold uppercase tracking-wider">SỞ GIÁO DỤC VÀ ĐÀO TẠO</p>
-                    <p className="font-bold uppercase">TRƯỜNG THPT CHUYÊN & KHẢO THÍ SỐ</p>
-                    <p className="italic">Năm học 2024 - 2025</p>
+                    <p className="font-bold uppercase tracking-wider">{getCachedSchoolConfig().departmentName}</p>
+                    <p className="font-bold uppercase">{getCachedSchoolConfig().schoolName}</p>
+                    <p className="italic">
+                      Năm học {new Date().getMonth() >= 7 ? `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}` : `${new Date().getFullYear() - 1} - ${new Date().getFullYear()}`}
+                    </p>
                   </div>
                   <div className="text-right space-y-1">
                     <p className="font-extrabold uppercase text-sm">{exam.title}</p>
@@ -487,21 +579,41 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           {/* VIEW MODE 3: ANSWER KEY MATRIX */}
           {viewMode === 'print_key' && currentVariant && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-200 print:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 print:hidden">
                 <span className="text-xs text-slate-500">
                   Bảng đáp án chấm chính thức tương ứng cho <strong>Mã đề {currentVariant.code}</strong>:
                 </span>
-                <button
-                  onClick={handlePrint}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>In bảng đáp án</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => handleExportVariant('docx', false)}
+                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Xuất Word đáp án</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => handleExportVariant('pdf', false)}
+                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Tải PDF đáp án</span>
+                  </button>
+                  <button
+                    onClick={handlePrint}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>In bảng đáp án</span>
+                  </button>
+                </div>
               </div>
 
               {/* Answer Key Sheet */}
-              <div className="p-8 bg-white border border-slate-200 rounded-2xl shadow-sm text-slate-900 max-w-4xl mx-auto space-y-6">
+              <div className={`p-8 bg-white border border-slate-200 rounded-2xl shadow-sm text-slate-900 max-w-4xl mx-auto space-y-6 ${fontFamily === 'Times New Roman' ? 'font-serif' : 'font-sans'}`}>
                 
                 <div className="text-center space-y-1 pb-4 border-b border-slate-200">
                   <h3 className="font-black text-lg text-slate-900 uppercase">

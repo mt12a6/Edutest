@@ -20,7 +20,10 @@ import {
   ChevronRight,
   Layers,
   CheckCircle2,
-  Lock
+  Lock,
+  FileUp,
+  Library,
+  Building2
 } from 'lucide-react';
 
 import { useAuth } from '../../context/AuthContext';
@@ -52,6 +55,7 @@ interface HomeLandingProps {
   subjects: Subject[];
   onNavigateTab: (tab: string) => void;
   onOpenWordUpload: () => void;
+  onOpenSchoolSettings?: () => void;
   onSelectExamToTake?: (exam: Exam, questions: Question[]) => void;
   onEditExam?: (exam: Exam) => void;
   onDeleteExam?: (exam: Exam) => void;
@@ -72,6 +76,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   subjects,
   onNavigateTab,
   onOpenWordUpload,
+  onOpenSchoolSettings,
   onSelectExamToTake,
   onEditExam,
   onDeleteExam,
@@ -553,14 +558,33 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
             </form>
 
             {isPrivilegedStaff && (
-              <div className="flex items-center gap-2 justify-end w-full">
+              <div className="flex flex-wrap items-center gap-2 justify-end w-full">
                 <button
                   type="button"
                   onClick={onOpenWordUpload}
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
                 >
-                  <span>+ Soạn đề Word</span>
+                  <FileUp className="w-3.5 h-3.5" />
+                  <span>Nhập đề (Link / Word / PDF)</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('omr-grading')}
+                  className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Library className="w-3.5 h-3.5" />
+                  <span>Thư viện phiếu OMR 2026</span>
+                </button>
+                {onOpenSchoolSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSchoolSettings}
+                    className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Trường &amp; Điểm</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowPinConfigModal(true)}

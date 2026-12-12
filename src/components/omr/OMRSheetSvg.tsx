@@ -1,6 +1,12 @@
 import React, { useMemo } from 'react';
 import { OMRTemplateConfig } from '../../types/omr';
-import { generateOMRSheetGeometry, SHORT_ANSWER_BUBBLE_CHARS } from '../../utils/omrSheetSpec';
+import {
+  generateOMRSheetGeometry,
+  OMR_MIN_FIDUCIAL_EDGE_MM,
+  OMR_PX_PER_MM,
+  SHORT_ANSWER_BUBBLE_CHARS,
+} from '../../utils/omrSheetSpec';
+import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
 
 export interface OMRSheetPrefill {
   studentName?: string;
@@ -99,6 +105,26 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
   }, [geom.part3Section]);
 
   const paperSize = geom.metaFlags.paperSize;
+  const isRedTheme = template.sheetLayout?.colorTheme === 'black_red';
+  const showSafeGuide = Boolean(!forPrint && template.sheetLayout?.showPrintSafeGuide);
+  const scaleFactor = paperSize === 'A5' ? 148 / 210 : 1;
+  const minSafePx = (OMR_MIN_FIDUCIAL_EDGE_MM / scaleFactor) * OMR_PX_PER_MM;
+
+  const palette = {
+    border: isRedTheme ? '#b91c1c' : '#0f172a',
+    softFill: isRedTheme ? '#fef2f2' : '#f8fafc',
+    bandFill: isRedTheme ? '#b91c1c' : '#0f172a',
+    subHeaderFill: isRedTheme ? '#fee2e2' : '#f1f5f9',
+    infoHeaderFill: isRedTheme ? '#fee2e2' : '#e2e8f0',
+    heading: isRedTheme ? '#991b1b' : '#0f172a',
+    textDark: isRedTheme ? '#7f1d1d' : '#0f172a',
+    textMuted: isRedTheme ? '#b91c1c' : '#475569',
+    bubbleStroke: isRedTheme ? '#991b1b' : '#1e293b',
+    bubbleInnerText: isRedTheme ? '#fca5a5' : '#7f8ea3',
+    divider: isRedTheme ? '#fecaca' : '#cbd5e1',
+  };
+
+  const defaultSchoolUpper = getCachedSchoolConfig().schoolName.toUpperCase();
   const isCompactHeader = geom.headerBox.h <= 54;
   const headerLine1Y = geom.headerBox.y + (isCompactHeader ? 20 : 24);
   const headerLine2Y = geom.headerBox.y + (isCompactHeader ? 40 : 47);
@@ -167,6 +193,43 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         PHIẾU OMR CHUẨN {paperSize} · GIỮ PHẲNG KHI QUÉT CAMERA · KHÔNG GẤP NẾP
       </text>
 
+      {/* Non-print Safe Margin Guide Overlay (>= 4.5mm paper edge requirement) */}
+      {showSafeGuide && (
+        <g pointerEvents="none">
+          <rect
+            x={minSafePx}
+            y={minSafePx}
+            width={geom.width - minSafePx * 2}
+            height={geom.height - minSafePx * 2}
+            fill="none"
+            stroke="#ef4444"
+            strokeWidth={1.6}
+            strokeDasharray="6 4"
+          />
+          <rect
+            x={geom.headerBox.x}
+            y={geom.headerBox.y - 6}
+            width={geom.headerBox.w}
+            height={geom.fiducials.br.y + geom.fiducials.outerSize / 2 - (geom.headerBox.y - 6)}
+            fill="none"
+            stroke="#10b981"
+            strokeWidth={1.1}
+            strokeDasharray="4 4"
+          />
+          <text
+            x={geom.width - minSafePx - 6}
+            y={minSafePx + 14}
+            fontSize={10}
+            fontWeight={700}
+            fill="#dc2626"
+            textAnchor="end"
+            fontFamily={fontStack}
+          >
+            Giới hạn mép tối thiểu 4,5 mm (không in)
+          </text>
+        </g>
+      )}
+
       {/* Top Header Banner */}
       <rect
         x={geom.headerBox.x}
@@ -174,8 +237,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         width={geom.headerBox.w}
         height={geom.headerBox.h}
         rx={6}
-        fill="#f8fafc"
-        stroke="#0f172a"
+        fill={palette.softFill}
+        stroke={palette.border}
         strokeWidth={1.6}
       />
       <text
@@ -183,17 +246,17 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         y={headerLine1Y}
         fontSize={isCompactHeader ? 12 : 13}
         fontWeight={800}
-        fill="#0f172a"
+        fill={palette.heading}
         fontFamily={fontStack}
       >
-        {(template.schoolName || 'TRƯỜNG HỌC').toUpperCase()}
+        {(template.schoolName || defaultSchoolUpper).toUpperCase()}
       </text>
       <text
         x={geom.headerBox.x + 16}
         y={headerLine2Y}
         fontSize={isCompactHeader ? 14.5 : 16}
         fontWeight={900}
-        fill="#0f172a"
+        fill={palette.heading}
         fontFamily={fontStack}
       >
         PHIẾU TRẢ LỜI TRẮC NGHIỆM — {(template.title || 'KIỂM TRA').toUpperCase()}
@@ -203,7 +266,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         y={headerLine1Y}
         fontSize={11.5}
         fontWeight={700}
-        fill="#334155"
+        fill={palette.textDark}
         textAnchor="end"
         fontFamily={fontStack}
       >
@@ -214,7 +277,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         y={headerLine2Y}
         fontSize={10.5}
         fontWeight={600}
-        fill="#475569"
+        fill={palette.textMuted}
         textAnchor="end"
         fontFamily={fontStack}
       >
@@ -229,7 +292,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         height={geom.studentInfoBox.h}
         rx={6}
         fill="#ffffff"
-        stroke="#0f172a"
+        stroke={palette.border}
         strokeWidth={1.4}
       />
       <rect
@@ -238,14 +301,14 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         width={geom.studentInfoBox.w}
         height={26}
         rx={5}
-        fill="#e2e8f0"
+        fill={palette.infoHeaderFill}
       />
       <text
         x={geom.studentInfoBox.x + 12}
         y={geom.studentInfoBox.y + 17.5}
         fontSize={11.5}
         fontWeight={800}
-        fill="#0f172a"
+        fill={palette.heading}
         fontFamily={fontStack}
       >
         THÔNG TIN THÍ SINH
@@ -408,7 +471,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             height={geom.scoreBox.h}
             rx={6}
             fill="#ffffff"
-            stroke="#0f172a"
+            stroke={palette.border}
             strokeWidth={1.4}
           />
           <line
@@ -416,7 +479,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             y1={geom.scoreBox.y + 26}
             x2={geom.scoreBox.x + geom.scoreBox.w}
             y2={geom.scoreBox.y + 26}
-            stroke="#0f172a"
+            stroke={palette.border}
             strokeWidth={1.1}
           />
           {Array.from({ length: scoreLabels.length - 1 }).map((_, idx) => {
@@ -429,7 +492,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 y1={geom.scoreBox.y}
                 x2={vx}
                 y2={geom.scoreBox.y + geom.scoreBox.h}
-                stroke="#94a3b8"
+                stroke={palette.divider}
                 strokeWidth={1}
               />
             );
@@ -441,7 +504,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
               y={geom.scoreBox.y + 17}
               fontSize={scoreLabels.length === 5 ? 9.2 : 10}
               fontWeight={800}
-              fill="#0f172a"
+              fill={palette.heading}
               textAnchor="middle"
               fontFamily={fontStack}
             >
@@ -452,7 +515,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             x={geom.scoreBox.x + 10}
             y={geom.scoreBox.y + geom.scoreBox.h - 10}
             fontSize={9}
-            fill="#64748b"
+            fill={palette.textMuted}
             fontFamily={fontStack}
           >
             (Phần dành cho Giám khảo / Máy chấm OMR ghi điểm)
@@ -468,7 +531,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         height={geom.sbdSection.boxH}
         rx={6}
         fill="#ffffff"
-        stroke="#0f172a"
+        stroke={palette.border}
         strokeWidth={1.5}
       />
       <rect
@@ -477,7 +540,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         width={geom.sbdSection.boxW}
         height={22}
         rx={5}
-        fill="#0f172a"
+        fill={palette.bandFill}
       />
       <text
         x={geom.sbdSection.boxX + geom.sbdSection.boxW / 2}
@@ -501,8 +564,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
               y={geom.sbdSection.boxY + 26}
               width={20}
               height={18}
-              fill="#f8fafc"
-              stroke="#475569"
+              fill={palette.softFill}
+              stroke={palette.border}
               strokeWidth={1}
             />
             {preChar && (
@@ -527,7 +590,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     cy={b.cy}
                     r={b.r}
                     fill={shouldFill ? '#0f172a' : '#ffffff'}
-                    stroke="#1e293b"
+                    stroke={palette.bubbleStroke}
                     strokeWidth={1.35}
                   />
                   {!shouldFill && (
@@ -536,7 +599,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                       y={b.cy + 3.3}
                       fontSize={9}
                       fontWeight={600}
-                      fill="#7f8ea3"
+                      fill={palette.bubbleInnerText}
                       textAnchor="middle"
                       fontFamily={fontStack}
                     >
@@ -558,7 +621,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         height={geom.examCodeSection.boxH}
         rx={6}
         fill="#ffffff"
-        stroke="#0f172a"
+        stroke={palette.border}
         strokeWidth={1.5}
       />
       <rect
@@ -567,7 +630,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         width={geom.examCodeSection.boxW}
         height={22}
         rx={5}
-        fill="#0f172a"
+        fill={palette.bandFill}
       />
       <text
         x={geom.examCodeSection.boxX + geom.examCodeSection.boxW / 2}
@@ -590,8 +653,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
               y={geom.examCodeSection.boxY + 26}
               width={20}
               height={18}
-              fill="#f8fafc"
-              stroke="#475569"
+              fill={palette.softFill}
+              stroke={palette.border}
               strokeWidth={1}
             />
             {preChar && (
@@ -616,7 +679,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     cy={b.cy}
                     r={b.r}
                     fill={shouldFill ? '#0f172a' : '#ffffff'}
-                    stroke="#1e293b"
+                    stroke={palette.bubbleStroke}
                     strokeWidth={1.35}
                   />
                   {!shouldFill && (
@@ -625,7 +688,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                       y={b.cy + 3.3}
                       fontSize={9}
                       fontWeight={600}
-                      fill="#7f8ea3"
+                      fill={palette.bubbleInnerText}
                       textAnchor="middle"
                       fontFamily={fontStack}
                     >
@@ -647,7 +710,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             y={geom.part1Section.boxY + 18}
             fontSize={13}
             fontWeight={900}
-            fill="#0f172a"
+            fill={palette.heading}
             fontFamily={fontStack}
           >
             PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn (A, B, C, D)
@@ -664,7 +727,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   height={box.h}
                   rx={5}
                   fill="#ffffff"
-                  stroke="#0f172a"
+                  stroke={palette.border}
                   strokeWidth={1.4}
                 />
                 <rect
@@ -673,8 +736,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   width={box.w}
                   height={26}
                   rx={4}
-                  fill="#f1f5f9"
-                  stroke="#0f172a"
+                  fill={palette.subHeaderFill}
+                  stroke={palette.border}
                   strokeWidth={1}
                 />
                 <text
@@ -682,7 +745,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   y={box.y + 17}
                   fontSize={10.5}
                   fontWeight={800}
-                  fill="#0f172a"
+                  fill={palette.heading}
                   textAnchor="middle"
                   fontFamily={fontStack}
                 >
@@ -695,7 +758,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     y={box.y + 17}
                     fontSize={11}
                     fontWeight={800}
-                    fill="#0f172a"
+                    fill={palette.heading}
                     textAnchor="middle"
                     fontFamily={fontStack}
                   >
@@ -713,7 +776,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 y={row.cy + 4}
                 fontSize={11.5}
                 fontWeight={800}
-                fill="#0f172a"
+                fill={palette.heading}
                 textAnchor="middle"
                 fontFamily={fontStack}
               >
@@ -726,7 +789,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     cy={b.cy}
                     r={b.r}
                     fill="#ffffff"
-                    stroke="#1e293b"
+                    stroke={palette.bubbleStroke}
                     strokeWidth={1.45}
                   />
                   <text
@@ -734,7 +797,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     y={b.cy + 3.4}
                     fontSize={9.5}
                     fontWeight={600}
-                    fill="#7f8ea3"
+                    fill={palette.bubbleInnerText}
                     textAnchor="middle"
                     fontFamily={fontStack}
                   >
@@ -755,7 +818,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             y={geom.part2Section.boxY + 19}
             fontSize={13}
             fontWeight={900}
-            fill="#0f172a"
+            fill={palette.heading}
             fontFamily={fontStack}
           >
             PHẦN II. Câu trắc nghiệm đúng sai (Mỗi ý a, b, c, d chọn Đ hoặc S)
@@ -770,7 +833,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 height={block.boxH}
                 rx={5}
                 fill="#ffffff"
-                stroke="#0f172a"
+                stroke={palette.border}
                 strokeWidth={1.4}
               />
               <rect
@@ -779,8 +842,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 width={block.boxW}
                 height={26}
                 rx={4}
-                fill="#f1f5f9"
-                stroke="#0f172a"
+                fill={palette.subHeaderFill}
+                stroke={palette.border}
                 strokeWidth={1}
               />
               <text
@@ -788,7 +851,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 y={block.boxY + 17}
                 fontSize={11.5}
                 fontWeight={900}
-                fill="#0f172a"
+                fill={palette.heading}
                 fontFamily={fontStack}
               >
                 Câu {block.questionNumber}
@@ -798,7 +861,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 y={block.boxY + 17}
                 fontSize={11}
                 fontWeight={800}
-                fill="#0f172a"
+                fill={palette.heading}
                 textAnchor="middle"
                 fontFamily={fontStack}
               >
@@ -809,7 +872,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                 y={block.boxY + 17}
                 fontSize={11}
                 fontWeight={800}
-                fill="#0f172a"
+                fill={palette.heading}
                 textAnchor="middle"
                 fontFamily={fontStack}
               >
@@ -823,7 +886,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                     y={sr.cy + 4}
                     fontSize={11.5}
                     fontWeight={800}
-                    fill="#1e293b"
+                    fill={palette.textDark}
                     fontFamily={fontStack}
                   >
                     {sr.subKey})
@@ -835,7 +898,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                         cy={b.cy}
                         r={b.r}
                         fill="#ffffff"
-                        stroke="#1e293b"
+                        stroke={palette.bubbleStroke}
                         strokeWidth={1.45}
                       />
                       <text
@@ -843,7 +906,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                         y={b.cy + 3.4}
                         fontSize={9.5}
                         fontWeight={600}
-                        fill="#7f8ea3"
+                        fill={palette.bubbleInnerText}
                         textAnchor="middle"
                         fontFamily={fontStack}
                       >
@@ -866,7 +929,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             y={geom.part3ShortSection.boxY + 18}
             fontSize={12.5}
             fontWeight={900}
-            fill="#0f172a"
+            fill={palette.heading}
             fontFamily={fontStack}
           >
             PHẦN III. Câu trắc nghiệm trả lời ngắn (Tô dấu &apos;-&apos;, &apos;.&apos;, hoặc chữ số 0–9 vào từng cột)
@@ -883,7 +946,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   height={block.boxH}
                   rx={5}
                   fill="#ffffff"
-                  stroke="#0f172a"
+                  stroke={palette.border}
                   strokeWidth={1.35}
                 />
                 <rect
@@ -892,8 +955,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   width={block.boxW}
                   height={18}
                   rx={4}
-                  fill="#f1f5f9"
-                  stroke="#0f172a"
+                  fill={palette.subHeaderFill}
+                  stroke={palette.border}
                   strokeWidth={0.95}
                 />
                 <text
@@ -901,7 +964,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   y={block.boxY + 13}
                   fontSize={10.5}
                   fontWeight={900}
-                  fill="#0f172a"
+                  fill={palette.heading}
                   textAnchor="middle"
                   fontFamily={fontStack}
                 >
@@ -920,7 +983,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                         y={b.cy + 3}
                         fontSize={8.5}
                         fontWeight={700}
-                        fill="#475569"
+                        fill={palette.textMuted}
                         textAnchor="middle"
                         fontFamily={fontStack}
                       >
@@ -936,8 +999,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                       y={block.charBoxY}
                       width={block.charBoxW}
                       height={block.charBoxH}
-                      fill="#f8fafc"
-                      stroke="#475569"
+                      fill={palette.softFill}
+                      stroke={palette.border}
                       strokeWidth={0.95}
                     />
                     {col.bubbles.map((b) => (
@@ -947,7 +1010,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                           cy={b.cy}
                           r={b.r}
                           fill="#ffffff"
-                          stroke="#1e293b"
+                          stroke={palette.bubbleStroke}
                           strokeWidth={1.15}
                         />
                         <text
@@ -955,7 +1018,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                           y={b.cy + 2.7}
                           fontSize={b.r >= 5.5 ? 7.6 : 6.9}
                           fontWeight={600}
-                          fill="#7f8ea3"
+                          fill={palette.bubbleInnerText}
                           textAnchor="middle"
                           fontFamily={fontStack}
                         >
@@ -981,7 +1044,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             height={geom.part3Section.boxH}
             rx={6}
             fill="#ffffff"
-            stroke="#0f172a"
+            stroke={palette.border}
             strokeWidth={1.4}
           />
           <rect
@@ -990,8 +1053,8 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             width={geom.part3Section.boxW}
             height={26}
             rx={5}
-            fill="#f1f5f9"
-            stroke="#0f172a"
+            fill={palette.subHeaderFill}
+            stroke={palette.border}
             strokeWidth={1}
           />
           <text
@@ -999,7 +1062,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
             y={geom.part3Section.boxY + 17.5}
             fontSize={11.5}
             fontWeight={900}
-            fill="#0f172a"
+            fill={palette.heading}
             fontFamily={fontStack}
           >
             {geom.metaFlags.essaySectionLabel}. TỰ LUẬN (Thí sinh làm bài trực tiếp vào phần giấy dưới đây)
@@ -1011,12 +1074,28 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
               y1={ly}
               x2={geom.part3Section.boxX + geom.part3Section.boxW - 14}
               y2={ly}
-              stroke="#cbd5e1"
+              stroke={palette.divider}
               strokeWidth={1}
               strokeDasharray="3 3"
             />
           ))}
         </g>
+      )}
+
+      {/* Subtle Bottom Spec Note inside safe printable zone between bottom corner fiducials */}
+      {(template.sheetLayout?.paperSpecNote || template.isOfficialReference) && (
+        <text
+          x={geom.width / 2}
+          y={geom.fiducials.bl.y + 4}
+          fontSize={9}
+          fontWeight={600}
+          fill={palette.textMuted}
+          textAnchor="middle"
+          fontFamily={fontStack}
+        >
+          {template.sheetLayout?.paperSpecNote ||
+            'Mẫu tham khảo theo quy cách Phụ lục VI — Công văn 1257/BGDĐT-QLCL (205–210 × 295–297mm)'}
+        </text>
       )}
     </svg>
   );

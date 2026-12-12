@@ -1236,7 +1236,7 @@ function resolveSheetOrientationAndHomography(
       imgW,
       imgH,
       invH,
-      74,
+      Math.max(74, geometry.headerBox.x + 4),
       OMR_CANVAS_H - geometry.examCodeSection.boxY - 18,
       geometry.examCodeSection.boxW - 16,
       14

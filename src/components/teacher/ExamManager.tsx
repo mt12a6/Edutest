@@ -47,7 +47,8 @@ import {
   ArrowUpDown,
   Presentation,
   FileCode,
-  Layers
+  Layers,
+  Building2
 } from 'lucide-react';
 import { Exam, Question, SchoolClass, Subject, ExamDisplayMode, HomepageSettings, DEFAULT_HOMEPAGE_SETTINGS } from '../../types';
 import { 
@@ -79,7 +80,8 @@ import { TeacherScopeModal } from '../common/TeacherScopeModal';
 import { ExamPreviewModal } from './ExamPreviewModal';
 import { ShuffledExamExportModal } from './ShuffledExamExportModal';
 import { ShareExamModal } from '../common/ShareExamModal';
-import { ExamPrintModal } from '../common/ExamPrintModal';
+import { ExamPrintModal, ExamPrintMode } from '../common/ExamPrintModal';
+import { SchoolSettingsModal } from '../common/SchoolSettingsModal';
 import { OMRScannerModal } from './OMRScannerModal';
 import { GoogleFormModal } from './GoogleFormModal';
 import { PinnedExamsConfigModal } from '../home/PinnedExamsConfigModal';
@@ -213,7 +215,8 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   const [shuffledModalQuestions, setShuffledModalQuestions] = useState<Question[]>([]);
   const [previewExam, setPreviewExam] = useState<Exam | null>(null);
   const [shareExamTarget, setShareExamTarget] = useState<Exam | null>(null);
-  const [printTarget, setPrintTarget] = useState<{ exam: Exam; mode: 'exam' | 'answer_key' } | null>(null);
+  const [printTarget, setPrintTarget] = useState<{ exam: Exam; mode: ExamPrintMode | 'answer_key' } | null>(null);
+  const [showSchoolSettingsModal, setShowSchoolSettingsModal] = useState<boolean>(false);
   const [omrScannerSession, setOmrScannerSession] = useState<{ exam: Exam; tab: 'scan' | 'print' } | null>(null);
   const [recentlyCreatedTexExam, setRecentlyCreatedTexExam] = useState<Exam | null>(null);
   const [examToDelete, setExamToDelete] = useState<Exam | null>(null);
@@ -757,6 +760,24 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
 
               <button
                 type="button"
+                onClick={() => { setActiveMenuExamId(null); setPrintTarget({ exam, mode: 'exam_with_omr' }); }}
+                className="w-full px-3.5 py-1.5 text-left font-medium text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5 text-emerald-600" />
+                <span>In đề kèm phiếu OMR (1:1)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveMenuExamId(null); setPrintTarget({ exam, mode: 'bundle_codes' }); }}
+                className="w-full px-3.5 py-1.5 text-left font-medium text-indigo-700 hover:bg-indigo-50 flex items-center gap-2 cursor-pointer"
+              >
+                <Shuffle className="w-3.5 h-3.5 text-indigo-600" />
+                <span>In bộ mã đề + OMR + Đáp án</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => { setActiveMenuExamId(null); setPrintTarget({ exam, mode: 'answer_key' }); }}
                 className="w-full px-3.5 py-1.5 text-left font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
               >
@@ -980,6 +1001,16 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
 
           <button
             type="button"
+            onClick={() => setShowSchoolSettingsModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 hover:border-amber-400 hover:text-amber-800 bg-white text-slate-700 text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+            title="Cài đặt tên trường, Sở/Phòng GD và thang điểm mặc định"
+          >
+            <Building2 className="w-3.5 h-3.5 text-amber-600" />
+            <span>Trường &amp; Điểm</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowTexUploadModal(true)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer active:scale-95"
             title="Nhập đề thi từ mã nguồn hoặc file .tex có công thức Toán KaTeX"
@@ -994,7 +1025,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer active:scale-95"
           >
             <FileUp className="w-4 h-4" />
-            <span>+ Soạn đề Word / PDF</span>
+            <span>+ Nhập đề (Link / Word / PDF)</span>
           </button>
         </div>
       </div>
@@ -1916,6 +1947,13 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
           onClose={() => setPrintTarget(null)}
         />
       )}
+
+      {/* School & Default Scoring Modal */}
+      <SchoolSettingsModal
+        isOpen={showSchoolSettingsModal}
+        onClose={() => setShowSchoolSettingsModal(false)}
+        onSaved={() => showSuccess('Đã lưu cấu hình trường học và thang điểm mặc định!')}
+      />
 
       {/* OMR Scanner & Sheet Generator Modal */}
       {omrScannerSession && (

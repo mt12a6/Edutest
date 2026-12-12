@@ -13,6 +13,7 @@ import {
 } from '../types/omr';
 import { Exam, Question } from '../types';
 import { evaluateShortAnswer } from './grading';
+import { getCachedSchoolConfig, getDefaultPointsForQuestionType } from '../services/schoolSettingsService';
 
 export const SHORT_ANSWER_BUBBLE_CHARS = ['-', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 
@@ -22,6 +23,8 @@ export const SHORT_ANSWER_BUBBLE_CHARS = ['-', '.', '0', '1', '2', '3', '4', '5'
  */
 export const OMR_CANVAS_W = 1000;
 export const OMR_CANVAS_H = 1414;
+export const OMR_PX_PER_MM = OMR_CANVAS_W / 210; // ~4.7619 px/mm on A4 width
+export const OMR_MIN_FIDUCIAL_EDGE_MM = 4.5;
 
 export interface Point2D {
   x: number;
@@ -173,52 +176,66 @@ export function generateOMRSheetGeometry(config: Pick<
   const layout = config.sheetLayout || {};
   const useAdaptiveV2 = config.schemaVersion === 2 || p3ShortCount > 0;
 
-  // 4 nested bullseye corner fiducials (black -> white -> black) with generous white quiet zone
+  // 4 nested bullseye corner fiducials (black -> white -> black) with safe >= 4.5mm paper edge clearance
+  const insetMm = Math.max(3.0, Math.min(15.0, layout.fiducialInsetMm ?? 5.5));
+  const fidSizeMm = Math.max(6.5, Math.min(12.0, layout.fiducialSizeMm ?? 8.4));
+  const outerSize = Math.round(fidSizeMm * OMR_PX_PER_MM);
+  const innerWhiteSize = Math.round(outerSize * 0.6);
+  const innerCoreSize = Math.round(outerSize * 0.25);
+  const edgeOffsetPx = Math.ceil(insetMm * OMR_PX_PER_MM);
+  const cxLeft = edgeOffsetPx + outerSize / 2;
+  const cxRight = width - cxLeft;
+  const cyTop = edgeOffsetPx + outerSize / 2;
+  const cyBottom = height - cyTop;
+
   const fiducials = {
-    tl: { x: 38, y: 38 },
-    tr: { x: 962, y: 38 },
-    br: { x: 962, y: 1376 },
-    bl: { x: 38, y: 1376 },
-    outerSize: 40,
-    innerWhiteSize: 24,
-    innerCoreSize: 10,
+    tl: { x: cxLeft, y: cyTop },
+    tr: { x: cxRight, y: cyTop },
+    br: { x: cxRight, y: cyBottom },
+    bl: { x: cxLeft, y: cyBottom },
+    outerSize,
+    innerWhiteSize,
+    innerCoreSize,
   };
 
   // Asymmetric Top-Left Orientation Bar (and blank control area on bottom-right for 0 vs 180 test)
+  const barX = Math.round(cxLeft + outerSize / 2 + 12);
+  const barY = Math.round(cyTop - 7);
+  const barW = 62;
+  const barH = 14;
   const orientationBar = {
-    x: 82,
-    y: 31,
-    w: 62,
-    h: 14,
-    oppositeBlankRect: { x: 856, y: 1369, w: 62, h: 14 },
+    x: barX,
+    y: barY,
+    w: barW,
+    h: barH,
+    oppositeBlankRect: {
+      x: width - barX - barW,
+      y: height - barY - barH,
+      w: barW,
+      h: barH,
+    },
   };
 
-  // Top Header banner (content sits cleanly inside x: 70..930, y: 64..1346)
+  // Symmetric safe printable area keeping clear breathing room from corner fiducials
+  const areaX = Math.max(70, Math.round(cxLeft + outerSize / 2 + 6));
+  const areaW = width - areaX * 2;
+  const rightEdge = areaX + areaW;
+
+  // Top Header banner (content sits cleanly inside safe bounds)
   const style: 'minimal' | 'standard' = layout.style || (useAdaptiveV2 ? 'minimal' : 'standard');
   const paperSize: 'A4' | 'A5' = layout.paperSize || 'A4';
   const showScoreBox = useAdaptiveV2 ? Boolean(layout.showScoreBox ?? (style === 'standard')) : true;
   const showSignature = useAdaptiveV2 ? Boolean(layout.showSignature ?? (style === 'standard')) : true;
   const showBubbleGuide = useAdaptiveV2 ? Boolean(layout.showBubbleGuide ?? (style === 'standard')) : true;
 
+  const topHeaderY = Math.max(useAdaptiveV2 ? 64 : 68, Math.round(cyTop + outerSize / 2 + 6));
   const headerBox = useAdaptiveV2
-    ? { x: 70, y: 64, w: 860, h: 52 }
-    : { x: 70, y: 68, w: 860, h: 64 };
+    ? { x: areaX, y: topHeaderY, w: areaW, h: 52 }
+    : { x: areaX, y: topHeaderY, w: areaW, h: 64 };
 
   // Left Upper Area: Student Info & optional Teacher Score Summary
-  const gridBoxY = useAdaptiveV2 ? 124 : 142;
+  const gridBoxY = topHeaderY + headerBox.h + (useAdaptiveV2 ? 8 : 10);
   const gridBoxH = useAdaptiveV2 ? 252 : 270;
-
-  const studentInfoBox = !useAdaptiveV2
-    ? { x: 70, y: 142, w: 478, h: 162 }
-    : showScoreBox
-    ? { x: 70, y: gridBoxY, w: 478, h: 162 }
-    : { x: 70, y: gridBoxY, w: 478, h: gridBoxH };
-
-  const scoreBox = !useAdaptiveV2
-    ? { x: 70, y: 314, w: 478, h: 98 }
-    : showScoreBox
-    ? { x: 70, y: gridBoxY + 170, w: 478, h: gridBoxH - 170 }
-    : { x: 70, y: gridBoxY + gridBoxH, w: 478, h: 0 };
 
   // Right Upper Area: SBD Grid (4 or 6 cols) + Mã đề Grid (3 cols)
   const digitDy = useAdaptiveV2 ? 20.5 : 22.5;
@@ -229,9 +246,23 @@ export function generateOMRSheetGeometry(config: Pick<
   const sbdBoxW = config.sbdDigits === 6 ? 184 : 160;
   const examCodeBoxW = 126;
 
-  // Align right edge at x = 930
-  const examCodeBoxX = 930 - examCodeBoxW; // 804
-  const sbdBoxX = examCodeBoxX - 12 - sbdBoxW; // 608 (for 6 digits) or 632 (for 4 digits)
+  // Align right edge at rightEdge
+  const examCodeBoxX = rightEdge - examCodeBoxW;
+  const sbdBoxX = examCodeBoxX - 12 - sbdBoxW;
+  const studentInfoW = Math.max(360, sbdBoxX - 12 - areaX);
+
+  const studentInfoBox = !useAdaptiveV2
+    ? { x: areaX, y: gridBoxY, w: studentInfoW, h: 162 }
+    : showScoreBox
+    ? { x: areaX, y: gridBoxY, w: studentInfoW, h: 162 }
+    : { x: areaX, y: gridBoxY, w: studentInfoW, h: gridBoxH };
+
+  const scoreBox = !useAdaptiveV2
+    ? { x: areaX, y: gridBoxY + 172, w: studentInfoW, h: 98 }
+    : showScoreBox
+    ? { x: areaX, y: gridBoxY + 170, w: studentInfoW, h: gridBoxH - 170 }
+    : { x: areaX, y: gridBoxY + gridBoxH, w: studentInfoW, h: 0 };
+
   const firstDigitCenterY = gridBoxY + (useAdaptiveV2 ? 52 : 58); // leaves header + handwritten digit boxes cleanly on top
 
   const sbdColumns: DigitColumnSpec[] = [];
@@ -288,7 +319,7 @@ export function generateOMRSheetGeometry(config: Pick<
       shortRowCount === 2 && (p1Count > 16 || p2Count > 4 || essayEnabled));
 
   // ==================== PART I: MULTIPLE CHOICE A, B, C, D ====================
-  const part1StartY = useAdaptiveV2 ? 388 : 424;
+  const part1StartY = gridBoxY + gridBoxH + (useAdaptiveV2 ? 12 : 12);
   let part1H = 0;
   const part1Rows: Part1RowSpec[] = [];
   const columnBoxes: Array<{ x: number; y: number; w: number; h: number; startQ: number; endQ: number }> = [];
@@ -313,21 +344,24 @@ export function generateOMRSheetGeometry(config: Pick<
         : 3;
     const activeCols = Math.min(numCols, Math.ceil(p1Count / rowsPerCol));
 
-    const areaX = 70;
-    const areaW = 860;
-    const colGap = numCols === 5 ? 12 : numCols === 2 ? 28 : 16;
+    const colGap = numCols === 5 ? 10 : numCols === 2 ? 26 : 14;
     const colW = (areaW - colGap * (numCols - 1)) / numCols;
     const rowDy = isTightStack
       ? rowsPerCol >= 11
-        ? 19.6
-        : 21.0
+        ? 19.4
+        : 20.8
       : rowsPerCol >= 12
-      ? 23.5
+      ? 23.2
       : rowsPerCol === 11
-      ? 24.5
-      : 25.5;
+      ? 24.2
+      : 25.2;
     const bubbleR = numCols === 5 ? 7.6 : isTightStack ? 7.8 : 8.4;
-    const bubbleStep = numCols === 5 ? 24.2 : numCols === 2 ? 44.0 : 28.0;
+    const bubbleStep =
+      numCols === 5
+        ? Math.min(24.2, (colW - 58) / 3.2)
+        : numCols === 2
+        ? 44.0
+        : Math.min(28.0, (colW - 62) / 3.2);
     const headerBarH = isTightStack ? 28 : 34;
 
     const maxRowsUsed = Math.min(rowsPerCol, p1Count);
@@ -344,8 +378,8 @@ export function generateOMRSheetGeometry(config: Pick<
       const boxY = part1StartY + (isTightStack ? 24 : 30);
       columnBoxes.push({ x: boxX, y: boxY, w: colW, h: colBoxH, startQ, endQ });
 
-      const labelX = boxX + (numCols === 2 ? 36 : 18);
-      const firstBubbleX = boxX + (numCols === 5 ? 51 : numCols === 2 ? 120 : 60);
+      const labelX = boxX + (numCols === 2 ? 32 : numCols === 5 ? 15 : 17);
+      const firstBubbleX = boxX + (numCols === 5 ? Math.min(50, colW * 0.305) : numCols === 2 ? 120 : 58);
 
       for (let q = startQ; q <= endQ; q++) {
         const rowInCol = q - startQ;
@@ -377,11 +411,9 @@ export function generateOMRSheetGeometry(config: Pick<
   if (p2Count > 0) {
     const blocksPerRow = 4;
     const blockRowsCount = Math.ceil(p2Count / blocksPerRow);
-    const areaX = 70;
-    const areaW = 860;
     const blockGapX = 16;
     const blockGapY = isTightStack ? 8 : 12;
-    const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow; // 203
+    const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow;
     const blockH = isTightStack ? 120 : 140;
     const subDy = isTightStack ? 20.5 : 24;
     const tfR = isTightStack ? 7.6 : 8.2;
@@ -430,18 +462,17 @@ export function generateOMRSheetGeometry(config: Pick<
       : part1StartY;
   let part3ShortH = 0;
   const part3ShortBlocks: Part3ShortQuestionBlockSpec[] = [];
+  const maxBottomY = Math.min(1332, Math.round(cyBottom - outerSize / 2 - 12));
 
   if (p3ShortCount > 0) {
     const blocksPerRow = 4;
     const blockRowsCount = Math.ceil(p3ShortCount / blocksPerRow);
-    const areaX = 70;
-    const areaW = 860;
     const blockGapX = 16;
     const blockGapY = isTightStack ? 8 : 12;
-    const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow; // 203
+    const blockW = (areaW - blockGapX * (blocksPerRow - 1)) / blocksPerRow;
     const shortChars = Math.max(4, Math.min(6, Math.round(layout.shortBoxChars || 4)));
 
-    const maxBottomBound = essayEnabled ? 1236 : 1338;
+    const maxBottomBound = essayEnabled ? Math.min(1236, maxBottomY - 90) : maxBottomY;
     const headerAllowance = 28;
     const availForBlocks = Math.max(190, maxBottomBound - part3ShortStartY - headerAllowance - (blockRowsCount - 1) * blockGapY);
     const targetBlockH = Math.min(blockRowsCount === 1 ? 260 : 235, Math.floor(availForBlocks / blockRowsCount));
@@ -508,7 +539,6 @@ export function generateOMRSheetGeometry(config: Pick<
       : p1Count > 0
       ? part1StartY + part1H + sectionGap
       : part1StartY;
-  const maxBottomY = 1332;
   const remainingH = Math.max(0, maxBottomY - part3StartY);
   const part3Visible = essayEnabled && remainingH >= 75;
 
@@ -535,34 +565,34 @@ export function generateOMRSheetGeometry(config: Pick<
       columns: examCodeColumns,
     },
     part1Section: {
-      boxX: 70,
+      boxX: areaX,
       boxY: part1StartY,
-      boxW: 860,
+      boxW: areaW,
       boxH: part1H,
       columnBoxes,
       rows: part1Rows,
     },
     part2Section: {
       visible: p2Count > 0,
-      boxX: 70,
+      boxX: areaX,
       boxY: part2StartY,
-      boxW: 860,
+      boxW: areaW,
       boxH: part2H,
       blocks: part2Blocks,
     },
     part3ShortSection: {
       visible: p3ShortCount > 0,
-      boxX: 70,
+      boxX: areaX,
       boxY: part3ShortStartY,
-      boxW: 860,
+      boxW: areaW,
       boxH: part3ShortH,
       blocks: part3ShortBlocks,
     },
     part3Section: {
       visible: part3Visible,
-      boxX: 70,
+      boxX: areaX,
       boxY: part3StartY,
-      boxW: 860,
+      boxW: areaW,
       boxH: part3Visible ? remainingH : 0,
       lineSpacing: remainingH >= 200 ? 32 : 28,
     },
@@ -575,6 +605,54 @@ export function generateOMRSheetGeometry(config: Pick<
       paperSize,
       style,
     },
+  };
+}
+
+export interface OMRFiducialSafetyReport {
+  edgeClearanceMm: number;
+  minClearanceMm: number;
+  isSafe: boolean;
+  innerZoneGapMm: number;
+  warnings: string[];
+}
+
+export function validateOMRFiducialSafety(
+  geom: OMRSheetGeometry,
+  template?: Partial<OMRTemplateConfig>
+): OMRFiducialSafetyReport {
+  const halfOuter = geom.fiducials.outerSize / 2;
+  const leftEdgePx = geom.fiducials.tl.x - halfOuter;
+  const topEdgePx = geom.fiducials.tl.y - halfOuter;
+  const rightEdgePx = geom.width - (geom.fiducials.tr.x + halfOuter);
+  const bottomEdgePx = geom.height - (geom.fiducials.bl.y + halfOuter);
+  const minEdgePx = Math.min(leftEdgePx, topEdgePx, rightEdgePx, bottomEdgePx);
+
+  const scaleFactor = template?.sheetLayout?.paperSize === 'A5' ? 148 / 210 : 1;
+  const edgeClearanceMm = Number(((minEdgePx / OMR_PX_PER_MM) * scaleFactor).toFixed(2));
+  const innerZoneGapPx = Math.min(
+    geom.headerBox.y - (geom.fiducials.tl.y + halfOuter),
+    geom.headerBox.x - (geom.fiducials.tl.x + halfOuter)
+  );
+  const innerZoneGapMm = Number(((innerZoneGapPx / OMR_PX_PER_MM) * scaleFactor).toFixed(2));
+
+  const warnings: string[] = [];
+  if (edgeClearanceMm < OMR_MIN_FIDUCIAL_EDGE_MM) {
+    warnings.push(
+      `Dấu định vị hiện cách mép giấy ${edgeClearanceMm} mm (< ${OMR_MIN_FIDUCIAL_EDGE_MM} mm tối thiểu theo quy chuẩn), có nguy cơ bị cắt khi in.`
+    );
+  }
+  if (innerZoneGapMm < 1.0) {
+    warnings.push(
+      `Khoảng cách từ dấu định vị tới vùng nội dung chỉ còn ${innerZoneGapMm} mm. Nên giảm lùi mép hoặc thu gọn nội dung.`
+    );
+  }
+
+  return {
+    edgeClearanceMm,
+    minClearanceMm: OMR_MIN_FIDUCIAL_EDGE_MM,
+    isSafe: edgeClearanceMm >= OMR_MIN_FIDUCIAL_EDGE_MM && innerZoneGapMm >= 0.8,
+    innerZoneGapMm,
+    warnings,
   };
 }
 
@@ -620,11 +698,9 @@ export function buildVariantKeyFromExam(
 
   const part1Keys: Record<number, OMROptionLetter> = {};
   sP1.forEach((q, idx) => {
-    const letter = (q.correctOption || 'A').toUpperCase();
+    const letter = (q.correctOption || '').toUpperCase();
     if (letter === 'A' || letter === 'B' || letter === 'C' || letter === 'D') {
       part1Keys[idx + 1] = letter;
-    } else {
-      part1Keys[idx + 1] = 'A';
     }
   });
 
@@ -671,6 +747,8 @@ export function createDefaultOMRTemplate(
   questions: Question[] = []
 ): OMRTemplateConfig {
   const now = new Date().toISOString();
+  const schoolCfg = getCachedSchoolConfig();
+  const defaultSchoolUpper = schoolCfg.schoolName.toUpperCase();
 
   if (linkedExam && questions.length > 0) {
     const p1Qs = questions.filter((q) => q.type === 'multiple_choice');
@@ -678,10 +756,10 @@ export function createDefaultOMRTemplate(
     const p3ShortQs = questions.filter((q) => q.type === 'fill_blank');
     const p3Qs = questions.filter((q) => q.type === 'essay');
 
-    const p1Points = p1Qs.reduce((acc, q) => acc + (q.points || 0.25), 0);
-    const p2Points = p2Qs.reduce((acc, q) => acc + (q.points || 1), 0);
-    const p3ShortPoints = p3ShortQs.reduce((acc, q) => acc + (q.points || 0.5), 0);
-    const p3Points = p3Qs.reduce((acc, q) => acc + (q.points || 1), 0);
+    const p1Points = p1Qs.reduce((acc, q) => acc + (q.points ?? getDefaultPointsForQuestionType('multiple_choice')), 0);
+    const p2Points = p2Qs.reduce((acc, q) => acc + (q.points ?? getDefaultPointsForQuestionType('true_false')), 0);
+    const p3ShortPoints = p3ShortQs.reduce((acc, q) => acc + (q.points ?? getDefaultPointsForQuestionType('fill_blank')), 0);
+    const p3Points = p3Qs.reduce((acc, q) => acc + (q.points ?? getDefaultPointsForQuestionType('essay')), 0);
 
     const maxShortChars = p3ShortQs.reduce(
       (max, q) => Math.max(max, q.shortAnswerConfig?.maxChars || 4),
@@ -699,8 +777,13 @@ export function createDefaultOMRTemplate(
     return {
       id: `omr_tpl_${linkedExam.id}`,
       schemaVersion: 2,
+      templatePresetId: 'edutest_primary_thcs',
+      isOfficialReference: false,
+      templateVersion: 'v1.0',
+      coordinateVersion: 'edutest-v2',
+      fontFamily: schoolCfg.defaultFontFamily,
       title: linkedExam.title,
-      schoolName: 'TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI',
+      schoolName: defaultSchoolUpper,
       subjectName: linkedExam.subjectName || 'Môn học',
       grade: linkedExam.grade || '10',
       linkedExamId: linkedExam.id,
@@ -724,6 +807,7 @@ export function createDefaultOMRTemplate(
         showScoreBox: false,
         showSignature: false,
         showBubbleGuide: false,
+        fiducialInsetMm: 5.5,
       },
       examCodes,
       createdAt: now,
@@ -735,15 +819,17 @@ export function createDefaultOMRTemplate(
   if (linkedExam) {
     const count = Math.min(60, Math.max(0, linkedExam.questionCount || 20));
     const p1Fallback: Record<number, OMROptionLetter> = {};
-    for (let i = 1; i <= count; i++) {
-      p1Fallback[i] = 'A';
-    }
     const code = linkedExam.examCode || '101';
     return {
       id: `omr_tpl_${linkedExam.id}`,
       schemaVersion: 2,
+      templatePresetId: 'edutest_primary_thcs',
+      isOfficialReference: false,
+      templateVersion: 'v1.0',
+      coordinateVersion: 'edutest-v2',
+      fontFamily: schoolCfg.defaultFontFamily,
       title: linkedExam.title,
-      schoolName: 'TRƯỜNG THCS & THPT NGUYỄN VĂN TRỖI',
+      schoolName: defaultSchoolUpper,
       subjectName: linkedExam.subjectName || 'Môn học',
       grade: linkedExam.grade || '10',
       linkedExamId: linkedExam.id,
@@ -767,6 +853,7 @@ export function createDefaultOMRTemplate(
         showScoreBox: false,
         showSignature: false,
         showBubbleGuide: false,
+        fiducialInsetMm: 5.5,
       },
       examCodes: [{ code, part1Keys: p1Fallback, part2Keys: {}, part3ShortKeys: {} }],
       createdAt: now,
@@ -798,8 +885,13 @@ export function createDefaultOMRTemplate(
   return {
     id: `omr_tpl_${Date.now().toString(36)}`,
     schemaVersion: 2,
-    title: 'Kiểm tra đánh giá định kỳ (OMR 2025)',
-    schoolName: 'TRƯỜNG TIỂU HỌC & THCS NGUYỄN VĂN TRỖI',
+    templatePresetId: 'edutest_primary_thcs',
+    isOfficialReference: false,
+    templateVersion: 'v1.0',
+    coordinateVersion: 'edutest-v2',
+    fontFamily: schoolCfg.defaultFontFamily,
+    title: 'Kiểm tra đánh giá định kỳ (OMR 2026)',
+    schoolName: defaultSchoolUpper,
     subjectName: 'Toán học',
     grade: '9',
     sbdDigits: 4,
@@ -822,6 +914,7 @@ export function createDefaultOMRTemplate(
       showScoreBox: false,
       showSignature: false,
       showBubbleGuide: false,
+      fiducialInsetMm: 5.5,
     },
     examCodes: [
       { code: '101', part1Keys: { ...p1Default }, part2Keys: { ...p2Default }, part3ShortKeys: { ...p3ShortDefault } },

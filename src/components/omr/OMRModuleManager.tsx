@@ -15,7 +15,11 @@ import {
   X,
   Edit3,
   Layers,
-  FileDown
+  FileDown,
+  Library,
+  Building2,
+  Copy,
+  GitBranch
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import {
@@ -36,6 +40,10 @@ import {
   ensureVariantKeysCoverCounts
 } from '../../utils/omrSheetSpec';
 import {
+  cloneTemplateAsCustom,
+  createNewTemplateVersion
+} from '../../utils/omrTemplateLibrary';
+import {
   deleteOMRGradedResult,
   getOMRResults,
   getOMRSheetImage,
@@ -48,6 +56,8 @@ import { useAuth } from '../../context/AuthContext';
 import { OMRLiveScanner } from './OMRLiveScanner';
 import { OMRSheetPrintStudio } from './OMRSheetPrintStudio';
 import { OMRBatchGrader } from './OMRBatchGrader';
+import { OMRTemplateLibraryModal } from './OMRTemplateLibraryModal';
+import { SchoolSettingsModal } from '../common/SchoolSettingsModal';
 import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
 import { OMRColorLegendBar } from './OMRVerificationPanel';
 import {
@@ -96,6 +106,8 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const [inspectingLoading, setInspectingLoading] = useState<boolean>(false);
   const [editEssayScore, setEditEssayScore] = useState<number>(0);
   const [editShortEdits, setEditShortEdits] = useState<Record<number, string>>({});
+  const [showLibraryModal, setShowLibraryModal] = useState<boolean>(false);
+  const [showSchoolSettingsModal, setShowSchoolSettingsModal] = useState<boolean>(false);
 
   // Initial Load
   useEffect(() => {
@@ -212,6 +224,33 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
     setActiveTemplate(normalized);
     const saved = await saveOMRTemplate(normalized);
     setTemplates((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
+  };
+
+  const handleSaveAsNewTemplate = async (
+    tpl: OMRTemplateConfig,
+    targetTab: 'print' | 'scan' | 'keys' = 'print'
+  ) => {
+    const normalized = ensureVariantKeysCoverCounts(tpl);
+    const saved = await saveOMRTemplate(normalized);
+    setTemplates((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
+    setActiveTemplate(saved);
+    setLinkedQuestions([]);
+    setEditingCode(saved.examCodes[0]?.code || '101');
+    setResults([]);
+    setActiveSubTab(targetTab);
+    setStatusMessage(`Đã tạo và chọn mẫu phiếu "${saved.title}".`);
+  };
+
+  const handleDuplicateActiveTemplate = async () => {
+    if (!activeTemplate) return;
+    const cloned = cloneTemplateAsCustom(activeTemplate);
+    await handleSaveAsNewTemplate(cloned, 'print');
+  };
+
+  const handleCreateNewVersionOfActive = async () => {
+    if (!activeTemplate) return;
+    const nextVer = createNewTemplateVersion(activeTemplate);
+    await handleSaveAsNewTemplate(nextVer, 'print');
   };
 
   const handleSaveScanResult = async (
@@ -438,6 +477,46 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowLibraryModal(true)}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+              title="Mở Thư viện 6 mẫu phiếu OMR chuẩn năm 2026 (gồm mẫu tham khảo BGD CV 1257)"
+            >
+              <Library className="w-3.5 h-3.5" />
+              <span>Thư viện phiếu 2026</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDuplicateActiveTemplate}
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 cursor-pointer"
+              title="Nhân bản mẫu phiếu đang chọn thành bản tùy chỉnh mới"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>Nhân bản</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCreateNewVersionOfActive}
+              className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold flex items-center gap-1.5 cursor-pointer"
+              title="Tạo phiên bản mới để nâng cấp cấu trúc mà không mất kết quả chấm cũ"
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>Phiên bản mới</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSchoolSettingsModal(true)}
+              className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold flex items-center gap-1.5 cursor-pointer"
+              title="Cấu hình Tên trường mặc định & điểm mặc định theo loại câu hỏi"
+            >
+              <Building2 className="w-3.5 h-3.5 text-teal-600" />
+              <span>Trường &amp; Điểm</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleCreateStandaloneTemplate}
               className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold flex items-center gap-1.5 cursor-pointer"
             >
@@ -555,6 +634,8 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
         <OMRSheetPrintStudio
           template={activeTemplate}
           onUpdateTemplate={handlePersistTemplate}
+          onCloneAsCustom={handleDuplicateActiveTemplate}
+          onOpenLibrary={() => setShowLibraryModal(true)}
           classes={classes}
         />
       )}
@@ -1204,6 +1285,27 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
           </div>
         </div>
       )}
+      {/* 2026 OMR Template Library Modal */}
+      <OMRTemplateLibraryModal
+        isOpen={showLibraryModal}
+        onClose={() => setShowLibraryModal(false)}
+        savedTemplates={templates}
+        activeTemplateId={activeTemplate.id}
+        onSelectTemplate={(tpl, targetTab) => {
+          handleSelectTemplate(tpl.id);
+          if (targetTab) setActiveSubTab(targetTab);
+        }}
+        onSaveAsNewTemplate={handleSaveAsNewTemplate}
+      />
+
+      {/* Centralized School & Default Scoring Settings Modal */}
+      <SchoolSettingsModal
+        isOpen={showSchoolSettingsModal}
+        onClose={() => setShowSchoolSettingsModal(false)}
+        onSaved={(cfg) => {
+          setStatusMessage(`Đã lưu tên trường mặc định "${cfg.schoolName}" và biểu điểm mặc định.`);
+        }}
+      />
     </div>
   );
 };
