@@ -67,13 +67,95 @@ function balanceLeftRightBrackets(code: string): string {
   return code;
 }
 
+function renderInlineMathInHtml(html: string): string {
+  return html.replace(/(\$\$[\s\S]+?\$\$|\$[^\$\n]+?\$)/g, (part) => {
+    const isDisplay = part.startsWith('$$') && part.endsWith('$$');
+    let mathCode = (isDisplay ? part.slice(2, -2) : part.slice(1, -1)).trim();
+    mathCode = balanceLeftRightBrackets(mathCode);
+    try {
+      return katex.renderToString(mathCode, {
+        displayMode: isDisplay,
+        throwOnError: false,
+        strict: false,
+        macros: KATEX_MACROS,
+      });
+    } catch {
+      return part;
+    }
+  });
+}
+
+function decorateHtmlTable(rawTable: string): string {
+  let tbl = rawTable
+    .replace(
+      /<table\b[^>]*>/i,
+      '<table class="w-full border-collapse border border-slate-300 text-xs bg-white">'
+    )
+    .replace(/<th\b([^>]*)>/gi, '<th$1 class="border border-slate-300 bg-slate-100 px-2.5 py-1.5 font-bold text-left text-slate-900">')
+    .replace(/<td\b([^>]*)>/gi, '<td$1 class="border border-slate-300 px-2.5 py-1.5 align-top text-slate-800">');
+  tbl = renderInlineMathInHtml(tbl);
+  return `<div class="my-2 max-w-full overflow-x-auto">${tbl}</div>`;
+}
+
+function convertMarkdownTablesToHtml(text: string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const cur = lines[i]?.trim() || '';
+    const next = lines[i + 1]?.trim() || '';
+    const isMdHeader = /^\|.+\|$/.test(cur);
+    const isMdSeparator = /^\|[\s:|\-]+\|$/.test(next) && /-/.test(next);
+
+    if (isMdHeader && isMdSeparator) {
+      const parseRow = (rowStr: string) =>
+        rowStr
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+
+      const headers = parseRow(cur);
+      let html = '<table><thead><tr>' + headers.map((h) => `<th>${h}</th>`).join('') + '</tr></thead><tbody>';
+      i += 2;
+      while (i < lines.length && /^\|.+\|$/.test((lines[i] || '').trim())) {
+        const cols = parseRow(lines[i].trim());
+        html += '<tr>' + cols.map((c) => `<td>${c}</td>`).join('') + '</tr>';
+        i++;
+      }
+      html += '</tbody></table>';
+      out.push(html);
+      continue;
+    }
+    out.push(lines[i]);
+    i++;
+  }
+
+  return out.join('\n');
+}
+
 /**
  * Convert common markdown and safe HTML formatting to display-ready HTML
  */
 function formatTextDecorations(text: string): string {
   if (!text) return '';
 
-  let formatted = text;
+  // Convert Markdown pipe tables before masking HTML tables & inline images
+  let formatted = convertMarkdownTablesToHtml(text);
+
+  // Protect <table>...</table> and <img ...> from newline/markdown regex mutations
+  const preservedHtml: string[] = [];
+  formatted = formatted.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (tbl) => {
+    const idx = preservedHtml.length;
+    preservedHtml.push(decorateHtmlTable(tbl));
+    return `@@ET_HTML_${idx}@@`;
+  });
+  formatted = formatted.replace(/<img\b[^>]*\/?>/gi, (imgTag) => {
+    const idx = preservedHtml.length;
+    preservedHtml.push(imgTag);
+    return `@@ET_HTML_${idx}@@`;
+  });
 
   // Blockquotes: > text
   formatted = formatted.replace(
@@ -93,10 +175,10 @@ function formatTextDecorations(text: string): string {
     '<div class="flex items-start gap-2 my-1 pl-2"><span class="font-bold text-slate-700 dark:text-slate-300 min-w-[1.2rem] leading-relaxed">$1.</span><span class="flex-1">$2</span></div>'
   );
 
-  return formatted
+  formatted = formatted
     // Normalize remaining newlines to <br/>
     .replace(/\n/g, '<br/>')
-    // Bold: **text**
+    // Bold: **text** (and preserve verbatim HTML <strong>/<b>)
     .replace(/\*\*(.+?)\*\*/g, '<strong class="font-bold text-slate-900 dark:text-white">$1</strong>')
     // Italic: *text* (excluding already matched bold)
     .replace(/(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)/g, '<em class="italic">$1</em>')
@@ -106,6 +188,8 @@ function formatTextDecorations(text: string): string {
     // Underline: <u>text</u> or __text__
     .replace(/__(.+?)__/g, '<u class="underline decoration-slate-400 underline-offset-2">$1</u>')
     .replace(/<u>(.+?)<\/u>/gi, '<u class="underline decoration-slate-400 underline-offset-2">$1</u>');
+
+  return formatted.replace(/@@ET_HTML_(\d+)@@/g, (_, idxStr) => preservedHtml[Number(idxStr)] || '');
 }
 
 /**
@@ -183,10 +267,19 @@ export const MathRenderer: React.FC<MathRendererProps> = ({
       .replace(/\\\[([\s\S]+?)\\\]/g, '$$$$$1$$$$')
       .replace(/\\\(([\s\S]+?)\\\)/g, '$$$1$$');
 
-    // 3. Auto-wrap environments and un-delimited math
+    // 3. Protect raw <table>...</table> and <img ...> blocks BEFORE splitting by math regex
+    //    so formulas inside table cells don't shatter the outer <table> tag across spans
+    const protectedHtmlBlocks: string[] = [];
+    normalized = normalized.replace(/<table\b[^>]*>[\s\S]*?<\/table>|<img\b[^>]*\/?>/gi, (block) => {
+      const idx = protectedHtmlBlocks.length;
+      protectedHtmlBlocks.push(block);
+      return `@@ET_BLK_${idx}@@`;
+    });
+
+    // 4. Auto-wrap environments and un-delimited math
     normalized = autoWrapLatexFormulas(normalized);
 
-    // 4. Regex matching $$...$$ (display mode) or $...$ (inline mode, supporting multiline math)
+    // 5. Regex matching $$...$$ (display mode) or $...$ (inline mode, supporting multiline math)
     const mathRegex = /(\$\$[\s\S]+?\$\$|\$[\s\S]+?\$)/g;
     const parts = normalized.split(mathRegex);
 
@@ -241,8 +334,9 @@ export const MathRenderer: React.FC<MathRendererProps> = ({
         }
       }
 
-      // Rich formatted normal text
-      const formattedHtml = formatTextDecorations(part);
+      // Restore protected <table> / <img> blocks inside this text chunk before decorating
+      const restoredPart = part.replace(/@@ET_BLK_(\d+)@@/g, (_, idxStr) => protectedHtmlBlocks[Number(idxStr)] || '');
+      const formattedHtml = formatTextDecorations(restoredPart);
       return (
         <span 
           key={index} 

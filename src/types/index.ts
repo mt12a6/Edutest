@@ -255,6 +255,8 @@ export interface SystemLog {
 
 export interface ParsedDocxQuestion {
   questionNumber: number;
+  section?: 1 | 2 | 3 | 4;
+  sectionTitle?: string;
   type: QuestionType;
   prompt: string;
   imageUrl?: string;

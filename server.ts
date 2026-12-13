@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import { splitAnswerSheetAndExam } from './src/utils/examSheetSplitter';
 
 dotenv.config();
 
@@ -180,7 +181,7 @@ app.post('/api/verify-exam-access', (req, res) => {
 // AI Exam Parser using Gemini 4 Hydrogen (Multimodal: PDF, scanned page images, and text)
 app.post('/api/parse-exam', async (req, res) => {
   try {
-    const { fileBase64, fileName, mimeType, rawText, pageImagesBase64 } = req.body || {};
+    const { fileBase64, fileName, mimeType, rawText, pageImagesBase64, verbatimSheetTitle } = req.body || {};
     const apiKey = process.env.GEMINI_API_KEY;
 
     if (!apiKey) {
@@ -199,37 +200,59 @@ app.post('/api/parse-exam', async (req, res) => {
       }
     });
 
-    const systemPrompt = `Bạn là trợ lý chuyên gia sư phạm Việt Nam, có năng lực bóc tách, OCR ảnh/PDF scan và số hóa đề thi (Toán, Tin học, Khoa học tự nhiên, Văn, Tiếng Anh, Lịch sử, Địa lý...) từ tài liệu PDF, ảnh chụp trang đề hoặc văn bản Word.
+    const rawTextSplit = typeof rawText === 'string' && rawText.trim()
+      ? splitAnswerSheetAndExam(rawText, '')
+      : null;
+    const resolvedSheetTitle =
+      (typeof verbatimSheetTitle === 'string' && verbatimSheetTitle.trim())
+        ? verbatimSheetTitle.trim()
+        : (rawTextSplit?.hasAnswerSheet && rawTextSplit.sheetTitle ? rawTextSplit.sheetTitle : '');
+    const effectiveRawText = rawTextSplit ? rawTextSplit.examText : rawText;
+
+    const systemPrompt = `Bạn là chuyên gia bóc tách, OCR và số hóa đề thi chuẩn xác tuyệt đối từ tài liệu PDF, ảnh chụp trang đề, trang web hoặc văn bản Word.
 
 NGUYÊN TẮC BẮT BUỘC (TUYỆT ĐỐI KHÔNG VI PHẠM):
-1. CHỈ ĐỌC VÀ TRÍCH XUẤT NỘI DUNG THỰC TẾ CÓ TRONG TÀI LIỆU.
-2. KHÔNG TỰ SUY ĐOÁN ĐÁP ÁN KHI TÀI LIỆU KHÔNG GHI RÕ:
+1. XỬ LÝ KHI TÀI LIỆU CÓ "PHIẾU THI TRẮC NGHIỆM" Ở PHÍA TRÊN VÀ "ĐỀ THI" Ở PHÍA DƯỚI:
+   - Phần tiêu đề ("title"): CHỈ lấy NGUYÊN VĂN tiêu đề từ phiếu thi trắc nghiệm (giữ đúng từng chữ, chữ hoa/thường, dấu câu và cách trình bày; KHÔNG tự ý chỉnh sửa, rút gọn, diễn giải hoặc thay thế).
+   - Phần nội dung ("questions"): Bỏ qua bảng ô tô / SBD / mã đề trống của phiếu thi trắc nghiệm ở trên; trích xuất NGUYÊN VẸN đề thi nằm liền kề ngay phía dưới phiếu thi trắc nghiệm, bắt đầu từ nội dung đầu tiên của đề cho đến hết đề.
+2. TRÍCH XUẤT NGUYÊN VẸN – KHÔNG DIỄN GIẢI – KHÔNG BỎ SÓT:
+   - Giữ nguyên NGUYÊN VĂN 100% câu chữ, thứ tự phần, thứ tự câu hỏi, cấu trúc câu, đoạn văn/ngữ liệu dẫn dùng chung, phương án lựa chọn A/B/C/D, các ý Đúng/Sai a/b/c/d, bảng biểu (trình bày lại đầy đủ bằng thẻ HTML <table><tr><th>/<td>...</table> hoặc Markdown table giữ nguyên mọi ô/số liệu) và các dữ liệu đi kèm.
+   - TUYỆT ĐỐI KHÔNG bỏ sót, thêm mới, tóm tắt, diễn giải lại hoặc tự ý thay đổi bất kỳ nội dung nào.
+   - Chỉ chuẩn hóa các ký hiệu/công thức toán học thuần túy sang LaTeX ($...$ / $$...$$) để KaTeX hiển thị đúng mà không làm thay đổi lời văn gốc.
+3. KHÔNG TỰ SUY ĐOÁN ĐÁP ÁN KHI TÀI LIỆU KHÔNG GHI RÕ:
    - Nếu câu trắc nghiệm A/B/C/D không có dấu hiệu đánh dấu đáp án đúng (in đậm, gạch chân, dấu *, [x], bảng đáp án cuối đề...), BẮT BUỘC đặt "correctOption": null và "missingAnswerWarning": true. Tuyệt đối KHÔNG tự chọn bừa "A".
    - Nếu câu Đúng/Sai không ghi rõ Đ/S cho từng ý, đặt "missingAnswerWarning": true.
    - Nếu câu trả lời ngắn không có đáp số trong đề/bảng đáp án, đặt "acceptableAnswers": [] và "missingAnswerWarning": true.
-3. Tự động chuẩn hóa TẤT CẢ các công thức toán học, biểu thức, phương trình, số mũ, phân số, căn thức, ký hiệu tập hợp, hình học thành mã LaTeX chuẩn ($...$ cho inline và $$...$$ cho display) để hiển thị qua KaTeX.
 4. Bóc tách từng câu hỏi theo đúng định dạng JSON:
    - questionNumber: số thứ tự câu (1, 2, 3...)
+   - section: 1 | 2 | 3 | 4 (nếu có phân phần)
+   - sectionTitle: nguyên văn tiêu đề phần trong đề gốc (nếu có)
    - type: "multiple_choice" | "true_false" | "fill_blank" | "essay"
-   - prompt: Nội dung câu hỏi (chứa công thức LaTeX $...$, không chứa các phương án A, B, C, D)
-   - options: Nếu là multiple_choice thì là object { A: "...", B: "...", C: "...", D: "..." }
+   - prompt: Nguyên văn nội dung câu hỏi (kèm đoạn dẫn/bảng biểu/dữ liệu đi kèm ngay trước câu đó nếu có, giữ nguyên văn bản gốc, không chứa các phương án A, B, C, D)
+   - options: Nếu là multiple_choice thì là object { A: "...", B: "...", C: "...", D: "..." } giữ nguyên văn từng phương án
    - correctOption: "A" | "B" | "C" | "D" | null
    - subQuestions: Nếu là true_false thì là mảng 4 ý [{ key: "a", text: "...", correct: boolean }, ...]
    - acceptableAnswers: Nếu là fill_blank thì là mảng đáp số chấp nhận được (rỗng [] nếu không có trong nguồn)
-   - explanation: Lời giải chi tiết / hướng dẫn giải (nếu có trong nguồn, không có thì để "")
+   - explanation: Nguyên văn lời giải chi tiết / hướng dẫn giải (nếu có trong nguồn, không có thì để "")
    - points: Điểm số ghi trong đề (nếu không ghi thì trả về null để hệ thống áp dụng mặc định)
    - missingAnswerWarning: boolean (true nếu chưa có đáp án trong tài liệu)
-   - hasDiagram: boolean (true nếu câu hỏi có hình vẽ/hình học/đồ thị trong đề gốc)
-5. Phát hiện tiêu đề đề thi (title), môn học (subject), khối lớp (grade).
+   - hasDiagram: boolean (true nếu câu hỏi có hình vẽ/hình học/đồ thị/ảnh trong đề gốc)
+5. Phát hiện tiêu đề nguyên văn (title), môn học (subject), khối lớp (grade).${
+      resolvedSheetTitle
+        ? `\n\nLƯU Ý TIÊU ĐỀ PHIẾU THI ĐÃ XÁC ĐỊNH NGUYÊN VĂN: "${resolvedSheetTitle}" — BẮT BUỘC giữ nguyên chính xác chuỗi này cho trường "title".`
+        : ''
+    }
 
 Trả về ĐÚNG định dạng JSON:
 {
-  "title": "Tên đề thi",
+  "title": "Tiêu đề nguyên văn",
   "grade": "9",
   "subject": "Toán",
   "questions": [
     {
       "questionNumber": 1,
+      "section": 1,
+      "sectionTitle": "PHẦN I...",
       "type": "multiple_choice",
       "prompt": "...",
       "options": { "A": "...", "B": "...", "C": "...", "D": "..." },
@@ -254,7 +277,7 @@ Trả về ĐÚNG định dạng JSON:
         });
       });
       contents.push({
-        text: `Hãy OCR và bóc tách chính xác toàn bộ câu hỏi từ ${Math.min(14, pageImagesBase64.length)} trang ảnh scan đề thi "${fileName || 'PDF Scan'}" theo đúng schema JSON. Tuyệt đối không tự bịa đáp án nếu trang ảnh không có bảng đáp án.`
+        text: `Hãy OCR và trích xuất NGUYÊN VĂN toàn bộ đề thi từ ${Math.min(14, pageImagesBase64.length)} trang ảnh scan tài liệu "${fileName || 'PDF Scan'}" theo đúng schema JSON. Nếu có phiếu thi trắc nghiệm ở đầu, CHỈ lấy nguyên văn tiêu đề của phiếu và trích xuất toàn bộ đề thi liền kề ngay bên dưới đến hết đề; giữ nguyên thứ tự, câu hỏi, phương án, bảng biểu và dữ liệu đi kèm; không bỏ sót hay diễn giải.`
       });
     } else if (fileBase64 && mimeType === 'application/pdf') {
       const clean = fileBase64.includes(',') ? fileBase64.split(',')[1] : fileBase64;
@@ -265,11 +288,11 @@ Trả về ĐÚNG định dạng JSON:
         }
       });
       contents.push({
-        text: `Hãy bóc tách toàn bộ đề thi từ file PDF "${fileName || 'exam.pdf'}" sang định dạng JSON theo đúng yêu cầu. Tuyệt đối không tự đoán đáp án nếu đề không kèm bảng đáp án.`
+        text: `Hãy trích xuất NGUYÊN VĂN toàn bộ đề thi từ file PDF "${fileName || 'exam.pdf'}" sang JSON. Nếu có phiếu thi trắc nghiệm ở đầu, CHỈ lấy nguyên văn tiêu đề của phiếu và trích xuất toàn bộ đề thi liền kề ngay bên dưới đến hết đề; giữ nguyên thứ tự, cấu trúc, câu hỏi, phương án, bảng biểu và dữ liệu đi kèm; tuyệt đối không thêm mới, bỏ sót hay diễn giải.`
       });
-    } else if (rawText) {
+    } else if (effectiveRawText) {
       contents.push({
-        text: `Dưới đây là văn bản đề thi cần bóc tách và chuẩn hóa công thức toán sang LaTeX (không tự đoán đáp án nếu thiếu):\n\n${String(rawText).slice(0, 90000)}`
+        text: `Dưới đây là văn bản đề thi cần trích xuất nguyên văn sang JSON (không bỏ sót, không diễn giải, không tự đoán đáp án nếu thiếu):\n\n${String(effectiveRawText).slice(0, 140000)}`
       });
     } else {
       return res.status(400).json({ success: false, error: 'Thiếu dữ liệu tệp (fileBase64, pageImagesBase64 hoặc rawText).' });
@@ -286,6 +309,9 @@ Trả về ĐÚNG định dạng JSON:
 
     const responseText = response.text || '{}';
     const parsedData = JSON.parse(responseText);
+    if (resolvedSheetTitle) {
+      parsedData.title = resolvedSheetTitle;
+    }
 
     return res.json({
       success: true,
@@ -534,7 +560,7 @@ app.post('/api/import-from-url', async (req, res) => {
         fileName: suggestedName,
         title: pageTitle,
         text: plainText,
-        html: rawStr.slice(0, 120000)
+        html: rawStr.slice(0, 250000)
       });
     }
 
@@ -544,7 +570,7 @@ app.post('/api/import-from-url', async (req, res) => {
       kind: 'html_text',
       fileName: suggestedName,
       title: suggestedName.replace(/\.[^/.]+$/, ''),
-      text: rawStr.slice(0, 120000)
+      text: rawStr.slice(0, 250000)
     });
   } catch (err: any) {
     console.error('Lỗi /api/import-from-url:', err);

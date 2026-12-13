@@ -4,6 +4,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ParsedDocxQuestion, QuestionType, TrueFalseItem } from '../types';
 import { normalizeMathFormulas } from './mathFormatter';
 import { getDefaultPointsForQuestionType } from '../services/schoolSettingsService';
+import { examHtmlToLinearText, splitAnswerSheetAndExam } from './examSheetSplitter';
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -375,34 +376,41 @@ export async function parseDocxFile(file: File): Promise<ExamParseResult> {
 
   const rawHtml = htmlResult.value;
   const rawText = textResult.value;
+  const split = splitAnswerSheetAndExam(rawText, rawHtml);
+  const effectiveText = split.examText;
 
   const questions = parseExamTextAndHtml(rawText, rawHtml);
 
-  // Attempt to extract title from first few lines if available
-  const lines = rawText.split('\n').map(l => l.trim()).filter(Boolean);
+  // Extract title: when a "phiếu thi trắc nghiệm" is present at top, take its verbatim title untouched.
   let detectedTitle = '';
-  if (lines.length > 0 && !lines[0].toLowerCase().startsWith('câu') && !lines[0].toLowerCase().startsWith('question')) {
-    detectedTitle = lines[0];
+  if (split.hasAnswerSheet && split.sheetTitle) {
+    detectedTitle = split.sheetTitle;
+  } else {
+    const lines = effectiveText.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length > 0 && !lines[0].toLowerCase().startsWith('câu') && !lines[0].toLowerCase().startsWith('question')) {
+      detectedTitle = lines[0];
+    }
   }
 
-  // Detect grade and subject hints from text
+  // Detect grade and subject hints from exam text
   let detectedGrade = '6';
-  const gradeMatch = rawText.match(/(?:Lớp|Khối|Grade)\s*([0-9]{1,2})\b/i);
+  const gradeMatch = effectiveText.match(/(?:Lớp|Khối|Grade)\s*([0-9]{1,2})\b/i);
   if (gradeMatch) detectedGrade = gradeMatch[1];
 
   let detectedSubject = 'Toán';
-  if (/tin\s*học|tin\s*học\s*[6-9]|lập\s*trình|scratch|python|pascal|máy\s*tính/i.test(rawText)) {
+  if (/tin\s*học|tin\s*học\s*[6-9]|lập\s*trình|scratch|python|pascal|máy\s*tính/i.test(effectiveText)) {
     detectedSubject = 'Tin học';
-  } else if (/khoa\s*học\s*tự\s*nhiên|khtn|vật\s*lý|hóa\s*học|sinh\s*học/i.test(rawText)) {
+  } else if (/khoa\s*học\s*tự\s*nhiên|khtn|vật\s*lý|hóa\s*học|sinh\s*học/i.test(effectiveText)) {
     detectedSubject = 'Khoa học tự nhiên';
   }
 
   return {
     questions,
-    rawText,
+    rawText: effectiveText,
     detectedTitle: detectedTitle || file.name.replace(/\.[^/.]+$/, ''),
     detectedGrade,
-    detectedSubject
+    detectedSubject,
+    sourceMethod: 'docx'
   };
 }
 
@@ -434,6 +442,8 @@ function mapAiQuestionsToParsed(rawList: any[]): ParsedDocxQuestion[] {
 
     return {
       questionNumber: q.questionNumber || idx + 1,
+      section: q.section === 1 || q.section === 2 || q.section === 3 || q.section === 4 ? q.section : undefined,
+      sectionTitle: typeof q.sectionTitle === 'string' && q.sectionTitle.trim() ? q.sectionTitle.trim() : undefined,
       type: qType,
       prompt: normalizeMathFormulas(q.prompt || `Câu hỏi ${idx + 1}`),
       options: q.options
@@ -473,8 +483,25 @@ async function inspectPdfTextAndRenderImages(
   for (let p = 1; p <= numPages; p++) {
     const page = await doc.getPage(p);
     const tc = await page.getTextContent();
-    const pageStr = tc.items.map((it: any) => it.str || '').join(' ').trim();
-    if (pageStr) fullText += pageStr + '\n\n';
+    // Reconstruct physical line breaks using hasEOL and Y-coordinate transitions
+    let pageStr = '';
+    let prevY: number | null = null;
+    for (const item of tc.items as any[]) {
+      const str = item?.str ?? '';
+      const y = Array.isArray(item?.transform) ? Number(item.transform[5]) : null;
+      if (prevY !== null && y !== null && Math.abs(y - prevY) > 3.5) {
+        pageStr += '\n';
+      } else if (pageStr && !pageStr.endsWith('\n') && !pageStr.endsWith(' ') && str && !str.startsWith(' ')) {
+        pageStr += ' ';
+      }
+      pageStr += str;
+      if (item?.hasEOL) {
+        pageStr += '\n';
+      }
+      if (y !== null) prevY = y;
+    }
+    const cleanedPage = pageStr.replace(/[ \t]+\n/g, '\n').trim();
+    if (cleanedPage) fullText += cleanedPage + '\n\n';
   }
 
   const avgCharsPerPage = fullText.trim().length / Math.max(1, numPages);
@@ -517,6 +544,9 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
     console.warn('Không đọc được cấu trúc pdfjs trực tiếp:', err);
   }
 
+  const pdfSplit = pdfInspect?.text ? splitAnswerSheetAndExam(pdfInspect.text, '') : null;
+  const verbatimSheetTitle = pdfSplit?.hasAnswerSheet && pdfSplit.sheetTitle ? pdfSplit.sheetTitle : undefined;
+
   // 1. If PDF has readable text, try fast AI text/PDF parse or local heuristic fallback
   const bytes = new Uint8Array(arrayBuffer);
   let binary = '';
@@ -538,6 +568,7 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
             pageImagesBase64,
             fileName: file.name,
             mimeType: 'image/jpeg',
+            verbatimSheetTitle,
           }),
         });
         const ocrJson = await ocrRes.json();
@@ -545,7 +576,7 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
           return {
             questions: mapAiQuestionsToParsed(ocrJson.data.questions),
             rawText: `[OCR PDF Scan: ${file.name} · ${pdfInspect.numPages} trang]`,
-            detectedTitle: ocrJson.data.title || file.name.replace(/\.pdf$/i, ''),
+            detectedTitle: verbatimSheetTitle || ocrJson.data.title || file.name.replace(/\.pdf$/i, ''),
             detectedGrade: ocrJson.data.grade || '9',
             detectedSubject: ocrJson.data.subject || 'Toán',
             sourceMethod: 'pdf_ocr',
@@ -562,6 +593,7 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
         fileBase64,
         fileName: file.name,
         mimeType: 'application/pdf',
+        verbatimSheetTitle,
       }),
     });
 
@@ -569,8 +601,8 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
     if (response.ok && result.success && result.data?.questions?.length > 0) {
       return {
         questions: mapAiQuestionsToParsed(result.data.questions),
-        rawText: pdfInspect?.text || `[Đã phân tích từ PDF: ${file.name}]`,
-        detectedTitle: result.data.title || file.name.replace(/\.pdf$/i, ''),
+        rawText: pdfSplit?.examText || pdfInspect?.text || `[Đã phân tích từ PDF: ${file.name}]`,
+        detectedTitle: verbatimSheetTitle || result.data.title || file.name.replace(/\.pdf$/i, ''),
         detectedGrade: result.data.grade || '9',
         detectedSubject: result.data.subject || 'Toán',
         sourceMethod: 'pdf_ai',
@@ -583,8 +615,8 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
       if (localQs.length > 0) {
         return {
           questions: localQs,
-          rawText: pdfInspect.text,
-          detectedTitle: file.name.replace(/\.pdf$/i, ''),
+          rawText: pdfSplit?.examText || pdfInspect.text,
+          detectedTitle: verbatimSheetTitle || file.name.replace(/\.pdf$/i, ''),
           detectedGrade: '9',
           detectedSubject: 'Toán',
           sourceMethod: 'pdf_text',
@@ -600,8 +632,8 @@ export async function parsePdfFile(file: File): Promise<ExamParseResult> {
       if (localQs.length > 0) {
         return {
           questions: localQs,
-          rawText: pdfInspect.text,
-          detectedTitle: file.name.replace(/\.pdf$/i, ''),
+          rawText: pdfSplit?.examText || pdfInspect.text,
+          detectedTitle: verbatimSheetTitle || file.name.replace(/\.pdf$/i, ''),
           detectedGrade: '9',
           detectedSubject: 'Toán',
           sourceMethod: 'pdf_text',
@@ -664,12 +696,15 @@ export async function parseExamFromUrl(
 
   const rawText = String(payload.text || '');
   const rawHtml = String(payload.html || '');
+  const split = splitAnswerSheetAndExam(rawText, rawHtml);
+  const verbatimSheetTitle = split.hasAnswerSheet && split.sheetTitle ? split.sheetTitle : undefined;
+
   const localQuestions = parseExamTextAndHtml(rawText, rawHtml);
   if (localQuestions.length >= 2) {
     return {
       questions: localQuestions,
-      rawText,
-      detectedTitle: payload.title || payload.fileName || 'Đề thi từ liên kết',
+      rawText: split.examText,
+      detectedTitle: verbatimSheetTitle || payload.title || payload.fileName || 'Đề thi từ liên kết',
       detectedGrade: '9',
       detectedSubject: 'Toán',
       sourceMethod: 'url_html',
@@ -681,7 +716,8 @@ export async function parseExamFromUrl(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      rawText,
+      rawText: split.examText,
+      verbatimSheetTitle,
       fileName: payload.title || payload.fileName || url,
     }),
   });
@@ -689,8 +725,8 @@ export async function parseExamFromUrl(
   if (aiRes.ok && aiJson.success && aiJson.data?.questions?.length > 0) {
     return {
       questions: mapAiQuestionsToParsed(aiJson.data.questions),
-      rawText,
-      detectedTitle: aiJson.data.title || payload.title || 'Đề thi từ liên kết',
+      rawText: split.examText,
+      detectedTitle: verbatimSheetTitle || aiJson.data.title || payload.title || 'Đề thi từ liên kết',
       detectedGrade: aiJson.data.grade || '9',
       detectedSubject: aiJson.data.subject || 'Toán',
       sourceMethod: 'url_html',
@@ -700,8 +736,8 @@ export async function parseExamFromUrl(
   if (localQuestions.length > 0) {
     return {
       questions: localQuestions,
-      rawText,
-      detectedTitle: payload.title || 'Đề thi từ liên kết',
+      rawText: split.examText,
+      detectedTitle: verbatimSheetTitle || payload.title || 'Đề thi từ liên kết',
       sourceMethod: 'url_html',
     };
   }
@@ -709,66 +745,240 @@ export async function parseExamFromUrl(
   throw new Error(aiJson?.error || 'Đường link không chứa nội dung đề thi trắc nghiệm/tự luận hợp lệ.');
 }
 
+function detectSectionFromHeading(line: string): 1 | 2 | 3 | 4 | undefined {
+  const lower = line.toLowerCase();
+  if (/phần\s*(?:iv|4)\b|tự\s*luận/i.test(lower)) return 4;
+  if (/phần\s*(?:iii|3)\b|trả\s*lời\s*ngắn|điền\s*(?:kết\s*quả|đáp\s*số|khuyết)/i.test(lower)) return 3;
+  if (/phần\s*(?:ii|2)\b|đúng\s*[\/\-]\s*sai|đúng\s*hay\s*sai/i.test(lower)) return 2;
+  if (/phần\s*(?:i|1)\b|nhiều\s*phương\s*án|trắc\s*nghiệm/i.test(lower)) return 1;
+  return undefined;
+}
+
+const SECTION_HEADING_LINE_RE =
+  /^\s*(?:PHẦN\s+(?:I|II|III|IV|1|2|3|4|A|B)\b[^\n]*|[IVX]+\.\s+(?:TRẮC\s+NGHIỆM|ĐÚNG\s*[\/\-]\s*SAI|TRẢ\s+LỜI\s+NGẮN|TỰ\s+LUẬN|ĐỌC\s+HIỂU)[^\n]*|PART\s+(?:I|II|III|IV|1|2|3|4|[A-D])\b[^\n]*)/i;
+
+const SHARED_CONTEXT_CUE_RE =
+  /^\s*(?:đọc\s+(?:đoạn|văn\s+bản|bài|bảng)|dựa\s+vào\s+(?:đoạn|thông\s+tin|bảng|số\s+liệu|hình)|cho\s+(?:đoạn|bảng\s+số\s+liệu|dữ\s+liệu)|read\s+the\s+following|use\s+the\s+following)/i;
+
+function extractTrailingPreambleForNext(chunkText: string): {
+  trimmedChunk: string;
+  carriedSectionTitle?: string;
+  carriedSection?: 1 | 2 | 3 | 4;
+  carriedIntro?: string;
+} {
+  const lines = chunkText.split('\n');
+  let cutIdx = lines.length;
+  let carriedSectionTitle: string | undefined;
+  let carriedSection: 1 | 2 | 3 | 4 | undefined;
+  const carriedIntroLines: string[] = [];
+
+  for (let idx = lines.length - 1; idx >= 1; idx--) {
+    const line = lines[idx].trim();
+    if (!line) continue;
+
+    if (SECTION_HEADING_LINE_RE.test(line)) {
+      carriedSectionTitle = line;
+      carriedSection = detectSectionFromHeading(line);
+      cutIdx = idx;
+      break;
+    }
+
+    if (SHARED_CONTEXT_CUE_RE.test(line)) {
+      carriedIntroLines.unshift(lines[idx]);
+      cutIdx = idx;
+      continue;
+    }
+
+    // Stop walking upward once we hit an option line, answer line, or substantive question body line
+    if (/^(?:\*|\[x\]|\(\*\))?\s*[A-Da-d]\s*[\.\)]/i.test(line) || /^(?:Lời giải|Đáp án|Key)\s*[:.]/i.test(line)) {
+      break;
+    }
+
+    // Allow carrying a trailing table/passage/instruction right after a section cue if one follows above
+    if (carriedIntroLines.length > 0 && (line.startsWith('<table') || line.startsWith('[[IMG:') || line.length > 20)) {
+      carriedIntroLines.unshift(lines[idx]);
+      cutIdx = idx;
+      continue;
+    }
+    break;
+  }
+
+  if (cutIdx === lines.length) {
+    return { trimmedChunk: chunkText };
+  }
+
+  const trimmedChunk = lines.slice(0, cutIdx).join('\n').trim();
+  const carriedIntro = carriedIntroLines.join('\n').trim() || undefined;
+  return { trimmedChunk, carriedSectionTitle, carriedSection, carriedIntro };
+}
+
+function maskEmbeddedTablesAndImages(text: string): {
+  masked: string;
+  restore: (str: string) => string;
+} {
+  const tokens: string[] = [];
+  const masked = text.replace(/<table\b[^>]*>[\s\S]*?<\/table>|\[\[IMG:[^\]]+\]\]/gi, (m) => {
+    const idx = tokens.length;
+    tokens.push(m);
+    return `@@ET_BLK_${idx}@@`;
+  });
+  return {
+    masked,
+    restore: (str: string) =>
+      str.replace(/@@ET_BLK_(\d+)@@/g, (_, idxStr) => tokens[Number(idxStr)] || ''),
+  };
+}
+
+function extractInlineImagesFromSegment(segment: string): {
+  cleanSegment: string;
+  images: string[];
+} {
+  const images: string[] = [];
+  const cleanSegment = segment
+    .replace(/\[\[IMG:([^\]]+)\]\]/g, (_, src) => {
+      if (src) images.push(src);
+      return '';
+    })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { cleanSegment, images };
+}
+
 /**
- * Core parser supporting multiple Vietnamese & International exam formatting standards
+ * Core parser supporting multiple Vietnamese & International exam formatting standards.
+ * Automatically isolates any top "phiếu thi trắc nghiệm" and extracts verbatim the
+ * exam immediately below it through the end, preserving tables, images, sections, and order.
  */
 export function parseExamTextAndHtml(rawText: string, rawHtml: string): ParsedDocxQuestion[] {
-  // 1. Answer key map from table or bottom section
-  const answerKeyMap = extractAnswerKeyMap(rawText);
+  const split = splitAnswerSheetAndExam(rawText, rawHtml);
+  const examPlainText = split.examText;
+  const examHtml = split.examHtml;
 
-  // 2. Bold/underlined options in HTML (teacher markers)
-  const htmlCorrectMap = extractHtmlCorrectMap(rawHtml);
+  // 1. Answer key map from table or bottom section of the exam itself
+  const answerKeyMap = extractAnswerKeyMap(examPlainText);
 
-  // 3. Question-to-image mapping from HTML structure
-  const questionImageMap = extractHtmlQuestionImages(rawHtml);
-  const fallbackImages = extractAllHtmlImages(rawHtml);
+  // 2. Bold/underlined options in HTML (teacher markers) inside the exam slice
+  const htmlCorrectMap = extractHtmlCorrectMap(examHtml);
 
-  // Split text into question blocks
-  // Regex to match question start: "Câu 1:", "Câu 1.", "Câu 1 -", "Question 1:", "Bài 1:"
+  // 3. Question-to-image mapping from exam HTML structure
+  const questionImageMap = extractHtmlQuestionImages(examHtml);
+  const fallbackImages = extractAllHtmlImages(examHtml);
+
+  // 4. Build ordered linear exam stream preserving <table> and [[IMG:...]] inline
+  const isFullWebPageHtml = /<html\b|<body\b|<nav\b/i.test(examHtml);
+  let workStream =
+    examHtml && examHtml.trim().length > 0 && !isFullWebPageHtml
+      ? examHtmlToLinearText(examHtml)
+      : examPlainText;
+
+  if (!workStream.trim()) {
+    workStream = examPlainText;
+  }
+
+  // Exclude trailing answer-key matrix from creating fake questions when answer keys were detected
+  const keySectionRegex = /(?:^|\n)\s*(?:BẢNG ĐÁP ÁN|ĐÁP ÁN|ANSWER KEY|KEY)\s*[:\n]/i;
+  const keyMatch = workStream.match(keySectionRegex);
+  if (keyMatch && keyMatch.index !== undefined && answerKeyMap.size >= 2 && keyMatch.index > workStream.length * 0.3) {
+    workStream = workStream.slice(0, keyMatch.index).trim();
+  }
+
+  // Mask tables and inline image markers so regexes never match inside table cells or base64 data URIs
+  const { masked: maskedStream, restore } = maskEmbeddedTablesAndImages(workStream);
+
+  // Split masked stream into question blocks
   const questionRegex = /(?:^|\n)\s*(?:Câu|CÂU|Question|Bài)\s*([0-9]+)\s*[:.\-–]\s*/gi;
 
   const matches: Array<{ index: number; questionNumber: number }> = [];
   let match;
-  while ((match = questionRegex.exec(rawText)) !== null) {
+  while ((match = questionRegex.exec(maskedStream)) !== null) {
     matches.push({
       index: match.index,
       questionNumber: parseInt(match[1], 10)
     });
   }
 
-  const parsedQuestions: ParsedDocxQuestion[] = [];
-
-  if (matches.length > 0) {
-    for (let i = 0; i < matches.length; i++) {
-      const current = matches[i];
-      const nextIndex = i + 1 < matches.length ? matches[i + 1].index : rawText.length;
-      const chunk = rawText.slice(current.index, nextIndex);
-      // Prioritize image belonging directly to this question block
-      const attachedImage = questionImageMap.get(current.questionNumber) || fallbackImages[i] || undefined;
-      const parsed = parseSingleQuestionChunk(chunk, current.questionNumber, answerKeyMap, htmlCorrectMap, attachedImage);
-      parsedQuestions.push(parsed);
-    }
-  } else {
-    // Fallback: try parsing with number dot pattern "1.", "2.", "3."
-    const numberMatches: Array<{ index: number; questionNumber: number }> = [];
-    const numRegex = /(?:^|\n)\s*([0-9]+)\s*[\.\)]\s+(?=[A-ZÀ-Ỹa-z])/g;
-    while ((match = numRegex.exec(rawText)) !== null) {
-      numberMatches.push({
+  if (matches.length === 0) {
+    const numRegex = /(?:^|\n)\s*([0-9]+)\s*[\.\)]\s+(?=[A-ZÀ-Ỹa-z0-9])/g;
+    while ((match = numRegex.exec(maskedStream)) !== null) {
+      matches.push({
         index: match.index,
         questionNumber: parseInt(match[1], 10)
       });
     }
+  }
 
-    if (numberMatches.length > 0) {
-      for (let i = 0; i < numberMatches.length; i++) {
-        const current = numberMatches[i];
-        const nextIndex = i + 1 < numberMatches.length ? numberMatches[i + 1].index : rawText.length;
-        const chunk = rawText.slice(current.index, nextIndex);
-        const attachedImage = questionImageMap.get(current.questionNumber) || fallbackImages[i] || undefined;
-        const parsed = parseSingleQuestionChunk(chunk, current.questionNumber, answerKeyMap, htmlCorrectMap, attachedImage);
-        parsedQuestions.push(parsed);
+  const parsedQuestions: ParsedDocxQuestion[] = [];
+  if (matches.length === 0) {
+    return parsedQuestions;
+  }
+
+  // Inspect leading exam preamble before Question 1 (after the answer sheet ended)
+  const leadingPreamble = restore(maskedStream.slice(0, matches[0].index)).trim();
+  let currentSection: 1 | 2 | 3 | 4 | undefined = undefined;
+  let currentSectionTitle: string | undefined = undefined;
+  let pendingIntroForFirst = '';
+
+  if (leadingPreamble) {
+    const preambleLines = leadingPreamble.split('\n');
+    const keptIntroLines: string[] = [];
+    for (const rawLine of preambleLines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) {
+        if (keptIntroLines.length > 0) keptIntroLines.push('');
+        continue;
+      }
+      if (SECTION_HEADING_LINE_RE.test(trimmed)) {
+        currentSectionTitle = trimmed;
+        currentSection = detectSectionFromHeading(trimmed);
+        // When an answer sheet was present above, keep exact structure including section heading or non-heading lines
+        if (split.hasAnswerSheet) {
+          keptIntroLines.push(rawLine);
+        }
+        continue;
+      }
+      if (split.hasAnswerSheet || SHARED_CONTEXT_CUE_RE.test(trimmed) || trimmed.startsWith('<table') || trimmed.startsWith('[[IMG:')) {
+        keptIntroLines.push(rawLine);
       }
     }
+    pendingIntroForFirst = keptIntroLines.join('\n').trim();
+  }
+
+  let nextSectionTitle = currentSectionTitle;
+  let nextSection = currentSection;
+  let nextCarriedIntro = pendingIntroForFirst;
+
+  for (let i = 0; i < matches.length; i++) {
+    const current = matches[i];
+    const nextIndex = i + 1 < matches.length ? matches[i + 1].index : maskedStream.length;
+    const rawChunk = maskedStream.slice(current.index, nextIndex);
+
+    // Move any trailing PHẦN II / shared passage introducing Question i+1 out of chunk i
+    const { trimmedChunk, carriedSectionTitle, carriedSection, carriedIntro } =
+      i + 1 < matches.length
+        ? extractTrailingPreambleForNext(rawChunk)
+        : { trimmedChunk: rawChunk };
+
+    const restoredChunk = restore(trimmedChunk);
+    const fallbackImg = workStream.includes('[[IMG:') ? undefined : fallbackImages[i];
+    const attachedImage = questionImageMap.get(current.questionNumber) || fallbackImg || undefined;
+
+    const parsed = parseSingleQuestionChunk(
+      restoredChunk,
+      current.questionNumber,
+      answerKeyMap,
+      htmlCorrectMap,
+      attachedImage,
+      nextCarriedIntro,
+      nextSection,
+      nextSectionTitle
+    );
+    parsedQuestions.push(parsed);
+
+    if (carriedSectionTitle) {
+      nextSectionTitle = carriedSectionTitle;
+      nextSection = carriedSection;
+    }
+    nextCarriedIntro = carriedIntro || '';
   }
 
   return parsedQuestions;
@@ -779,7 +989,10 @@ function parseSingleQuestionChunk(
   qNumber: number,
   answerKeyMap: Map<number, 'A' | 'B' | 'C' | 'D'>,
   htmlCorrectMap: Map<number, 'A' | 'B' | 'C' | 'D'>,
-  attachedImage?: string
+  attachedImage?: string,
+  leadingIntro?: string,
+  section?: 1 | 2 | 3 | 4,
+  sectionTitle?: string
 ): ParsedDocxQuestion {
   const warnings: string[] = [];
 
@@ -790,7 +1003,7 @@ function parseSingleQuestionChunk(
   let promptAndOptions = cleanChunk;
   let explanation = '';
 
-  const explanationMatch = promptAndOptions.match(/(?:Lời giải|Hướng dẫn giải|Giải thích|Explanation)\s*[:.\-–]\s*([\s\S]*)$/i);
+  const explanationMatch = promptAndOptions.match(/(?:^|\n)\s*(?:Lời giải|Hướng dẫn giải|Giải thích|Explanation)\s*[:.\-–]\s*([\s\S]*)$/i);
   if (explanationMatch && explanationMatch.index !== undefined) {
     explanation = explanationMatch[1].trim();
     promptAndOptions = promptAndOptions.substring(0, explanationMatch.index).trim();
@@ -803,41 +1016,83 @@ function parseSingleQuestionChunk(
     promptAndOptions = promptAndOptions.substring(0, inlineAnswerMatch.index).trim();
   }
 
+  // Mask embedded <table>...</table> and [[IMG:...]] while detecting question type and splitting options
+  const { masked: maskedBody, restore } = maskEmbeddedTablesAndImages(promptAndOptions);
+
+  const prependLeadingIntro = (rawPrompt: string): { prompt: string; primaryImg?: string } => {
+    const combined = leadingIntro ? `${leadingIntro}\n\n${rawPrompt}` : rawPrompt;
+    const { cleanSegment, images } = extractInlineImagesFromSegment(combined);
+    const primaryImg = attachedImage || images[0];
+    let finalText = cleanSegment;
+    // Preserve extra images inline so zero images are ever dropped
+    const extraImages = attachedImage ? images.filter((u) => u !== attachedImage) : images.slice(1);
+    if (extraImages.length > 0) {
+      const extraTags = extraImages
+        .map((src) => `<img src="${src}" alt="Hình minh họa" class="max-h-72 max-w-full rounded-lg border my-2 object-contain" />`)
+        .join('\n');
+      finalText = `${finalText}\n${extraTags}`.trim();
+    }
+    return { prompt: finalText, primaryImg };
+  };
+
   // 1. Detect if this is a True / False question (4 sub-items a, b, c, d)
-  const isTrueFalseFormat = /(?:đúng\s*[\/\-]\s*sai|đúng\s*hay\s*sai|khẳng định nào sau đây)/i.test(promptAndOptions) ||
-    (/(?:^|\n)\s*[a-d]\s*[\)\.]/i.test(promptAndOptions) && !/(?:^|\n)\s*[A-D]\s*[\)\.]/i.test(promptAndOptions));
+  const isTrueFalseFormat =
+    section === 2 ||
+    /(?:đúng\s*[\/\-]\s*sai|đúng\s*hay\s*sai|khẳng định nào sau đây)/i.test(maskedBody) ||
+    (/(?:^|\n)\s*[a-d]\s*[\)\.]/i.test(maskedBody) && !/(?:^|\n)\s*[A-D]\s*[\)\.]/i.test(maskedBody));
 
   if (isTrueFalseFormat) {
-    const tfResult = parseTrueFalseQuestion(promptAndOptions, qNumber, explanation, attachedImage);
+    const tfResult = parseTrueFalseQuestion(
+      maskedBody,
+      restore,
+      qNumber,
+      explanation,
+      prependLeadingIntro,
+      section,
+      sectionTitle
+    );
     if (tfResult) return tfResult;
   }
 
   // 2. Detect if this is a Fill-in-the-blank (Trả lời ngắn / Điền kết quả)
-  const isFillBlankFormat = /(?:điền\s*kết\s*quả|trả\s*lời\s*ngắn|kết\s*quả\s*bằng|đáp\s*số\s*:)/i.test(promptAndOptions) &&
-    !/(?:^|\s)[A-D]\s*[\.\)]/i.test(promptAndOptions);
+  const isFillBlankFormat =
+    (section === 3 || /(?:điền\s*kết\s*quả|trả\s*lời\s*ngắn|kết\s*quả\s*bằng|đáp\s*số\s*:)/i.test(maskedBody)) &&
+    !/(?:^|\s)[A-D]\s*[\.\)]/i.test(maskedBody);
 
   if (isFillBlankFormat) {
-    return parseFillBlankQuestion(promptAndOptions, qNumber, explanation, attachedImage);
+    return parseFillBlankQuestion(
+      restore(maskedBody),
+      qNumber,
+      explanation,
+      prependLeadingIntro,
+      section,
+      sectionTitle
+    );
   }
 
   // 3. Detect if this is an Essay question (Tự luận)
-  const isEssayFormat = /(?:tự\s*luận|chứng\s*minh\s*rằng|hãy\s*giải\s*thích|bài\s*toán\s*sau)/i.test(promptAndOptions) &&
-    !/(?:^|\s)[A-D]\s*[\.\)]/i.test(promptAndOptions);
+  const isEssayFormat =
+    (section === 4 || /(?:tự\s*luận|chứng\s*minh\s*rằng|hãy\s*giải\s*thích|bài\s*toán\s*sau)/i.test(maskedBody)) &&
+    !/(?:^|\s)[A-D]\s*[\.\)]/i.test(maskedBody);
 
   if (isEssayFormat) {
+    const { prompt, primaryImg } = prependLeadingIntro(restore(maskedBody));
     return {
       questionNumber: qNumber,
+      section: section ?? 4,
+      sectionTitle,
       type: 'essay',
-      prompt: normalizeMathFormulas(promptAndOptions),
-      imageUrl: attachedImage,
+      prompt: normalizeMathFormulas(prompt),
+      imageUrl: primaryImg,
       explanation: normalizeMathFormulas(explanation),
       points: getDefaultPointsForQuestionType('essay'),
       warnings: []
     };
   }
 
-  // 4. Default: Multiple Choice 4 options (A, B, C, D)
-  const optionRegex = /(?:^|\s|\n)(\*|\[x\]|\(\*\))?\s*([A-D])\s*[\.\)]\s*([^\n\r]+?)(?=(?:\s+(\*|\[x\]|\(\*\))?\s*[A-D]\s*[\.\)]|\n\s*(\*|\[x\]|\(\*\))?\s*[A-D]\s*[\.\)]|$))/gi;
+  // 4. Default: Multiple Choice 4 options (A, B, C, D) — supports multi-line options and option tables/images
+  const optionRegex =
+    /(?:^|\s|\n)(\*|\[x\]|\(\*\))?\s*([A-D])\s*[\.\)]\s*([\s\S]+?)(?=(?:\s+(\*|\[x\]|\(\*\))?\s*[A-D]\s*[\.\)]|\n\s*(\*|\[x\]|\(\*\))?\s*[A-D]\s*[\.\)]|$))/gi;
 
   const foundOptions: Record<'A' | 'B' | 'C' | 'D', string> = {
     A: '',
@@ -845,31 +1100,44 @@ function parseSingleQuestionChunk(
     C: '',
     D: ''
   };
+  const foundOptionImages: Partial<Record<'A' | 'B' | 'C' | 'D', string>> = {};
 
   let detectedCorrectFromAsterisk: 'A' | 'B' | 'C' | 'D' | undefined = undefined;
 
-  const firstOptionIndex = promptAndOptions.search(/(?:^|\s|\n)(?:\*|\[x\]|\(\*\))?\s*[A-D]\s*[\.\)]/i);
-  let promptText = '';
+  const firstOptionIndex = maskedBody.search(/(?:^|\s|\n)(?:\*|\[x\]|\(\*\))?\s*[A-D]\s*[\.\)]/i);
+  let rawPromptText = '';
 
   if (firstOptionIndex !== -1) {
-    promptText = promptAndOptions.substring(0, firstOptionIndex).trim();
-    const optionsSection = promptAndOptions.substring(firstOptionIndex);
+    rawPromptText = restore(maskedBody.substring(0, firstOptionIndex).trim());
+    const optionsSection = maskedBody.substring(firstOptionIndex);
 
     let optMatch;
     while ((optMatch = optionRegex.exec(optionsSection)) !== null) {
       const marker = optMatch[1];
       const optKey = optMatch[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
-      const optText = optMatch[3].trim();
+      const rawOptContent = restore(optMatch[3].trim());
 
       if (['A', 'B', 'C', 'D'].includes(optKey)) {
-        foundOptions[optKey] = normalizeMathFormulas(optText);
+        const { cleanSegment, images } = extractInlineImagesFromSegment(rawOptContent);
+        if (images[0]) {
+          foundOptionImages[optKey] = images[0];
+        }
+        let finalOptText = cleanSegment;
+        if (images.length > 1) {
+          const extraTags = images
+            .slice(1)
+            .map((src) => `<img src="${src}" alt="Hình phương án ${optKey}" class="max-h-24 rounded border my-1 object-contain" />`)
+            .join('\n');
+          finalOptText = `${finalOptText}\n${extraTags}`.trim();
+        }
+        foundOptions[optKey] = normalizeMathFormulas(finalOptText);
         if (marker && (marker.includes('*') || marker.includes('[x]'))) {
           detectedCorrectFromAsterisk = optKey;
         }
       }
     }
   } else {
-    promptText = promptAndOptions;
+    rawPromptText = restore(maskedBody);
     warnings.push('Không tìm thấy các lựa chọn A, B, C, D theo định dạng chuẩn.');
   }
 
@@ -878,7 +1146,12 @@ function parseSingleQuestionChunk(
     || htmlCorrectMap.get(qNumber)
     || answerKeyMap.get(qNumber);
 
-  if (!foundOptions.A || !foundOptions.B || !foundOptions.C || !foundOptions.D) {
+  const hasOptA = Boolean(foundOptions.A || foundOptionImages.A);
+  const hasOptB = Boolean(foundOptions.B || foundOptionImages.B);
+  const hasOptC = Boolean(foundOptions.C || foundOptionImages.C);
+  const hasOptD = Boolean(foundOptions.D || foundOptionImages.D);
+
+  if (!hasOptA || !hasOptB || !hasOptC || !hasOptD) {
     warnings.push('Một số đáp án A/B/C/D bị thiếu hoặc định dạng chưa đúng.');
   }
 
@@ -886,12 +1159,17 @@ function parseSingleQuestionChunk(
     warnings.push('Chưa xác định được đáp án đúng từ tài liệu. Vui lòng chọn đáp án thủ công.');
   }
 
+  const { prompt: finalPrompt, primaryImg } = prependLeadingIntro(rawPromptText || `Câu hỏi số ${qNumber}`);
+
   return {
     questionNumber: qNumber,
+    section: section ?? 1,
+    sectionTitle,
     type: 'multiple_choice',
-    prompt: normalizeMathFormulas(promptText || `Câu hỏi số ${qNumber}`),
-    imageUrl: attachedImage,
+    prompt: normalizeMathFormulas(finalPrompt),
+    imageUrl: primaryImg,
     options: foundOptions,
+    optionImages: Object.keys(foundOptionImages).length > 0 ? foundOptionImages : undefined,
     correctOption,
     explanation: normalizeMathFormulas(explanation),
     points: getDefaultPointsForQuestionType('multiple_choice'),
@@ -901,18 +1179,25 @@ function parseSingleQuestionChunk(
 }
 
 function parseTrueFalseQuestion(
-  text: string, 
-  qNumber: number, 
-  explanation: string, 
-  attachedImage?: string
+  maskedText: string,
+  restore: (str: string) => string,
+  qNumber: number,
+  explanation: string,
+  prependLeadingIntro: (rawPrompt: string) => { prompt: string; primaryImg?: string },
+  section?: 1 | 2 | 3 | 4,
+  sectionTitle?: string
 ): ParsedDocxQuestion | null {
-  const itemRegex = /(?:^|\n|\s*)([a-d])\s*[\)\.]\s*([^\n]+)/gi;
+  const itemRegex = /(?:^|\n|\s*)([a-d])\s*[\)\.]\s*([\s\S]+?)(?=(?:\n\s*[a-d]\s*[\)\.]|$))/gi;
   const subQuestions: TrueFalseItem[] = [];
 
+  const firstIdx = maskedText.search(/(?:^|\n|\s*)[a-d]\s*[\)\.]/i);
+  const rawPrompt = firstIdx !== -1 ? restore(maskedText.substring(0, firstIdx).trim()) : 'Chọn Đúng hoặc Sai cho mỗi ý kiến sau:';
+  const itemsSection = firstIdx !== -1 ? maskedText.substring(firstIdx) : maskedText;
+
   let match;
-  while ((match = itemRegex.exec(text)) !== null) {
+  while ((match = itemRegex.exec(itemsSection)) !== null) {
     const key = match[1].toLowerCase() as 'a' | 'b' | 'c' | 'd';
-    let statement = match[2].trim();
+    let statement = restore(match[2].trim());
 
     let isCorrect = true;
     if (/(?:\[S\]|\(Sai\)|\bSai\b|\bS\b)$/i.test(statement)) {
@@ -927,14 +1212,15 @@ function parseTrueFalseQuestion(
   }
 
   if (subQuestions.length >= 2) {
-    const firstIdx = text.search(/(?:^|\n|\s*)[a-d]\s*[\)\.]/i);
-    const prompt = firstIdx !== -1 ? text.substring(0, firstIdx).trim() : 'Chọn Đúng hoặc Sai cho mỗi ý kiến sau:';
+    const { prompt, primaryImg } = prependLeadingIntro(rawPrompt || `Câu hỏi Đúng/Sai số ${qNumber}`);
 
     return {
       questionNumber: qNumber,
+      section: section ?? 2,
+      sectionTitle,
       type: 'true_false',
-      prompt: normalizeMathFormulas(prompt || `Câu hỏi Đúng/Sai số ${qNumber}`),
-      imageUrl: attachedImage,
+      prompt: normalizeMathFormulas(prompt),
+      imageUrl: primaryImg,
       subQuestions,
       explanation: normalizeMathFormulas(explanation),
       points: getDefaultPointsForQuestionType('true_false'),
@@ -946,15 +1232,18 @@ function parseTrueFalseQuestion(
 }
 
 function parseFillBlankQuestion(
-  text: string, 
-  qNumber: number, 
-  explanation: string, 
-  attachedImage?: string
+  text: string,
+  qNumber: number,
+  explanation: string,
+  prependLeadingIntro: (rawPrompt: string) => { prompt: string; primaryImg?: string },
+  section?: 1 | 2 | 3 | 4,
+  sectionTitle?: string
 ): ParsedDocxQuestion {
-  const answerMatch = text.match(/(?:Đáp số|Kết quả|Đáp án)\s*[:.\-–]\s*([^\n\r]+)/i);
+  const answerMatches = [...text.matchAll(/(?:Đáp số|Đáp án|(?<!Điền\s)Kết quả)\s*[:.\-–]\s*([^\n\r]+)/gi)];
+  const answerMatch = answerMatches.length > 0 ? answerMatches[answerMatches.length - 1] : null;
   const acceptableAnswers: string[] = [];
 
-  let prompt = text;
+  let rawPrompt = text;
   if (answerMatch && answerMatch.index !== undefined) {
     const rawAns = answerMatch[1].trim();
     if (rawAns) {
@@ -962,15 +1251,18 @@ function parseFillBlankQuestion(
       if (rawAns.includes('.')) acceptableAnswers.push(rawAns.replace('.', ','));
       if (rawAns.includes(',')) acceptableAnswers.push(rawAns.replace(',', '.'));
     }
-    prompt = text.substring(0, answerMatch.index).trim();
+    rawPrompt = text.substring(0, answerMatch.index).trim();
   }
 
+  const { prompt, primaryImg } = prependLeadingIntro(rawPrompt);
   const missingAns = acceptableAnswers.length === 0;
   return {
     questionNumber: qNumber,
+    section: section ?? 3,
+    sectionTitle,
     type: 'fill_blank',
     prompt: normalizeMathFormulas(prompt),
-    imageUrl: attachedImage,
+    imageUrl: primaryImg,
     acceptableAnswers,
     explanation: normalizeMathFormulas(explanation),
     points: getDefaultPointsForQuestionType('fill_blank'),
@@ -998,9 +1290,7 @@ function extractAnswerKeyMap(text: string): Map<number, 'A' | 'B' | 'C' | 'D'> {
 
 function extractHtmlCorrectMap(html: string): Map<number, 'A' | 'B' | 'C' | 'D'> {
   const map = new Map<number, 'A' | 'B' | 'C' | 'D'>();
-  // Match bold/underline options in HTML: <strong>A.</strong> or <u>A.</u> or <b>A.</b>
   const boldOptRegex = /(?:<strong>|<b>|<u>)\s*([A-D])\s*[\.\)]\s*(?:<\/strong>|<\/b>|<\/u>)/gi;
-  // Also question block tracking
   const qHtmlRegex = /(?:^|>|\n)\s*(?:<[^>]+>)*\s*(?:Câu|CÂU|Question|Bài)\s*([0-9]+)\s*[:.\-–]/gi;
   
   const matches: Array<{ qNum: number; index: number }> = [];

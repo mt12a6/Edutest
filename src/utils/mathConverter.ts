@@ -139,6 +139,8 @@ export function stripCommentsAndHtml(text: string): string {
   if (!text) return '';
   return text
     .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(?:td|th)>/gi, ' | ')
+    .replace(/<\/tr>/gi, ' ; ')
     .replace(/<\/p>/gi, ' ')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
@@ -150,6 +152,8 @@ export function stripCommentsAndHtml(text: string): string {
     // Remove TeX comment lines or % artifacts
     .replace(/(^|[^\\])%[^\n]*/g, '$1')
     .replace(/%\[[^\]]*\]/g, '')
+    .replace(/\s+\|\s+;/g, ' ;')
+    .replace(/\s{2,}/g, ' ')
     .trim();
 }
 

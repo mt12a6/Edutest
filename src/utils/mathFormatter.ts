@@ -6,7 +6,16 @@
 export function normalizeMathFormulas(text: string): string {
   if (!text) return '';
 
-  let processed = text;
+  // Mask embedded HTML tables, images, HTML tags, and URLs so they are never modified
+  const preservedBlocks: string[] = [];
+  let processed = text.replace(
+    /<table\b[^>]*>[\s\S]*?<\/table>|<img\b[^>]*\/?>|\[\[IMG:[^\]]+\]\]|<[^>]+>|https?:\/\/[^\s<>]+/gi,
+    (m) => {
+      const idx = preservedBlocks.length;
+      preservedBlocks.push(m);
+      return `@@EDUTEST_KEEP_${idx}@@`;
+    }
+  );
 
   // 1. If text is already containing balanced $...$ or $$...$$, check if parts need symbol normalization
   // Normalize Unicode math symbols inside and outside LaTeX
@@ -55,26 +64,15 @@ export function normalizeMathFormulas(text: string): string {
   }
 
   // 2. Identify standalone math expressions not yet enclosed in $...$
-  // Patterns like:
-  // "x^2 - 4x + 3 = 0"
-  // "y = 2x + 1"
-  // "f(x) = (2x + 1)/(x - 3)"
-  // "A = {1; 2; 3}"
-  // "\frac{1}{2}" (unwrapped LaTeX)
-  // "\sqrt{x}" (unwrapped LaTeX)
-
   // Auto-wrap unwrapped standard LaTeX commands: \frac{...}{...}, \sqrt{...}, \lim_{...}, \int_{...}
   processed = processed.replace(/(?<!\$)(?:\\frac\{[^{}]+\}\{[^{}]+\}|\\sqrt\{[^{}]+\}|\\left[([{|][\s\S]*?\\right[)\]}|])(?!\$)/g, (match) => {
     return `$${match}$`;
   });
 
   // Auto-wrap equations with equals and operators if they contain variables/powers:
-  // e.g. "x^2 + 5x + 6 = 0", "y = -x^2 + 2x", "a + b = c"
   const equationRegex = /(?<![\w$])([a-zA-Z]\s*[\^=+\-*/]\s*[0-9a-zA-Z()^+\-*/\s]+\s*=\s*[-+]?[0-9a-zA-Z()^+\-*/\s]+)(?![\w$])/g;
   processed = processed.replace(equationRegex, (match) => {
-    // Only wrap if it looks like real math (contains ^, +, -, *, /, or variables) and doesn't contain normal Vietnamese words
     if (/^[a-zA-Z0-9\s()^+\-*/=.,\\_]+$/.test(match) && /[=^+\-*/]/.test(match) && match.trim().length > 3) {
-      // Don't wrap if already inside $
       return `$${match.trim()}$`;
     }
     return match;
@@ -83,9 +81,7 @@ export function normalizeMathFormulas(text: string): string {
   // Convert simple fraction notations: e.g. (a+b)/(c+d) into \frac{a+b}{c+d} when inside $ or as standalone
   processed = processed.replace(/\$([^\$]+)\$/g, (full, mathInner) => {
     let clean = mathInner;
-    // (a)/(b) -> \frac{a}{b}
     clean = clean.replace(/\(([^()]+)\)\s*\/\s*\(([^()]+)\)/g, '\\frac{$1}{$2}');
-    // a/b with numbers e.g. 1/2, 3/4
     clean = clean.replace(/(?<=\s|^|\+|-|=)([0-9a-zA-Z]+)\s*\/\s*([0-9a-zA-Z]+)(?=\s|$|\+|-|=)/g, '\\frac{$1}{$2}');
     return `$${clean}$`;
   });
@@ -98,6 +94,9 @@ export function normalizeMathFormulas(text: string): string {
   // Clean up any double or adjacent delimiters like $$ ... $$ or $ $
   processed = processed.replace(/\$\s*\$/g, '');
   processed = processed.replace(/\$([^\$]+)\$\s*\$([^\$]+)\$/g, '$$$1 $2$$');
+
+  // Restore masked HTML tables/images/URLs verbatim
+  processed = processed.replace(/@@EDUTEST_KEEP_(\d+)@@/g, (_, idxStr) => preservedBlocks[Number(idxStr)] || '');
 
   return processed;
 }

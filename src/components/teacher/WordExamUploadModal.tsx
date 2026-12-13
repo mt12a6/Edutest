@@ -115,13 +115,17 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
     if (initialQuestions && initialQuestions.length > 0) {
       return initialQuestions.map(q => ({
         questionNumber: q.questionNumber,
+        section: q.section,
+        sectionTitle: q.sectionTitle,
         type: q.type,
         prompt: q.prompt,
         imageUrl: q.imageUrl,
         options: q.options,
+        optionImages: q.optionImages,
         correctOption: q.correctOption,
         subQuestions: q.subQuestions,
         acceptableAnswers: q.acceptableAnswers,
+        shortAnswerConfig: q.shortAnswerConfig,
         sampleAnswer: q.sampleAnswer,
         explanation: q.explanation,
         points: q.points ?? getDefaultPointsForQuestionType(q.type),
@@ -805,6 +809,12 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
           explanation: q.explanation || '',
           points: q.points ?? getDefaultPointsForQuestionType(qType)
         };
+        if (q.section) {
+          item.section = q.section;
+        }
+        if (q.sectionTitle && q.sectionTitle.trim()) {
+          item.sectionTitle = q.sectionTitle.trim();
+        }
         if (q.correctOption) {
           item.correctOption = q.correctOption;
         }
@@ -1541,6 +1551,12 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                             <option value="fill_blank">Trả lời ngắn / Điền kết quả</option>
                             <option value="essay">Tự luận</option>
                           </select>
+
+                          {q.sectionTitle && (
+                            <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold border border-slate-200 max-w-[200px] truncate" title={q.sectionTitle}>
+                              {q.sectionTitle}
+                            </span>
+                          )}
 
                           {q.imageUrl && (
                             <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[11px] font-bold border border-indigo-200">
