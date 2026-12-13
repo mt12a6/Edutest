@@ -7,7 +7,30 @@ export type AnswerSheetAttachmentMode =
   | 'omr_attached'
   | 'omr_separate';
 
+export type AnswerSheetPosition = 'top' | 'bottom';
+
 export type RegularSheetColumns = 2 | 3;
+
+export interface EssaySpaceConfig {
+  mode: 'auto' | 'fixed';
+  fixedLines: number;
+  perQuestionLines?: Record<string, number>;
+  showGuides?: boolean;
+}
+
+export const DEFAULT_ESSAY_SPACE_CONFIG: EssaySpaceConfig = {
+  mode: 'auto',
+  fixedLines: 5,
+  perQuestionLines: {},
+  showGuides: true,
+};
+
+export interface ExamContentBlock {
+  type: 'text' | 'table' | 'image';
+  text?: string;
+  rows?: string[][];
+  imageSrc?: string;
+}
 
 export interface RegularSheetPart1Item {
   questionNumber: number;
@@ -29,6 +52,7 @@ export interface RegularSheetPart4EssayItem {
   questionNumber: number;
   questionId: string;
   points: number;
+  writingLines: number;
 }
 
 export interface RegularAnswerSheetStructure {
@@ -41,6 +65,187 @@ export interface RegularAnswerSheetStructure {
   part4EssayItems: RegularSheetPart4EssayItem[];
   essaySectionLabel: 'PHẦN III' | 'PHẦN IV';
   totalQuestionCount: number;
+}
+
+/**
+ * Computes suggested writing lines for an essay question based on points,
+ * question length/word-limit, and cognitive demand cues.
+ */
+export function computeRecommendedEssayLines(q: Question): number {
+  const pts = Number(q.points ?? getDefaultPointsForQuestionType('essay')) || 1;
+  let baseLines = 4;
+  if (pts <= 0.75) baseLines = 4;
+  else if (pts <= 1.25) baseLines = 5;
+  else if (pts <= 2.0) baseLines = 7;
+  else if (pts <= 3.0) baseLines = 9;
+  else if (pts <= 4.0) baseLines = 11;
+  else baseLines = 13;
+
+  const lower = (q.prompt || '').toLowerCase();
+  const wordCueMatch = lower.match(/(\d{2,4})\s*(chữ|từ|words)/);
+  const wordHint = wordCueMatch ? Number(wordCueMatch[1]) : 0;
+  if (wordHint >= 400) baseLines = Math.max(baseLines, 14);
+  else if (wordHint >= 250) baseLines = Math.max(baseLines, 10);
+  else if (wordHint >= 120) baseLines = Math.max(baseLines, 7);
+
+  if (q.sampleAnswer && q.sampleAnswer.length > 350) {
+    baseLines = Math.max(baseLines, 9);
+  }
+
+  const hasHighDemandCue =
+    /(chứng minh|phân tích|bình luận|viết đoạn văn|bài văn|vận dụng cao|so sánh|biện luận|giải thích chi tiết)/.test(
+      lower
+    );
+  const levelBoost = hasHighDemandCue ? 2 : 0;
+
+  return Math.max(3, Math.min(18, baseLines + levelBoost));
+}
+
+export function resolveEssayLinesForQuestion(
+  q: Question,
+  essayIndex: number,
+  config?: Partial<EssaySpaceConfig>
+): number {
+  const overrideById = q.id ? config?.perQuestionLines?.[q.id] : undefined;
+  const overrideByIdx = config?.perQuestionLines?.[`idx_${essayIndex}`];
+  const explicit = overrideById ?? overrideByIdx;
+  if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+    return Math.max(1, Math.min(28, Math.round(explicit)));
+  }
+  if (config?.mode === 'fixed') {
+    return Math.max(1, Math.min(28, Math.round(config.fixedLines || 5)));
+  }
+  return computeRecommendedEssayLines(q);
+}
+
+function decodeBasicEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+}
+
+function parseHtmlTableToRows(tableHtml: string): string[][] {
+  const rows: string[][] = [];
+  const rowMatches = tableHtml.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi) || [];
+  for (const rowHtml of rowMatches) {
+    const cells: string[] = [];
+    const cellRegex = /<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = cellRegex.exec(rowHtml)) !== null) {
+      const cleaned = decodeBasicEntities(
+        m[2]
+          .replace(/<br\s*\/?>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      cells.push(cleaned);
+    }
+    if (cells.length > 0) rows.push(cells);
+  }
+  return rows;
+}
+
+function parseMarkdownTableLines(lines: string[]): string[][] {
+  const rows: string[][] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+    const cells = inner.split('|').map((c) => c.trim());
+    // Skip markdown alignment separator rows like |---|---|
+    if (cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+    if (cells.length > 0) rows.push(cells);
+  }
+  return rows;
+}
+
+/**
+ * Splits a question prompt / content string containing HTML <table>, Markdown tables,
+ * or <img> / [[IMG:...]] markers into ordered renderable blocks so PDF & Word exports
+ * preserve tables and embedded images instead of stripping them.
+ */
+export function extractExamContentBlocks(raw: string): ExamContentBlock[] {
+  const source = String(raw || '').trim();
+  if (!source) return [];
+
+  const blocks: ExamContentBlock[] = [];
+  const pushTextChunk = (chunk: string) => {
+    const cleaned = decodeBasicEntities(
+      chunk
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+        .replace(/<li\b[^>]*>/gi, '• ')
+        .replace(/<[^>]+>/g, '')
+    )
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!cleaned) return;
+
+    // Split markdown pipe tables inside text chunk if present
+    const lines = cleaned.split(/\r?\n/);
+    let textBuf: string[] = [];
+    let tableBuf: string[] = [];
+
+    const flushText = () => {
+      const joined = textBuf.join('\n').trim();
+      if (joined) blocks.push({ type: 'text', text: joined });
+      textBuf = [];
+    };
+    const flushTable = () => {
+      if (tableBuf.length >= 2) {
+        const rows = parseMarkdownTableLines(tableBuf);
+        if (rows.length > 0) blocks.push({ type: 'table', rows });
+      } else if (tableBuf.length === 1) {
+        textBuf.push(tableBuf[0]);
+      }
+      tableBuf = [];
+    };
+
+    for (const line of lines) {
+      const isPipeRow = /^\s*\|.*\|\s*$/.test(line);
+      if (isPipeRow) {
+        flushText();
+        tableBuf.push(line);
+      } else {
+        flushTable();
+        textBuf.push(line);
+      }
+    }
+    flushTable();
+    flushText();
+  };
+
+  // Match HTML <table>...</table>, <img ...>, or [[IMG:...]]
+  const tokenRegex = /(<table\b[\s\S]*?<\/table>|<img\b[^>]*src\s*=\s*["']([^"']+)["'][^>]*\/?>|\[\[IMG:([^\]]+)\]\])/gi;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRegex.exec(source)) !== null) {
+    if (m.index > lastIdx) {
+      pushTextChunk(source.slice(lastIdx, m.index));
+    }
+    const token = m[1];
+    if (/^<table\b/i.test(token)) {
+      const rows = parseHtmlTableToRows(token);
+      if (rows.length > 0) {
+        blocks.push({ type: 'table', rows });
+      }
+    } else {
+      const imgSrc = (m[2] || m[3] || '').trim();
+      if (imgSrc) {
+        blocks.push({ type: 'image', imageSrc: imgSrc });
+      }
+    }
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < source.length) {
+    pushTextChunk(source.slice(lastIdx));
+  }
+
+  return blocks;
 }
 
 function deterministicShuffle<T>(list: T[], seedNum: number): T[] {
@@ -117,7 +322,8 @@ export function buildRegularAnswerSheetStructure(
   exam: Exam,
   questions: Question[],
   examCode: string,
-  columns: RegularSheetColumns = 3
+  columns: RegularSheetColumns = 3,
+  essaySpaceConfig?: Partial<EssaySpaceConfig>
 ): RegularAnswerSheetStructure {
   const { p1, p2, p3, p4 } = resolveOrderedExamQuestionsByCode(exam, questions, examCode);
 
@@ -142,6 +348,7 @@ export function buildRegularAnswerSheetStructure(
     questionNumber: idx + 1,
     questionId: q.id,
     points: q.points ?? defaultEssayPts,
+    writingLines: resolveEssayLinesForQuestion(q, idx, essaySpaceConfig),
   }));
 
   return {
@@ -156,3 +363,4 @@ export function buildRegularAnswerSheetStructure(
     totalQuestionCount: p1.length + p2.length + p3.length + p4.length,
   };
 }
+

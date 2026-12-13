@@ -17,6 +17,7 @@ import { getExamQuestions } from '../../services/db';
 import { OMRSheetSvg } from '../omr/OMRSheetSvg';
 import { OMRTemplateConfig } from '../../types/omr';
 import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
+import { saveOMRTemplate } from '../../services/omrService';
 import {
   buildExamPrintOMRTemplate,
   exportExamBundleToPdf,
@@ -26,7 +27,11 @@ import {
 import { RegularAnswerSheet } from './RegularAnswerSheet';
 import {
   AnswerSheetAttachmentMode,
+  AnswerSheetPosition,
+  DEFAULT_ESSAY_SPACE_CONFIG,
+  EssaySpaceConfig,
   RegularSheetColumns,
+  resolveEssayLinesForQuestion,
 } from '../../utils/regularAnswerSheetUtils';
 
 export type ExamPrintMode = 'exam' | 'omr_only' | 'exam_with_omr' | 'bundle_codes' | 'answers';
@@ -102,14 +107,16 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
 
   const resolveInitialSheetMode = (): AnswerSheetAttachmentMode => {
     const raw = mode || defaultMode;
-    if (raw === 'exam_with_omr' || raw === 'bundle_codes') return 'omr_attached';
+    if (raw === 'exam_with_omr' || raw === 'bundle_codes' || raw === 'exam') return 'omr_attached';
     return 'none';
   };
 
   const [printMode, setPrintMode] = useState<ExamPrintMode>(resolveInitialMode);
   const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>(resolveInitialSheetMode);
+  const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [includeEssayOnRegular, setIncludeEssayOnRegular] = useState<boolean>(true);
+  const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
   const [loadedQuestions, setLoadedQuestions] = useState<Question[]>(initialQuestions || []);
   const [schoolName, setSchoolName] = useState<string>(schoolCfg.schoolName.toUpperCase());
   const [examHeaderTitle, setExamHeaderTitle] = useState<string>('BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ');
@@ -135,6 +142,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
   const [exportBusy, setExportBusy] = useState<'idle' | 'pdf' | 'docx'>('idle');
   const [exportStatus, setExportStatus] = useState<string>('');
   const [exportError, setExportError] = useState<string | null>(null);
+  const [omrSyncState, setOmrSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
 
   useEffect(() => {
     if (isOpen) {
@@ -173,6 +181,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
     const tpl = buildExamPrintOMRTemplate(exam, questions, {
       presetId: omrPresetChoice,
       schoolName,
+      examSessionLabel: examHeaderTitle,
       paperSize: omrPaperSize,
       fontFamily,
       codes: activeCodes,
@@ -182,6 +191,29 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
       title: exam.title || examHeaderTitle,
     };
   }, [exam, questions, omrPresetChoice, schoolName, examHeaderTitle, omrPaperSize, fontFamily, activeCodes]);
+
+  const adjustEssayQuestionLines = (q: Question, idx: number, nextCount: number) => {
+    const clamped = Math.max(2, Math.min(24, nextCount));
+    const key = q.id || `idx_${idx}`;
+    setEssaySpaceConfig((prev) => ({
+      ...prev,
+      perQuestionLines: {
+        ...(prev.perQuestionLines || {}),
+        [key]: clamped,
+      },
+    }));
+  };
+
+  const handleSyncOmrTemplate = async () => {
+    setOmrSyncState('saving');
+    try {
+      await saveOMRTemplate(baseOmrTemplate);
+      setOmrSyncState('saved');
+      setTimeout(() => setOmrSyncState('idle'), 2800);
+    } catch {
+      setOmrSyncState('idle');
+    }
+  };
 
   const toggleBundleCode = (code: string) => {
     setBundleCodes((prev) => {
@@ -220,8 +252,10 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
         questions,
         mode: printMode,
         sheetMode,
+        sheetPosition,
         regularSheetCols,
         includeEssayOnRegularSheet: includeEssayOnRegular,
+        essaySpaceConfig,
         codes: activeCodes,
         schoolName,
         departmentName: schoolCfg.departmentName,
@@ -251,11 +285,14 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
         questions,
         mode: printMode,
         sheetMode,
+        sheetPosition,
         regularSheetCols,
         includeEssayOnRegularSheet: includeEssayOnRegular,
+        essaySpaceConfig,
         codes: activeCodes,
         schoolName,
         departmentName: schoolCfg.departmentName,
+        examHeaderTitle,
         fontFamily,
         omrTemplate: baseOmrTemplate,
         preFillExamCodeBubbles,
@@ -276,6 +313,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
   const renderExamPaper = (code: string, isForPrint = false, embedRegularSheet = false) => {
     const { p1, p2, p3, p4 } = getQuestionsForExamCode(exam, questions, code);
     const essaySectionNum = p3.length > 0 ? 'PHẦN IV' : 'PHẦN III';
+    const isTopFlow = sheetMode !== 'none' && sheetPosition === 'top';
 
     return (
       <div
@@ -285,8 +323,34 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
             : `bg-white p-6 sm:p-10 shadow-lg text-slate-950 ${docFontClass} leading-normal space-y-5`
         }
       >
+        {embedRegularSheet && sheetPosition === 'top' && (
+          <RegularAnswerSheet
+            exam={exam}
+            questions={questions}
+            examCode={code}
+            schoolName={schoolName}
+            examHeaderTitle={examHeaderTitle}
+            fontFamily={fontFamily}
+            columnCount={regularSheetCols}
+            position="top"
+            includeEssayArea={includeEssayOnRegular}
+            essaySpaceConfig={essaySpaceConfig}
+            compact
+            isForPrint={isForPrint}
+          />
+        )}
+
+        {isTopFlow && (
+          <div className="exam-section-header border-l-4 border-indigo-700 bg-indigo-50/70 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-950 flex flex-wrap items-center justify-between gap-2">
+            <span>PHẦN B. NỘI DUNG ĐỀ THI (MÃ ĐỀ: {code})</span>
+            <span className="font-semibold text-[11px] text-slate-700 normal-case">
+              Môn {exam.subjectName} · Khối {exam.grade} · {exam.durationMinutes} phút
+            </span>
+          </div>
+        )}
+
         {/* Header section (Nghị định 30/2020 style) */}
-        <div className="border-b-2 border-slate-900 pb-3">
+        <div className="border-b-2 border-slate-900 pb-3 break-inside-avoid">
           <div className="grid grid-cols-2 gap-4 text-center">
             <div className="space-y-0.5">
               <p className="font-bold text-xs uppercase tracking-wider">{schoolName}</p>
@@ -308,19 +372,21 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t border-dashed border-slate-400 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div>Họ và tên thí sinh: .......................................</div>
-            <div>Lớp: ............................</div>
-            <div>Số báo danh: ................</div>
-            <div>Phòng thi: ....................</div>
-          </div>
+          {!isTopFlow && (
+            <div className="mt-4 pt-3 border-t border-dashed border-slate-400 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div>Họ và tên thí sinh: .......................................</div>
+              <div>Lớp: ............................</div>
+              <div>Số báo danh: ................</div>
+              <div>Phòng thi: ....................</div>
+            </div>
+          )}
         </div>
 
         {/* Questions Body */}
         <div className="space-y-5 text-[13px] leading-relaxed">
           {p1.length > 0 && (
             <div className="space-y-3">
-              <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+              <div className="exam-section-header font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
                 PHẦN I. Thí sinh trả lời từ câu 1 đến câu {p1.length}. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
               </div>
               <div className="space-y-3.5">
@@ -448,51 +514,96 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
 
           {p4.length > 0 && (
             <div className="space-y-3 pt-2">
-              <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                {essaySectionNum}. CÂU HỎI TỰ LUẬN. Trình bày chi tiết lời giải vào giấy làm bài.
+              <div className="exam-section-header font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
+                {essaySectionNum}. CÂU HỎI TỰ LUẬN. Trình bày chi tiết lời giải vào vùng làm bài dưới đây.
               </div>
               <div className="space-y-4">
-                {p4.map((q, idx) => (
-                  <div key={`${code}-p4-${q.id}`} className="space-y-2 break-inside-avoid">
-                    <div className="font-semibold text-slate-900">
-                      <strong>
-                        Câu {idx + 1} ({q.points || 2.5} điểm):{' '}
-                      </strong>
-                      <MathRenderer content={q.prompt} inline />
-                    </div>
-                    {q.imageUrl && (
-                      <div className="py-1">
-                        <img
-                          src={q.imageUrl}
-                          alt="Hình minh họa"
-                          className="max-h-48 max-w-sm border p-1 rounded"
-                        />
+                {p4.map((q, idx) => {
+                  const writingLines = resolveEssayLinesForQuestion(q, idx, essaySpaceConfig);
+                  return (
+                    <div key={`${code}-p4-${q.id}`} className="space-y-2 break-inside-avoid">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="font-semibold text-slate-900 flex-1">
+                          <strong>
+                            Câu {idx + 1} ({q.points || 2.5} điểm):{' '}
+                          </strong>
+                          <MathRenderer content={q.prompt} inline />
+                        </div>
+                        {!isForPrint && (
+                          <div className="flex items-center gap-1 text-[10px] bg-slate-100 border border-slate-200 rounded-lg px-2 py-0.5 shrink-0">
+                            <span className="text-slate-600 font-semibold">Vùng viết:</span>
+                            <button
+                              type="button"
+                              onClick={() => adjustEssayQuestionLines(q, idx, writingLines - 1)}
+                              className="w-4 h-4 rounded bg-white border border-slate-300 font-bold hover:bg-slate-200 cursor-pointer"
+                              title="Giảm 1 dòng làm bài"
+                            >
+                              -
+                            </button>
+                            <span className="font-bold text-slate-900 px-1">{writingLines} dòng</span>
+                            <button
+                              type="button"
+                              onClick={() => adjustEssayQuestionLines(q, idx, writingLines + 1)}
+                              className="w-4 h-4 rounded bg-white border border-slate-300 font-bold hover:bg-slate-200 cursor-pointer"
+                              title="Thêm 1 dòng làm bài"
+                            >
+                              +
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    )}
-                    <div className="h-28 border border-dashed border-slate-300 rounded p-2 text-xs text-slate-500 italic bg-slate-50/40">
-                      <span className="font-bold text-slate-600 block not-italic text-[11px] mb-1">
-                        KHÔNG GIAN LÀM BÀI:
-                      </span>
-                      Thí sinh trình bày chi tiết các bước biến đổi và kết luận vào khung này hoặc phiếu làm bài.
+                      {q.imageUrl && (
+                        <div className="py-1">
+                          <img
+                            src={q.imageUrl}
+                            alt="Hình minh họa"
+                            className="max-h-48 max-w-sm border p-1 rounded"
+                          />
+                        </div>
+                      )}
+                      {essaySpaceConfig.showGuides !== false ? (
+                        <div className="border border-slate-300 rounded px-3 py-2 bg-white space-y-2.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                            Bài làm Câu {idx + 1}:
+                          </div>
+                          {Array.from({ length: writingLines }).map((_, lineIdx) => (
+                            <div
+                              key={lineIdx}
+                              className="h-4 border-b border-dotted border-slate-400"
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div
+                          className="border border-dashed border-slate-300 rounded p-2 text-xs text-slate-400 italic"
+                          style={{ minHeight: `${writingLines * 22}px` }}
+                        >
+                          Không gian làm bài ({writingLines} dòng)...
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
 
-          <div className="text-center text-xs font-bold pt-4 border-t border-slate-300 text-slate-600">
+          <div className="text-center text-xs font-bold pt-4 border-t border-slate-300 text-slate-600 break-inside-avoid">
             ---------- HẾT (Mã đề {code}) ----------
           </div>
 
-          {embedRegularSheet && (
+          {embedRegularSheet && sheetPosition === 'bottom' && (
             <RegularAnswerSheet
               exam={exam}
               questions={questions}
               examCode={code}
+              schoolName={schoolName}
+              examHeaderTitle={examHeaderTitle}
               fontFamily={fontFamily}
               columnCount={regularSheetCols}
+              position="bottom"
               includeEssayArea={includeEssayOnRegular}
+              essaySpaceConfig={essaySpaceConfig}
               compact
               isForPrint={isForPrint}
             />
@@ -684,6 +795,8 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
           prefill={{
             examCode: code,
             preFillExamCodeBubbles,
+            durationMinutes: exam.durationMinutes,
+            examSessionLabel: examHeaderTitle,
           }}
           forPrint={isForPrint}
         />
@@ -711,20 +824,39 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
     if (printMode === 'exam' || printMode === 'exam_with_omr') {
       const embedRegular = sheetMode === 'regular';
       const attachOmr = sheetMode === 'omr_attached' || sheetMode === 'omr_separate';
+      const omrFirst = attachOmr && sheetPosition === 'top';
       return (
         <div className={isForPrint ? '' : 'space-y-8'}>
+          {omrFirst && (
+            <>
+              {!isForPrint && (
+                <div className="flex items-center gap-3 text-xs font-bold text-emerald-800 uppercase tracking-wider">
+                  <div className="h-px flex-1 bg-emerald-300" />
+                  <span>
+                    PHẦN A: Phiếu OMR tự động đặt đầu đề thi (Tỷ lệ 1:1 · Mã {examCode})
+                  </span>
+                  <div className="h-px flex-1 bg-emerald-300" />
+                </div>
+              )}
+              <div className={isForPrint ? 'print-section-break' : ''}>
+                {renderOmrSheetBlock(examCode, isForPrint)}
+              </div>
+            </>
+          )}
+
           {!isForPrint && sheetMode === 'omr_separate' && (
             <div className="flex items-center gap-3 text-xs font-bold text-slate-700 uppercase tracking-wider">
               <div className="h-px flex-1 bg-slate-300" />
-              <span>Bộ 1: Đề thi chính thức (Mã đề {examCode})</span>
+              <span>PHẦN B: Nội dung Đề thi chính thức (Mã đề {examCode})</span>
               <div className="h-px flex-1 bg-slate-300" />
             </div>
           )}
-          <div className={isForPrint && attachOmr ? 'print-section-break' : ''}>
+
+          <div className={isForPrint && attachOmr && !omrFirst ? 'print-section-break' : ''}>
             {renderExamPaper(examCode, isForPrint, embedRegular)}
           </div>
 
-          {attachOmr && (
+          {attachOmr && !omrFirst && (
             <>
               {!isForPrint && (
                 <div className="flex items-center gap-3 text-xs font-bold text-emerald-800 uppercase tracking-wider">
@@ -761,47 +893,72 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
 
     // printMode === 'bundle_codes'
     if (sheetMode === 'omr_separate') {
+      const omrStack = activeCodes.map((code, idx) => (
+        <React.Fragment key={`sep-omr-${code}`}>
+          {!isForPrint && (
+            <div className="text-[11px] font-bold text-emerald-700 uppercase">
+              Phiếu OMR {idx + 1}/{activeCodes.length} — Mã đề {code}
+            </div>
+          )}
+          <div className={isForPrint ? 'print-section-break' : ''}>
+            {renderOmrSheetBlock(code, isForPrint)}
+          </div>
+        </React.Fragment>
+      ));
+      const examStack = activeCodes.map((code, idx) => (
+        <React.Fragment key={`sep-exam-${code}`}>
+          {!isForPrint && (
+            <div className="text-[11px] font-bold text-slate-600 uppercase">
+              Đề thi {idx + 1}/{activeCodes.length} — Mã đề {code}
+            </div>
+          )}
+          <div className={isForPrint ? 'print-section-break' : ''}>
+            {renderExamPaper(code, isForPrint, false)}
+          </div>
+        </React.Fragment>
+      ));
+
       return (
         <div className={isForPrint ? '' : 'space-y-8'}>
-          {!isForPrint && (
-            <div className="flex items-center gap-3 text-xs font-bold text-indigo-800 uppercase tracking-wider">
-              <div className="h-px flex-1 bg-indigo-300" />
-              <span>Bộ 1: Tập Đề thi ({activeCodes.length} mã đề)</span>
-              <div className="h-px flex-1 bg-indigo-300" />
-            </div>
-          )}
-          {activeCodes.map((code, idx) => (
-            <React.Fragment key={`sep-exam-${code}`}>
+          {sheetPosition === 'top' ? (
+            <>
               {!isForPrint && (
-                <div className="text-[11px] font-bold text-slate-600 uppercase">
-                  Đề thi {idx + 1}/{activeCodes.length} — Mã đề {code}
+                <div className="flex items-center gap-3 text-xs font-bold text-emerald-800 uppercase tracking-wider">
+                  <div className="h-px flex-1 bg-emerald-300" />
+                  <span>Bộ 1 (Phần A): Tập Phiếu OMR chuẩn 1:1 ({activeCodes.length} phiếu)</span>
+                  <div className="h-px flex-1 bg-emerald-300" />
                 </div>
               )}
-              <div className={isForPrint ? 'print-section-break' : ''}>
-                {renderExamPaper(code, isForPrint, false)}
-              </div>
-            </React.Fragment>
-          ))}
-
-          {!isForPrint && (
-            <div className="flex items-center gap-3 text-xs font-bold text-emerald-800 uppercase tracking-wider pt-2">
-              <div className="h-px flex-1 bg-emerald-300" />
-              <span>Bộ 2: Tập Phiếu OMR chuẩn 1:1 ({activeCodes.length} phiếu)</span>
-              <div className="h-px flex-1 bg-emerald-300" />
-            </div>
-          )}
-          {activeCodes.map((code, idx) => (
-            <React.Fragment key={`sep-omr-${code}`}>
+              {omrStack}
               {!isForPrint && (
-                <div className="text-[11px] font-bold text-emerald-700 uppercase">
-                  Phiếu OMR {idx + 1}/{activeCodes.length} — Mã đề {code}
+                <div className="flex items-center gap-3 text-xs font-bold text-indigo-800 uppercase tracking-wider pt-2">
+                  <div className="h-px flex-1 bg-indigo-300" />
+                  <span>Bộ 2 (Phần B): Tập Đề thi ({activeCodes.length} mã đề)</span>
+                  <div className="h-px flex-1 bg-indigo-300" />
                 </div>
               )}
-              <div className={isForPrint ? 'print-section-break' : ''}>
-                {renderOmrSheetBlock(code, isForPrint)}
-              </div>
-            </React.Fragment>
-          ))}
+              {examStack}
+            </>
+          ) : (
+            <>
+              {!isForPrint && (
+                <div className="flex items-center gap-3 text-xs font-bold text-indigo-800 uppercase tracking-wider">
+                  <div className="h-px flex-1 bg-indigo-300" />
+                  <span>Bộ 1: Tập Đề thi ({activeCodes.length} mã đề)</span>
+                  <div className="h-px flex-1 bg-indigo-300" />
+                </div>
+              )}
+              {examStack}
+              {!isForPrint && (
+                <div className="flex items-center gap-3 text-xs font-bold text-emerald-800 uppercase tracking-wider pt-2">
+                  <div className="h-px flex-1 bg-emerald-300" />
+                  <span>Bộ 2: Tập Phiếu OMR chuẩn 1:1 ({activeCodes.length} phiếu)</span>
+                  <div className="h-px flex-1 bg-emerald-300" />
+                </div>
+              )}
+              {omrStack}
+            </>
+          )}
 
           {includeAnswerKeyAtEnd &&
             activeCodes.map((code) => (
@@ -823,18 +980,27 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                 <span>
                   Bộ tài liệu {idx + 1}/{activeCodes.length}: Đề thi Mã {code}
                   {sheetMode === 'regular'
-                    ? ' + Phiếu thường cuối đề'
+                    ? sheetPosition === 'top'
+                      ? ' (Phiếu thường đầu đề)'
+                      : ' + Phiếu thường cuối đề'
                     : sheetMode === 'omr_attached'
-                    ? ' + Phiếu OMR 1:1'
+                    ? sheetPosition === 'top'
+                      ? ' (OMR 1:1 đầu đề → Nội dung)'
+                      : ' + Phiếu OMR 1:1'
                     : ''}
                 </span>
                 <div className="h-px flex-1 bg-slate-300" />
               </div>
             )}
+            {sheetMode === 'omr_attached' && sheetPosition === 'top' && (
+              <div className={isForPrint ? 'print-section-break' : ''}>
+                {renderOmrSheetBlock(code, isForPrint)}
+              </div>
+            )}
             <div className={isForPrint ? 'print-section-break' : ''}>
               {renderExamPaper(code, isForPrint, sheetMode === 'regular')}
             </div>
-            {sheetMode === 'omr_attached' && (
+            {sheetMode === 'omr_attached' && sheetPosition === 'bottom' && (
               <div className={isForPrint ? 'print-section-break' : 'mt-6'}>
                 {renderOmrSheetBlock(code, isForPrint)}
               </div>
@@ -1037,12 +1203,12 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                     {
                       id: 'regular' as const,
                       title: '2. Kèm phiếu tô đáp án thông thường',
-                      desc: 'Tích hợp cuối đề (2–3 cột), tiết kiệm giấy, chấm thủ công',
+                      desc: 'Tích hợp 2–3 cột gọn đẹp, tiết kiệm giấy, chấm thủ công',
                     },
                     {
                       id: 'omr_attached' as const,
                       title: '3. Kèm phiếu OMR tự động',
-                      desc: 'Gắn trang phiếu OMR chuẩn 1:1 ngay sau đề, quét Camera',
+                      desc: 'Đặt phiếu OMR chuẩn 1:1 cùng đề, quét Camera máy tính/điện thoại',
                     },
                     {
                       id: 'omr_separate' as const,
@@ -1105,6 +1271,87 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
               {(printMode === 'exam' ||
                 printMode === 'exam_with_omr' ||
                 printMode === 'bundle_codes') &&
+                sheetMode !== 'none' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-500 font-medium">Vị trí phiếu:</span>
+                    {(
+                      [
+                        { id: 'top' as const, label: 'Đầu đề (Phần A → B)' },
+                        { id: 'bottom' as const, label: 'Cuối đề' },
+                      ] as const
+                    ).map((pos) => (
+                      <button
+                        key={pos.id}
+                        type="button"
+                        onClick={() => setSheetPosition(pos.id)}
+                        className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                          sheetPosition === pos.id
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-white border border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {pos.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+              {(printMode === 'exam' ||
+                printMode === 'exam_with_omr' ||
+                printMode === 'bundle_codes') &&
+                questions.some((q) => q.type === 'essay') && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-500 font-medium">Dòng tự luận:</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEssaySpaceConfig((prev) => ({
+                          ...prev,
+                          mode: prev.mode === 'auto' ? 'fixed' : 'auto',
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                        essaySpaceConfig.mode === 'auto'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-amber-600 text-white'
+                      }`}
+                    >
+                      {essaySpaceConfig.mode === 'auto' ? 'Tự động theo điểm' : `Cố định ${essaySpaceConfig.fixedLines} dòng`}
+                    </button>
+                    {essaySpaceConfig.mode === 'fixed' && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEssaySpaceConfig((prev) => ({
+                              ...prev,
+                              fixedLines: Math.max(2, prev.fixedLines - 1),
+                            }))
+                          }
+                          className="w-5 h-5 rounded bg-white border border-slate-200 font-bold cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEssaySpaceConfig((prev) => ({
+                              ...prev,
+                              fixedLines: Math.min(20, prev.fixedLines + 1),
+                            }))
+                          }
+                          className="w-5 h-5 rounded bg-white border border-slate-200 font-bold cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {(printMode === 'exam' ||
+                printMode === 'exam_with_omr' ||
+                printMode === 'bundle_codes') &&
                 sheetMode === 'regular' && (
                   <>
                     <div className="flex items-center gap-1.5">
@@ -1125,7 +1372,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                       ))}
                     </div>
 
-                    {questions.some((q) => q.type === 'essay') && (
+                    {questions.some((q) => q.type === 'essay') && sheetPosition === 'bottom' && (
                       <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
                         <input
                           type="checkbox"
@@ -1200,6 +1447,27 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                       </button>
                     ))}
                   </div>
+
+                  <button
+                    type="button"
+                    disabled={omrSyncState === 'saving'}
+                    onClick={handleSyncOmrTemplate}
+                    className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1 cursor-pointer border transition-colors ${
+                      omrSyncState === 'saved'
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-white border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                    title="Lưu cấu hình và đáp án các mã đề để chấm tự động bằng camera máy tính/điện thoại"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>
+                      {omrSyncState === 'saving'
+                        ? 'Đang lưu...'
+                        : omrSyncState === 'saved'
+                        ? 'Đã đồng bộ OMR'
+                        : 'Đồng bộ máy quét OMR'}
+                    </span>
+                  </button>
 
                   {printMode !== 'omr_only' && (
                     <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
@@ -1324,6 +1592,10 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                 .print-section-break-before {
                   page-break-before: always !important;
                   break-before: page !important;
+                }
+                .exam-section-header {
+                  break-after: avoid !important;
+                  page-break-after: avoid !important;
                 }
                 .break-inside-avoid {
                   break-inside: avoid !important;

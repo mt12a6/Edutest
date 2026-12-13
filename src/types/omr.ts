@@ -69,6 +69,8 @@ export interface OMRTemplateConfig {
   schoolName: string;
   subjectName: string;
   grade: string;
+  durationMinutes?: number;
+  examSessionLabel?: string;
   linkedExamId?: string;
   fontFamily?: OMRSheetFontFamily;
   sbdDigits: 4 | 6;

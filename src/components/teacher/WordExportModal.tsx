@@ -17,6 +17,9 @@ import {
 } from '../../utils/examBundleExportUtils';
 import {
   AnswerSheetAttachmentMode,
+  AnswerSheetPosition,
+  DEFAULT_ESSAY_SPACE_CONFIG,
+  EssaySpaceConfig,
   RegularSheetColumns,
 } from '../../utils/regularAnswerSheetUtils';
 
@@ -41,7 +44,9 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
   const [fontSize, setFontSize] = useState<number>(22); // 11pt
   const [includeStudentBox, setIncludeStudentBox] = useState<boolean>(true);
   const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('none');
+  const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
+  const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -62,6 +67,7 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
         const omrTpl = buildExamPrintOMRTemplate(exam, questions, {
           presetId: 'auto',
           schoolName,
+          examSessionLabel: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
           paperSize: 'A4',
           fontFamily,
         });
@@ -70,7 +76,9 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
           questions,
           mode: selectedMode === 'answers_only' ? 'answers' : 'exam',
           sheetMode: selectedMode === 'answers_only' ? 'none' : sheetMode,
+          sheetPosition,
           regularSheetCols,
+          essaySpaceConfig,
           codes: [exam.examCode || exam.trialCode || '101'],
           schoolName,
           departmentName,
@@ -85,11 +93,14 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
         await exportExamToWord(exam, questions, selectedMode, {
           schoolName,
           departmentName,
+          examHeaderTitle: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
           fontSize,
           fontFamily,
           includeStudentBox,
           answerSheetMode: selectedMode === 'answers_only' ? 'none' : sheetMode,
+          sheetPosition,
           regularSheetCols,
+          essaySpaceConfig,
           includeOMRSheet:
             (sheetMode === 'omr_attached' || sheetMode === 'omr_separate') &&
             selectedMode !== 'answers_only',
@@ -324,7 +335,7 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
                         { id: 'none' as const, label: 'Không kèm phiếu' },
                         {
                           id: 'regular' as const,
-                          label: 'Phiếu tô thông thường (cuối đề)',
+                          label: 'Phiếu tô thông thường',
                         },
                         {
                           id: 'omr_attached' as const,
@@ -349,6 +360,83 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
                         {opt.label}
                       </button>
                     ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
+                    {sheetMode !== 'none' && (
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-500">Vị trí phiếu:</span>
+                        {(
+                          [
+                            { id: 'top' as const, label: 'Đầu đề (Phần A → B)' },
+                            { id: 'bottom' as const, label: 'Cuối đề' },
+                          ] as const
+                        ).map((pos) => (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() => setSheetPosition(pos.id)}
+                            className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                              sheetPosition === pos.id
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500">Dòng tự luận:</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEssaySpaceConfig((prev) => ({
+                            ...prev,
+                            mode: prev.mode === 'auto' ? 'fixed' : 'auto',
+                          }))
+                        }
+                        className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                          essaySpaceConfig.mode === 'auto'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-amber-600 text-white'
+                        }`}
+                      >
+                        {essaySpaceConfig.mode === 'auto'
+                          ? 'Tự động theo điểm'
+                          : `Cố định ${essaySpaceConfig.fixedLines} dòng`}
+                      </button>
+                      {essaySpaceConfig.mode === 'fixed' && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEssaySpaceConfig((prev) => ({
+                                ...prev,
+                                fixedLines: Math.max(2, prev.fixedLines - 1),
+                              }))
+                            }
+                            className="w-5 h-5 rounded bg-slate-100 font-bold cursor-pointer"
+                          >
+                            -
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEssaySpaceConfig((prev) => ({
+                                ...prev,
+                                fixedLines: Math.min(20, prev.fixedLines + 1),
+                              }))
+                            }
+                            className="w-5 h-5 rounded bg-slate-100 font-bold cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

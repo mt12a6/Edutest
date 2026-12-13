@@ -13,6 +13,8 @@ export interface OMRSheetPrefill {
   className?: string;
   sbd?: string;
   examCode?: string;
+  durationMinutes?: number;
+  examSessionLabel?: string;
   preFillSbdBubbles?: boolean;
   preFillExamCodeBubbles?: boolean;
 }
@@ -140,6 +142,12 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       `${geom.metaFlags.essaySectionLabel === 'PHẦN IV' ? 'P.IV' : 'P.III'}: Tự luận`
     );
   }
+  const resolvedDuration = prefill?.durationMinutes ?? template.durationMinutes;
+  const resolvedSessionLabel = prefill?.examSessionLabel || template.examSessionLabel;
+  const examRecognizeTag = (template.linkedExamId || template.id || '')
+    .replace(/^omr_tpl_/, '')
+    .slice(-8)
+    .toUpperCase();
 
   const scoreLabels =
     (template.part3ShortCount || 0) > 0 && geom.part3Section.visible
@@ -244,22 +252,23 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       <text
         x={geom.headerBox.x + 16}
         y={headerLine1Y}
-        fontSize={isCompactHeader ? 12 : 13}
+        fontSize={isCompactHeader ? 11.5 : 12.5}
         fontWeight={800}
         fill={palette.heading}
         fontFamily={fontStack}
       >
         {(template.schoolName || defaultSchoolUpper).toUpperCase()}
+        {resolvedSessionLabel ? ` · ${resolvedSessionLabel.toUpperCase().slice(0, 28)}` : ''}
       </text>
       <text
         x={geom.headerBox.x + 16}
         y={headerLine2Y}
-        fontSize={isCompactHeader ? 14.5 : 16}
+        fontSize={isCompactHeader ? 14 : 15.5}
         fontWeight={900}
         fill={palette.heading}
         fontFamily={fontStack}
       >
-        PHIẾU TRẢ LỜI TRẮC NGHIỆM — {(template.title || 'KIỂM TRA').toUpperCase()}
+        PHIẾU TRẢ LỜI TRẮC NGHIỆM — {(template.title || 'KIỂM TRA').toUpperCase().slice(0, 36)}
       </text>
       <text
         x={geom.headerBox.x + geom.headerBox.w - 16}
@@ -271,6 +280,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
         fontFamily={fontStack}
       >
         Môn: {template.subjectName || '---'} · Khối {template.grade || '---'}
+        {resolvedDuration ? ` · ${resolvedDuration} phút` : ''}
       </text>
       <text
         x={geom.headerBox.x + geom.headerBox.w - 16}
@@ -313,6 +323,20 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
       >
         THÔNG TIN THÍ SINH
       </text>
+      {examRecognizeTag && (
+        <text
+          x={geom.studentInfoBox.x + geom.studentInfoBox.w - 12}
+          y={geom.studentInfoBox.y + 17.5}
+          fontSize={10}
+          fontWeight={700}
+          fill={palette.textMuted}
+          textAnchor="end"
+          fontFamily={fontStack}
+        >
+          ID Đề: {examRecognizeTag}
+          {hasPrefillCode ? ` · Mã ${codeChars}` : ''}
+        </text>
+      )}
 
       {(() => {
         const isTallMinimal = !geom.metaFlags.showScoreBox && geom.studentInfoBox.h >= 220;
@@ -363,7 +387,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   fill="#334155"
                   fontFamily={fontStack}
                 >
-                  Kỳ kiểm tra: {(template.title || 'Đánh giá định kỳ').slice(0, 44)}
+                  Kỳ kiểm tra: {(resolvedSessionLabel || template.title || 'Đánh giá định kỳ').slice(0, 42)}
                 </text>
                 <text
                   x={geom.studentInfoBox.x + 14}
@@ -373,7 +397,7 @@ export const OMRSheetSvg: React.FC<OMRSheetSvgProps> = ({
                   fill="#475569"
                   fontFamily={fontStack}
                 >
-                  Ghi chú thí sinh: .......................................................................
+                  Thời gian: {resolvedDuration ? `${resolvedDuration} phút` : '........ phút'}   ·   Ghi chú: ..................................................
                 </text>
               </>
             )}

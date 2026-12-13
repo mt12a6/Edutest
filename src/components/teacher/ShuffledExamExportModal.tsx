@@ -25,7 +25,12 @@ import {
 import { RegularAnswerSheet } from '../common/RegularAnswerSheet';
 import {
   AnswerSheetAttachmentMode,
+  AnswerSheetPosition,
+  DEFAULT_ESSAY_SPACE_CONFIG,
+  EssaySpaceConfig,
   RegularSheetColumns,
+  resolveEssayLinesForQuestion,
+  resolveOrderedExamQuestionsByCode,
 } from '../../utils/regularAnswerSheetUtils';
 
 interface ShuffledExamExportModalProps {
@@ -60,7 +65,9 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
     schoolCfg.defaultFontFamily || 'Arial'
   );
   const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('regular');
+  const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
+  const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [variantCodes, setVariantCodes] = useState<string[]>(['101', '102', '103', '104']);
@@ -68,49 +75,24 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
   // Base URL for link sharing
   const appBaseUrl = window.location.origin;
 
-  // Generate variants for each code
+  // Generate variants using shared resolveOrderedExamQuestionsByCode so OMR, Answer Keys, and Print stay 100% synced
   const variants: ShuffledVariant[] = useMemo(() => {
     return variantCodes.map((code) => {
-      // Deterministic seed from exam ID and code
       const seed = (exam.id + '_' + code).split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
+      const { p1, p2, p3, p4 } = resolveOrderedExamQuestionsByCode(exam, questions, code);
 
-      const shuffleWithSeed = (list: Question[], sNum: number): Question[] => {
-        if (list.length <= 1) return list;
-        const copy = [...list];
-        let m = copy.length, t, i, s = sNum;
-        while (m) {
-          s = (s * 9301 + 49297) % 233280;
-          i = Math.floor((s / 233280) * m--);
-          t = copy[m];
-          copy[m] = copy[i];
-          copy[i] = t;
-        }
-        return copy;
-      };
-
-      // Group into 3 parts
-      const p1 = questions.filter(q => q.type === 'multiple_choice');
-      const p2 = questions.filter(q => q.type === 'true_false');
-      const p3 = questions.filter(q => q.type === 'fill_blank' || q.type === 'essay');
-
-      // Shuffle within each part
-      const sP1 = shuffleWithSeed(p1, seed + 11);
-      const sP2 = shuffleWithSeed(p2, seed + 37);
-      const sP3 = shuffleWithSeed(p3, seed + 73);
-
-      // Re-number sequentially 1..N
-      const combined = [...sP1, ...sP2, ...sP3].map((q, idx) => ({
+      const combined = [...p1, ...p2, ...p3, ...p4].map((q, idx) => ({
         ...q,
-        questionNumber: idx + 1
+        questionNumber: idx + 1,
       }));
 
       // Generate Answer Key for this variant
-      const answerKey = combined.map(q => {
+      const answerKey = combined.map((q) => {
         let correctDisplay = '';
         if (q.type === 'multiple_choice') {
           correctDisplay = q.correctOption || '---';
         } else if (q.type === 'true_false') {
-          const subAns = (q.subQuestions || []).map(s => `${s.key}: ${s.correct ? 'Đ' : 'S'}`).join('; ');
+          const subAns = (q.subQuestions || []).map((s) => `${s.key}: ${s.correct ? 'Đ' : 'S'}`).join('; ');
           correctDisplay = subAns;
         } else if (q.type === 'fill_blank') {
           correctDisplay = (q.acceptableAnswers || []).join(' hoặc ');
@@ -121,7 +103,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           questionNumber: q.questionNumber,
           type: q.type,
           correctDisplay,
-          points: q.points ?? getDefaultPointsForQuestionType(q.type)
+          points: q.points ?? getDefaultPointsForQuestionType(q.type),
         };
       });
 
@@ -129,12 +111,12 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
         code,
         seed,
         questions: combined,
-        answerKey
+        answerKey,
       };
     });
-  }, [variantCodes, exam.id, questions]);
+  }, [variantCodes, exam, questions]);
 
-  const currentVariant = variants.find(v => v.code === selectedCode) || variants[0];
+  const currentVariant = variants.find((v) => v.code === selectedCode) || variants[0];
 
   if (!isOpen) return null;
 
@@ -160,6 +142,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
       const omrTpl = buildExamPrintOMRTemplate(exam, currentVariant.questions, {
         presetId: 'auto',
         schoolName: schoolCfg.schoolName.toUpperCase(),
+        examSessionLabel: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
         paperSize: 'A4',
         fontFamily,
         codes: targetCodes,
@@ -176,7 +159,9 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           questions,
           mode: resolvedBundleMode,
           sheetMode: viewMode === 'print_key' ? 'none' : sheetMode,
+          sheetPosition,
           regularSheetCols,
+          essaySpaceConfig,
           codes: targetCodes,
           schoolName: schoolCfg.schoolName.toUpperCase(),
           departmentName: schoolCfg.departmentName.toUpperCase(),
@@ -193,10 +178,13 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           questions,
           mode: resolvedBundleMode,
           sheetMode: viewMode === 'print_key' ? 'none' : sheetMode,
+          sheetPosition,
           regularSheetCols,
+          essaySpaceConfig,
           codes: targetCodes,
           schoolName: schoolCfg.schoolName.toUpperCase(),
           departmentName: schoolCfg.departmentName.toUpperCase(),
+          examHeaderTitle: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
           fontFamily,
           omrTemplate: omrTpl,
           preFillExamCodeBubbles: true,
@@ -431,6 +419,30 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                         {fn}
                       </button>
                     ))}
+                    {sheetMode !== 'none' && (
+                      <div className="flex items-center gap-1 ml-2">
+                        <span className="text-slate-500">Vị trí:</span>
+                        {(
+                          [
+                            { id: 'top' as const, label: 'Đầu đề' },
+                            { id: 'bottom' as const, label: 'Cuối đề' },
+                          ] as const
+                        ).map((pos) => (
+                          <button
+                            key={pos.id}
+                            type="button"
+                            onClick={() => setSheetPosition(pos.id)}
+                            className={`px-2 py-1 rounded-lg font-bold cursor-pointer ${
+                              sheetPosition === pos.id
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {pos.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {sheetMode === 'regular' && (
                       <div className="flex items-center gap-1 ml-2">
                         <span className="text-slate-500">Cột phiếu:</span>
@@ -448,6 +460,27 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                             {c} cột
                           </button>
                         ))}
+                      </div>
+                    )}
+                    {currentVariant.questions.some((q) => q.type === 'essay') && (
+                      <div className="flex items-center gap-1 ml-2">
+                        <span className="text-slate-500">Dòng TL:</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEssaySpaceConfig((prev) => ({
+                              ...prev,
+                              mode: prev.mode === 'auto' ? 'fixed' : 'auto',
+                            }))
+                          }
+                          className={`px-2 py-1 rounded-lg font-bold cursor-pointer ${
+                            essaySpaceConfig.mode === 'auto'
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-amber-600 text-white'
+                          }`}
+                        >
+                          {essaySpaceConfig.mode === 'auto' ? 'Tự động' : `${essaySpaceConfig.fixedLines} dòng`}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -511,12 +544,39 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
 
               {/* Printable Document Container */}
               <div className={`p-8 sm:p-10 bg-white border border-slate-200 rounded-2xl shadow-sm text-slate-900 max-w-4xl mx-auto space-y-6 ${fontFamily === 'Times New Roman' ? 'font-serif' : 'font-sans'}`}>
-                
+
+                {sheetMode === 'regular' && sheetPosition === 'top' && (
+                  <RegularAnswerSheet
+                    exam={exam}
+                    questions={currentVariant.questions}
+                    examCode={currentVariant.code}
+                    schoolName={schoolCfg.schoolName.toUpperCase()}
+                    fontFamily={fontFamily}
+                    columnCount={regularSheetCols}
+                    position="top"
+                    includeEssayArea
+                    essaySpaceConfig={essaySpaceConfig}
+                    compact
+                  />
+                )}
+
+                {(sheetMode === 'omr_attached' || sheetMode === 'omr_separate') && sheetPosition === 'top' && (
+                  <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs font-semibold text-emerald-900">
+                    PHẦN A: Khi xuất PDF / Word, trang 1 sẽ tự động đặt Phiếu OMR chuẩn 1:1 cho Mã đề {currentVariant.code} ngay đầu bộ đề để chấm tự động bằng camera.
+                  </div>
+                )}
+
+                {sheetMode !== 'none' && sheetPosition === 'top' && (
+                  <div className="border-l-4 border-indigo-700 bg-indigo-50/70 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-950">
+                    PHẦN B. NỘI DUNG ĐỀ THI (MÃ ĐỀ: {currentVariant.code})
+                  </div>
+                )}
+
                 {/* School & Exam Header */}
                 <div className="grid grid-cols-2 gap-4 pb-4 border-b-2 border-slate-900 text-xs leading-normal">
                   <div className="space-y-1">
-                    <p className="font-bold uppercase tracking-wider">{getCachedSchoolConfig().departmentName}</p>
-                    <p className="font-bold uppercase">{getCachedSchoolConfig().schoolName}</p>
+                    <p className="font-bold uppercase tracking-wider">{schoolCfg.departmentName}</p>
+                    <p className="font-bold uppercase">{schoolCfg.schoolName}</p>
                     <p className="italic">
                       Năm học {new Date().getMonth() >= 7 ? `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}` : `${new Date().getFullYear() - 1} - ${new Date().getFullYear()}`}
                     </p>
@@ -542,97 +602,132 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
 
                 {/* Exam Questions Formatted */}
                 <div className="space-y-6 pt-2 font-sans text-xs sm:text-sm">
-                  
-                  {/* Part 1 Header */}
-                  {currentVariant.questions.some(q => q.type === 'multiple_choice') && (
-                    <div className="space-y-3">
-                      <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
-                        PHẦN I: Câu trắc nghiệm nhiều phương án lựa chọn. Thí sinh trả lời từ câu 1 đến câu {currentVariant.questions.filter(q => q.type === 'multiple_choice').length}. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
-                      </div>
-                      
-                      <div className="space-y-4">
-                        {currentVariant.questions.filter(q => q.type === 'multiple_choice').map((q) => (
-                          <div key={q.id} className="space-y-2">
-                            <p className="font-bold text-slate-900 leading-relaxed">
-                              Câu {q.questionNumber}: <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
-                            </p>
-                            {q.imageUrl && (
-                              <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
-                            )}
-                            {q.options && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-4">
-                                {(['A', 'B', 'C', 'D'] as const).map(k => (
-                                  <div key={k} className="flex items-start gap-2">
-                                    <span className="font-bold shrink-0">{k}.</span>
-                                    <span><MathRenderer content={q.options?.[k] || ''} inline /></span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                  {(() => {
+                    const p1List = currentVariant.questions.filter((q) => q.type === 'multiple_choice');
+                    const p2List = currentVariant.questions.filter((q) => q.type === 'true_false');
+                    const p3List = currentVariant.questions.filter((q) => q.type === 'fill_blank');
+                    const p4List = currentVariant.questions.filter((q) => q.type === 'essay');
+                    const essayLabel = p3List.length > 0 ? 'PHẦN IV' : 'PHẦN III';
 
-                  {/* Part 2 Header */}
-                  {currentVariant.questions.some(q => q.type === 'true_false') && (
-                    <div className="space-y-3 pt-4 border-t border-slate-200">
-                      <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
-                        PHẦN II: Câu trắc nghiệm Đúng / Sai. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.
-                      </div>
-                      
-                      <div className="space-y-5">
-                        {currentVariant.questions.filter(q => q.type === 'true_false').map((q) => (
-                          <div key={q.id} className="space-y-2">
-                            <p className="font-bold text-slate-900 leading-relaxed">
-                              Câu {q.questionNumber}: <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
-                            </p>
-                            {q.imageUrl && (
-                              <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
-                            )}
-                            <div className="space-y-1.5 pl-4">
-                              {(q.subQuestions || []).map((sub) => (
-                                <div key={sub.key} className="flex items-start justify-between gap-4 py-1 border-b border-dashed border-slate-200">
-                                  <div className="flex items-start gap-2">
-                                    <span className="font-bold">{sub.key})</span>
-                                    <span><MathRenderer content={sub.text} inline /></span>
-                                  </div>
-                                  <span className="text-[11px] text-slate-400 italic shrink-0">[ Đúng / Sai ]</span>
+                    return (
+                      <>
+                        {p1List.length > 0 && (
+                          <div className="space-y-3">
+                            <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
+                              PHẦN I: Câu trắc nghiệm nhiều phương án lựa chọn (Câu 1 – Câu {p1List.length}).
+                            </div>
+                            <div className="space-y-4">
+                              {p1List.map((q, idx) => (
+                                <div key={q.id} className="space-y-2 break-inside-avoid">
+                                  <p className="font-bold text-slate-900 leading-relaxed">
+                                    Câu {idx + 1}: <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
+                                  </p>
+                                  {q.imageUrl && (
+                                    <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
+                                  )}
+                                  {q.options && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-4">
+                                      {(['A', 'B', 'C', 'D'] as const).map((k) => (
+                                        <div key={k} className="flex items-start gap-2">
+                                          <span className="font-bold shrink-0">{k}.</span>
+                                          <span><MathRenderer content={q.options?.[k] || ''} inline /></span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               ))}
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                        )}
 
-                  {/* Part 3 Header */}
-                  {currentVariant.questions.some(q => q.type === 'fill_blank' || q.type === 'essay') && (
-                    <div className="space-y-3 pt-4 border-t border-slate-200">
-                      <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
-                        PHẦN III: Câu trả lời ngắn hoặc Tự luận. Thí sinh điền kết quả hoặc trình bày bài giải chi tiết.
-                      </div>
-                      
-                      <div className="space-y-4">
-                        {currentVariant.questions.filter(q => q.type === 'fill_blank' || q.type === 'essay').map((q) => (
-                          <div key={q.id} className="space-y-2">
-                            <p className="font-bold text-slate-900 leading-relaxed">
-                              Câu {q.questionNumber} ({q.points || 1} điểm): <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
-                            </p>
-                            {q.imageUrl && (
-                              <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
-                            )}
-                            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-400 italic text-xs">
-                              Đáp số / Bài làm: ............................................................................................................
+                        {p2List.length > 0 && (
+                          <div className="space-y-3 pt-4 border-t border-slate-200">
+                            <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
+                              PHẦN II: Câu trắc nghiệm Đúng / Sai (Câu 1 – Câu {p2List.length}). Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.
+                            </div>
+                            <div className="space-y-5">
+                              {p2List.map((q, idx) => (
+                                <div key={q.id} className="space-y-2 break-inside-avoid">
+                                  <p className="font-bold text-slate-900 leading-relaxed">
+                                    Câu {idx + 1}: <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
+                                  </p>
+                                  {q.imageUrl && (
+                                    <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
+                                  )}
+                                  <div className="space-y-1.5 pl-4">
+                                    {(q.subQuestions || []).map((sub) => (
+                                      <div key={sub.key} className="flex items-start justify-between gap-4 py-1 border-b border-dashed border-slate-200">
+                                        <div className="flex items-start gap-2">
+                                          <span className="font-bold">{sub.key})</span>
+                                          <span><MathRenderer content={sub.text} inline /></span>
+                                        </div>
+                                        <span className="text-[11px] text-slate-400 italic shrink-0">[ Đúng / Sai ]</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                        )}
 
+                        {p3List.length > 0 && (
+                          <div className="space-y-3 pt-4 border-t border-slate-200">
+                            <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
+                              PHẦN III: Câu trắc nghiệm trả lời ngắn (Câu 1 – Câu {p3List.length}).
+                            </div>
+                            <div className="space-y-4">
+                              {p3List.map((q, idx) => (
+                                <div key={q.id} className="space-y-2 break-inside-avoid">
+                                  <p className="font-bold text-slate-900 leading-relaxed">
+                                    Câu {idx + 1} ({q.points || 0.5} điểm): <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
+                                  </p>
+                                  {q.imageUrl && (
+                                    <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
+                                  )}
+                                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-400 italic text-xs">
+                                    Đáp số: ............................................................................................................
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {p4List.length > 0 && (
+                          <div className="space-y-3 pt-4 border-t border-slate-200">
+                            <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
+                              {essayLabel}: Câu hỏi Tự luận. Trình bày chi tiết lời giải vào vùng làm bài.
+                            </div>
+                            <div className="space-y-4">
+                              {p4List.map((q, idx) => {
+                                const writingLines = resolveEssayLinesForQuestion(q, idx, essaySpaceConfig);
+                                return (
+                                  <div key={q.id} className="space-y-2 break-inside-avoid">
+                                    <p className="font-bold text-slate-900 leading-relaxed">
+                                      Câu {idx + 1} ({q.points || 2.5} điểm): <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
+                                    </p>
+                                    {q.imageUrl && (
+                                      <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
+                                    )}
+                                    <div className="border border-slate-300 rounded px-3 py-2 bg-white space-y-2.5">
+                                      <div className="text-[10px] font-bold uppercase text-slate-500">
+                                        Bài làm Câu {idx + 1} ({writingLines} dòng):
+                                      </div>
+                                      {Array.from({ length: writingLines }).map((_, lineIdx) => (
+                                        <div key={lineIdx} className="h-4 border-b border-dotted border-slate-400" />
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div className="text-center pt-8 border-t border-slate-300 text-xs italic font-bold">
@@ -642,14 +737,17 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                   </p>
                 </div>
 
-                {sheetMode === 'regular' && (
+                {sheetMode === 'regular' && sheetPosition === 'bottom' && (
                   <RegularAnswerSheet
                     exam={exam}
-                    questions={questions}
+                    questions={currentVariant.questions}
                     examCode={currentVariant.code}
+                    schoolName={schoolCfg.schoolName.toUpperCase()}
                     fontFamily={fontFamily}
                     columnCount={regularSheetCols}
+                    position="bottom"
                     includeEssayArea
+                    essaySpaceConfig={essaySpaceConfig}
                     compact
                   />
                 )}
