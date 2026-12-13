@@ -335,7 +335,10 @@ async function syncOMRToExamResults(
     essayGradedBy: record.gradedBy,
     essayGradedAt: record.updatedAt,
     source: 'omr',
-    feedback: `Chấm OMR Camera · Mã đề ${record.examCode}${record.needsReview ? ' (Có ô cần rà soát)' : ''}`,
+    feedback:
+      record.gradingMode === 'manual_sheet'
+        ? `Chấm phiếu thường (Thủ công) · Mã đề ${record.examCode}`
+        : `Chấm OMR Camera · Mã đề ${record.examCode}${record.needsReview ? ' (Có ô cần rà soát)' : ''}`,
     partScores: {
       part1: {
         earned: record.part1Score,

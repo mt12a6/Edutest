@@ -19,7 +19,8 @@ import {
   Library,
   Building2,
   Copy,
-  GitBranch
+  GitBranch,
+  ClipboardEdit
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import {
@@ -56,6 +57,7 @@ import { useAuth } from '../../context/AuthContext';
 import { OMRLiveScanner } from './OMRLiveScanner';
 import { OMRSheetPrintStudio } from './OMRSheetPrintStudio';
 import { OMRBatchGrader } from './OMRBatchGrader';
+import { OMRManualSheetGrader } from './OMRManualSheetGrader';
 import { OMRTemplateLibraryModal } from './OMRTemplateLibraryModal';
 import { SchoolSettingsModal } from '../common/SchoolSettingsModal';
 import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
@@ -71,7 +73,7 @@ interface OMRModuleManagerProps {
   exams: Exam[];
   classes: SchoolClass[];
   initialExam?: Exam | null;
-  initialSubTab?: 'scan' | 'batch' | 'print' | 'keys' | 'results';
+  initialSubTab?: 'scan' | 'batch' | 'manual' | 'print' | 'keys' | 'results';
   onGradedSuccess?: () => void;
 }
 
@@ -85,7 +87,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const { profile, user } = useAuth();
   const graderName = profile?.displayName || user?.displayName || 'Giáo viên';
 
-  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'batch' | 'print' | 'keys' | 'results'>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'batch' | 'manual' | 'print' | 'keys' | 'results'>(initialSubTab);
   const [templates, setTemplates] = useState<OMRTemplateConfig[]>([]);
   const [activeTemplate, setActiveTemplate] = useState<OMRTemplateConfig | null>(null);
   const [linkedQuestions, setLinkedQuestions] = useState<Question[]>([]);
@@ -556,6 +558,19 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
 
           <button
             type="button"
+            onClick={() => setActiveSubTab('manual')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'manual'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ClipboardEdit className="w-4 h-4 text-amber-400" />
+            <span>Chấm phiếu thường</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveSubTab('print')}
             className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'print'
@@ -625,6 +640,16 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
           classes={classes}
           graderName={graderName}
           existingResults={results}
+          onSaveResult={handleSaveScanResult}
+        />
+      )}
+
+      {/* Tab 2b: Manual Grading / Regular Sheet Entry */}
+      {activeSubTab === 'manual' && (
+        <OMRManualSheetGrader
+          template={activeTemplate}
+          classes={classes}
+          graderName={graderName}
           onSaveResult={handleSaveScanResult}
         />
       )}
@@ -1074,7 +1099,11 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                         ) : (
                           <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Đã xác nhận</span>
+                            <span>
+                              {r.gradingMode === 'manual_sheet'
+                                ? 'Đã xác nhận · Phiếu thường'
+                                : 'Đã xác nhận'}
+                            </span>
                           </span>
                         )}
                       </td>

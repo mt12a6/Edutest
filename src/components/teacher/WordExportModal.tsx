@@ -15,6 +15,10 @@ import {
   buildExamPrintOMRTemplate,
   exportExamBundleToPdf,
 } from '../../utils/examBundleExportUtils';
+import {
+  AnswerSheetAttachmentMode,
+  RegularSheetColumns,
+} from '../../utils/regularAnswerSheetUtils';
 
 interface WordExportModalProps {
   isOpen: boolean;
@@ -36,7 +40,8 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
   );
   const [fontSize, setFontSize] = useState<number>(22); // 11pt
   const [includeStudentBox, setIncludeStudentBox] = useState<boolean>(true);
-  const [includeOMRSheet, setIncludeOMRSheet] = useState<boolean>(false);
+  const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('none');
+  const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -63,12 +68,9 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
         await exportExamBundleToPdf({
           exam,
           questions,
-          mode:
-            selectedMode === 'answers_only'
-              ? 'answers'
-              : includeOMRSheet
-              ? 'exam_with_omr'
-              : 'exam',
+          mode: selectedMode === 'answers_only' ? 'answers' : 'exam',
+          sheetMode: selectedMode === 'answers_only' ? 'none' : sheetMode,
+          regularSheetCols,
           codes: [exam.examCode || exam.trialCode || '101'],
           schoolName,
           departmentName,
@@ -86,7 +88,11 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
           fontSize,
           fontFamily,
           includeStudentBox,
-          includeOMRSheet: includeOMRSheet && selectedMode !== 'answers_only',
+          answerSheetMode: selectedMode === 'answers_only' ? 'none' : sheetMode,
+          regularSheetCols,
+          includeOMRSheet:
+            (sheetMode === 'omr_attached' || sheetMode === 'omr_separate') &&
+            selectedMode !== 'answers_only',
         });
       }
 
@@ -274,7 +280,7 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1 text-xs">
+            <div className="space-y-3 pt-1 text-xs">
               <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-700">
                 <input
                   type="checkbox"
@@ -286,16 +292,65 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
               </label>
 
               {selectedMode !== 'answers_only' && (
-                <label className="flex items-center gap-2 cursor-pointer font-semibold text-emerald-800">
-                  <input
-                    type="checkbox"
-                    checked={includeOMRSheet}
-                    onChange={(e) => setIncludeOMRSheet(e.target.checked)}
-                    className="w-4 h-4 rounded accent-emerald-600"
-                  />
-                  <ClipboardCheck className="w-4 h-4 text-emerald-600" />
-                  <span>Kèm Phiếu trả lời OMR A4 chuẩn 1:1 ở trang cuối</span>
-                </label>
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                      <ClipboardCheck className="w-4 h-4 text-emerald-600" />
+                      <span>Hình thức Phiếu trả lời kèm theo:</span>
+                    </span>
+                    {sheetMode === 'regular' && (
+                      <div className="flex items-center gap-1">
+                        <span className="text-[11px] text-slate-500">Số cột:</span>
+                        {([2, 3] as RegularSheetColumns[]).map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setRegularSheetCols(c)}
+                            className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                              regularSheetCols === c
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {c} cột
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'none' as const, label: 'Không kèm phiếu' },
+                        {
+                          id: 'regular' as const,
+                          label: 'Phiếu tô thông thường (cuối đề)',
+                        },
+                        {
+                          id: 'omr_attached' as const,
+                          label: 'Phiếu OMR tự động (A4 1:1)',
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSheetMode(opt.id)}
+                        className={`px-3 py-2 rounded-xl border text-left font-semibold cursor-pointer transition-colors ${
+                          sheetMode === opt.id
+                            ? opt.id === 'regular'
+                              ? 'bg-amber-50 border-amber-500 text-amber-900'
+                              : opt.id === 'omr_attached'
+                              ? 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                              : 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </div>

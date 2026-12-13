@@ -235,6 +235,7 @@ export interface OMRGradedRecord {
   ambiguousCount: number;
   needsReview: boolean;
   hasImage: boolean;
+  gradingMode?: 'omr_camera' | 'manual_sheet';
   gradedBy: string;
   notes?: string;
   createdAt: string;

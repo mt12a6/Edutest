@@ -217,7 +217,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   const [shareExamTarget, setShareExamTarget] = useState<Exam | null>(null);
   const [printTarget, setPrintTarget] = useState<{ exam: Exam; mode: ExamPrintMode | 'answer_key' } | null>(null);
   const [showSchoolSettingsModal, setShowSchoolSettingsModal] = useState<boolean>(false);
-  const [omrScannerSession, setOmrScannerSession] = useState<{ exam: Exam; tab: 'scan' | 'print' } | null>(null);
+  const [omrScannerSession, setOmrScannerSession] = useState<{ exam: Exam; tab: 'scan' | 'batch' | 'manual' | 'print' } | null>(null);
   const [recentlyCreatedTexExam, setRecentlyCreatedTexExam] = useState<Exam | null>(null);
   const [examToDelete, setExamToDelete] = useState<Exam | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -801,6 +801,15 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
               >
                 <Camera className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Chấm thi OMR bằng Camera</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setActiveMenuExamId(null); setOmrScannerSession({ exam, tab: 'manual' }); }}
+                className="w-full px-3.5 py-1.5 text-left font-medium text-amber-700 hover:bg-amber-50 flex items-center gap-2 cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-amber-600" />
+                <span>Chấm thủ công phiếu thường</span>
               </button>
 
               <button

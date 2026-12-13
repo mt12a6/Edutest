@@ -22,6 +22,11 @@ import {
   exportExamBundleToPdf,
   exportExamBundleToWord,
 } from '../../utils/examBundleExportUtils';
+import { RegularAnswerSheet } from '../common/RegularAnswerSheet';
+import {
+  AnswerSheetAttachmentMode,
+  RegularSheetColumns,
+} from '../../utils/regularAnswerSheetUtils';
 
 interface ShuffledExamExportModalProps {
   isOpen: boolean;
@@ -54,6 +59,8 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
   const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>(
     schoolCfg.defaultFontFamily || 'Arial'
   );
+  const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('regular');
+  const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [variantCodes, setVariantCodes] = useState<string[]>(['101', '102', '103', '104']);
@@ -142,23 +149,35 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
     window.print();
   };
 
-  const handleExportVariant = async (format: 'docx' | 'pdf', withOmr: boolean) => {
+  const handleExportVariant = async (
+    format: 'docx' | 'pdf',
+    allVariants = false
+  ) => {
     if (!currentVariant) return;
     setIsExporting(true);
     try {
+      const targetCodes = allVariants ? variantCodes : [currentVariant.code];
       const omrTpl = buildExamPrintOMRTemplate(exam, currentVariant.questions, {
         presetId: 'auto',
         schoolName: schoolCfg.schoolName.toUpperCase(),
         paperSize: 'A4',
         fontFamily,
-        codes: [currentVariant.code],
+        codes: targetCodes,
       });
+      const resolvedBundleMode =
+        viewMode === 'print_key'
+          ? 'answers'
+          : allVariants
+          ? 'bundle_codes'
+          : 'exam';
       if (format === 'pdf') {
         await exportExamBundleToPdf({
           exam,
           questions,
-          mode: viewMode === 'print_key' ? 'answers' : withOmr ? 'exam_with_omr' : 'exam',
-          codes: [currentVariant.code],
+          mode: resolvedBundleMode,
+          sheetMode: viewMode === 'print_key' ? 'none' : sheetMode,
+          regularSheetCols,
+          codes: targetCodes,
           schoolName: schoolCfg.schoolName.toUpperCase(),
           departmentName: schoolCfg.departmentName.toUpperCase(),
           examHeaderTitle: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',
@@ -172,8 +191,10 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
         await exportExamBundleToWord({
           exam,
           questions,
-          mode: viewMode === 'print_key' ? 'answers' : withOmr ? 'exam_with_omr' : 'exam',
-          codes: [currentVariant.code],
+          mode: resolvedBundleMode,
+          sheetMode: viewMode === 'print_key' ? 'none' : sheetMode,
+          regularSheetCols,
+          codes: targetCodes,
           schoolName: schoolCfg.schoolName.toUpperCase(),
           departmentName: schoolCfg.departmentName.toUpperCase(),
           fontFamily,
@@ -392,50 +413,99 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           {/* VIEW MODE 2: PRINTABLE EXAM PAPER */}
           {viewMode === 'print_exam' && currentVariant && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 print:hidden">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-slate-500">Font:</span>
-                  {(['Arial', 'Times New Roman'] as const).map((fn) => (
+              <div className="space-y-3 pb-3 border-b border-slate-200 print:hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-slate-500">Font:</span>
+                    {(['Arial', 'Times New Roman'] as const).map((fn) => (
+                      <button
+                        key={fn}
+                        type="button"
+                        onClick={() => setFontFamily(fn)}
+                        className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                          fontFamily === fn
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {fn}
+                      </button>
+                    ))}
+                    {sheetMode === 'regular' && (
+                      <div className="flex items-center gap-1 ml-2">
+                        <span className="text-slate-500">Cột phiếu:</span>
+                        {([2, 3] as RegularSheetColumns[]).map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setRegularSheetCols(c)}
+                            className={`px-2 py-1 rounded-lg font-bold cursor-pointer ${
+                              regularSheetCols === c
+                                ? 'bg-amber-600 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {c} cột
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
-                      key={fn}
                       type="button"
-                      onClick={() => setFontFamily(fn)}
-                      className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
-                        fontFamily === fn
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-slate-100 text-slate-700'
+                      disabled={isExporting}
+                      onClick={() => handleExportVariant('docx', false)}
+                      className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Word Mã {currentVariant.code}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => handleExportVariant('pdf', true)}
+                      className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                      <span>PDF cả {variantCodes.length} mã đề</span>
+                    </button>
+                    <button
+                      onClick={handlePrint}
+                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>In ngay</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  {(
+                    [
+                      { id: 'none' as const, label: '1. Không kèm phiếu' },
+                      { id: 'regular' as const, label: '2. Phiếu tô thông thường' },
+                      { id: 'omr_attached' as const, label: '3. Kèm phiếu OMR 1:1' },
+                      { id: 'omr_separate' as const, label: '4. Đề & OMR bộ riêng' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSheetMode(opt.id)}
+                      className={`px-3 py-1.5 rounded-xl border font-bold cursor-pointer text-left ${
+                        sheetMode === opt.id
+                          ? opt.id === 'regular'
+                            ? 'bg-amber-50 border-amber-500 text-amber-900'
+                            : opt.id === 'none'
+                            ? 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-emerald-50 border-emerald-600 text-emerald-900'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      {fn}
+                      {opt.label}
                     </button>
                   ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isExporting}
-                    onClick={() => handleExportVariant('docx', true)}
-                    className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Word + OMR (.docx)</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isExporting}
-                    onClick={() => handleExportVariant('pdf', true)}
-                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>PDF Đề + OMR</span>
-                  </button>
-                  <button
-                    onClick={handlePrint}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
-                  >
-                    <Printer className="w-4 h-4" />
-                    <span>In ngay</span>
-                  </button>
                 </div>
               </div>
 
@@ -571,6 +641,18 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                     Cán bộ coi thi không giải thích gì thêm. Thí sinh không được sử dụng tài liệu.
                   </p>
                 </div>
+
+                {sheetMode === 'regular' && (
+                  <RegularAnswerSheet
+                    exam={exam}
+                    questions={questions}
+                    examCode={currentVariant.code}
+                    fontFamily={fontFamily}
+                    columnCount={regularSheetCols}
+                    includeEssayArea
+                    compact
+                  />
+                )}
 
               </div>
             </div>

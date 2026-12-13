@@ -10,12 +10,21 @@ import {
   exportOMRSheetToDocx,
   renderSvgMarkupToPngDataUrl,
 } from './omrSheetExportUtils';
-import { exportExamToWord } from './docxExportUtils';
+import {
+  buildMultiCodeBundleWordBlob,
+  exportExamToWord,
+} from './docxExportUtils';
 import { latexToUnicodeMath, stripCommentsAndHtml } from './mathConverter';
 import {
   getCachedSchoolConfig,
   getDefaultPointsForQuestionType,
 } from '../services/schoolSettingsService';
+import {
+  AnswerSheetAttachmentMode,
+  buildRegularAnswerSheetStructure,
+  RegularSheetColumns,
+  resolveOrderedExamQuestionsByCode,
+} from './regularAnswerSheetUtils';
 
 export type ExamBundleMode =
   | 'exam'
@@ -51,28 +60,7 @@ export function getQuestionsForExamCode(
   questions: Question[],
   code: string
 ): { p1: Question[]; p2: Question[]; p3: Question[]; p4: Question[] } {
-  const p1Raw = questions.filter((q) => q.type === 'multiple_choice');
-  const p2Raw = questions.filter((q) => q.type === 'true_false');
-  const p3Raw = questions.filter((q) => q.type === 'fill_blank');
-  const p4Raw = questions.filter((q) => q.type === 'essay');
-
-  const useOriginalOrder = Boolean(
-    (exam.examCode && exam.examCode === code) || (exam.trialCode && exam.trialCode === code)
-  );
-  if (useOriginalOrder) {
-    return { p1: p1Raw, p2: p2Raw, p3: p3Raw, p4: p4Raw };
-  }
-
-  const seed = (exam.id + '_' + code)
-    .split('')
-    .reduce((acc, c) => acc + c.charCodeAt(0), 0);
-
-  return {
-    p1: deterministicShuffleQuestions(p1Raw, seed + 11),
-    p2: deterministicShuffleQuestions(p2Raw, seed + 37),
-    p3: deterministicShuffleQuestions(p3Raw, seed + 53),
-    p4: deterministicShuffleQuestions(p4Raw, seed + 73),
-  };
+  return resolveOrderedExamQuestionsByCode(exam, questions, code);
 }
 
 /**
@@ -189,8 +177,22 @@ function renderExamPagesToDataUrls(params: {
   departmentName: string;
   examHeaderTitle: string;
   fontFamily: 'Arial' | 'Times New Roman';
+  includeRegularSheet?: boolean;
+  regularSheetCols?: RegularSheetColumns;
+  includeEssayOnRegularSheet?: boolean;
 }): string[] {
-  const { exam, questions, code, schoolName, departmentName, examHeaderTitle, fontFamily } = params;
+  const {
+    exam,
+    questions,
+    code,
+    schoolName,
+    departmentName,
+    examHeaderTitle,
+    fontFamily,
+    includeRegularSheet = false,
+    regularSheetCols = 3,
+    includeEssayOnRegularSheet = true,
+  } = params;
   const { p1, p2, p3, p4 } = getQuestionsForExamCode(exam, questions, code);
   const pages: TextPageRenderer[] = [createBlankPage()];
   let pg = pages[0];
@@ -385,6 +387,247 @@ function renderExamPagesToDataUrls(params: {
   pg.ctx.font = `700 20px ${fontCss}`;
   pg.ctx.fillStyle = '#475569';
   pg.ctx.fillText(`---------- HẾT (Mã đề ${code}) ----------`, PDF_W / 2, pg.y + 18);
+  pg.y += 42;
+  pg.ctx.textAlign = 'left';
+
+  // Mode A: Integrated compact Regular Answer Sheet (no OMR corner fiducials)
+  if (includeRegularSheet) {
+    const structure = buildRegularAnswerSheetStructure(
+      exam,
+      questions,
+      code,
+      regularSheetCols
+    );
+    if (structure.totalQuestionCount > 0) {
+      ensureSpace(190);
+      // Dashed separator
+      pg.ctx.save();
+      pg.ctx.setLineDash([8, 6]);
+      pg.ctx.strokeStyle = '#334155';
+      pg.ctx.lineWidth = 1.5;
+      pg.ctx.beginPath();
+      pg.ctx.moveTo(MARGIN_L, pg.y);
+      pg.ctx.lineTo(PDF_W - MARGIN_R, pg.y);
+      pg.ctx.stroke();
+      pg.ctx.restore();
+      pg.y += 18;
+
+      // Header Banner + Student Strip
+      pg.ctx.fillStyle = '#f1f5f9';
+      pg.ctx.fillRect(MARGIN_L, pg.y, CONTENT_W, 44);
+      pg.ctx.strokeStyle = '#0f172a';
+      pg.ctx.lineWidth = 1.8;
+      pg.ctx.strokeRect(MARGIN_L, pg.y, CONTENT_W, 82);
+      pg.ctx.beginPath();
+      pg.ctx.moveTo(MARGIN_L, pg.y + 44);
+      pg.ctx.lineTo(PDF_W - MARGIN_R, pg.y + 44);
+      pg.ctx.stroke();
+
+      pg.ctx.fillStyle = '#0f172a';
+      pg.ctx.font = `700 19px ${fontCss}`;
+      pg.ctx.fillText(
+        `PHIẾU TRẢ LỜI (DẠNG THÔNG THƯỜNG)  ·  MÃ ĐỀ: ${structure.examCode}`,
+        MARGIN_L + 12,
+        pg.y + 28
+      );
+      pg.ctx.textAlign = 'right';
+      pg.ctx.font = `700 17px ${fontCss}`;
+      pg.ctx.fillText('ĐIỂM: ................', PDF_W - MARGIN_R - 12, pg.y + 28);
+      pg.ctx.textAlign = 'left';
+
+      pg.ctx.font = `400 17px ${fontCss}`;
+      pg.ctx.fillStyle = '#1e293b';
+      pg.ctx.fillText(
+        'Họ và tên: ..................................................   Lớp: ................   SBD/STT: ................',
+        MARGIN_L + 12,
+        pg.y + 68
+      );
+      pg.y += 100;
+
+      // Part I: 2-3 compact columns with A B C D circles
+      if (structure.part1Items.length > 0) {
+        ensureSpace(72);
+        pg.ctx.font = `700 18px ${fontCss}`;
+        pg.ctx.fillStyle = '#0f172a';
+        pg.ctx.fillText(
+          `Phần I. Trắc nghiệm (${structure.part1Items.length} câu — tô hoặc khoanh A, B, C, D)`,
+          MARGIN_L,
+          pg.y
+        );
+        pg.y += 12;
+
+        const colGroups = structure.part1Columns;
+        const effectiveCols = Math.max(1, colGroups.length);
+        const colGap = 14;
+        const colW = (CONTENT_W - colGap * (effectiveCols - 1)) / effectiveCols;
+        const rowH = 30;
+        const maxRows = Math.max(...colGroups.map((g) => g.length));
+
+        for (let r = 0; r < maxRows; r++) {
+          ensureSpace(rowH + 6);
+          colGroups.forEach((group, cIdx) => {
+            const item = group[r];
+            if (!item) return;
+            const boxX = MARGIN_L + cIdx * (colW + colGap);
+            pg.ctx.strokeStyle = '#94a3b8';
+            pg.ctx.lineWidth = 1;
+            pg.ctx.strokeRect(boxX, pg.y, colW, rowH);
+
+            pg.ctx.fillStyle = '#0f172a';
+            pg.ctx.font = `700 15px ${fontCss}`;
+            pg.ctx.textAlign = 'left';
+            pg.ctx.fillText(`C.${item.questionNumber}`, boxX + 8, pg.y + 20);
+
+            const circleAreaStart = boxX + 64;
+            const circleAreaW = colW - 72;
+            const stepX = circleAreaW / 4;
+            (['A', 'B', 'C', 'D'] as const).forEach((letter, lIdx) => {
+              const cx = circleAreaStart + stepX * (lIdx + 0.5);
+              const cy = pg.y + rowH / 2;
+              pg.ctx.strokeStyle = '#334155';
+              pg.ctx.lineWidth = 1.2;
+              pg.ctx.beginPath();
+              pg.ctx.arc(cx, cy, 9.5, 0, Math.PI * 2);
+              pg.ctx.stroke();
+              pg.ctx.textAlign = 'center';
+              pg.ctx.font = `700 12px ${fontCss}`;
+              pg.ctx.fillStyle = '#0f172a';
+              pg.ctx.fillText(letter, cx, cy + 4);
+            });
+            pg.ctx.textAlign = 'left';
+          });
+          pg.y += rowH;
+        }
+        pg.y += 18;
+      }
+
+      // Part II: True / False 2-col cards
+      if (structure.part2Items.length > 0) {
+        ensureSpace(72);
+        pg.ctx.font = `700 18px ${fontCss}`;
+        pg.ctx.fillStyle = '#0f172a';
+        pg.ctx.fillText(
+          `Phần II. Đúng / Sai (${structure.part2Items.length} câu — mỗi ý a, b, c, d chọn Đ hoặc S)`,
+          MARGIN_L,
+          pg.y
+        );
+        pg.y += 12;
+
+        const pairGap = 14;
+        const cardW = (CONTENT_W - pairGap) / 2;
+        const cardH = 38;
+        for (let i = 0; i < structure.part2Items.length; i += 2) {
+          ensureSpace(cardH + 8);
+          [structure.part2Items[i], structure.part2Items[i + 1]].forEach((item, subIdx) => {
+            if (!item) return;
+            const cxStart = MARGIN_L + subIdx * (cardW + pairGap);
+            pg.ctx.strokeStyle = '#64748b';
+            pg.ctx.lineWidth = 1;
+            pg.ctx.strokeRect(cxStart, pg.y, cardW, cardH);
+
+            pg.ctx.fillStyle = '#0f172a';
+            pg.ctx.font = `700 15px ${fontCss}`;
+            pg.ctx.fillText(`Câu ${item.questionNumber}:`, cxStart + 8, pg.y + 24);
+
+            const slotStart = cxStart + 76;
+            const slotW = (cardW - 84) / 4;
+            item.subKeys.forEach((sk, sIdx) => {
+              const sx = slotStart + sIdx * slotW;
+              pg.ctx.font = `700 13px ${fontCss}`;
+              pg.ctx.fillStyle = '#0f172a';
+              pg.ctx.fillText(`${sk})`, sx, pg.y + 24);
+              ['Đ', 'S'].forEach((ds, dIdx) => {
+                const bx = sx + 28 + dIdx * 24;
+                const by = pg.y + 19;
+                pg.ctx.strokeStyle = '#334155';
+                pg.ctx.beginPath();
+                pg.ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+                pg.ctx.stroke();
+                pg.ctx.textAlign = 'center';
+                pg.ctx.font = `700 11px ${fontCss}`;
+                pg.ctx.fillText(ds, bx, by + 4);
+                pg.ctx.textAlign = 'left';
+              });
+            });
+          });
+          pg.y += cardH + 6;
+        }
+        pg.y += 12;
+      }
+
+      // Part III: Short Answer
+      if (structure.part3ShortItems.length > 0) {
+        ensureSpace(72);
+        pg.ctx.font = `700 18px ${fontCss}`;
+        pg.ctx.fillStyle = '#0f172a';
+        pg.ctx.fillText(
+          `Phần III. Trả lời ngắn (${structure.part3ShortItems.length} câu — ghi kết quả vào ô)`,
+          MARGIN_L,
+          pg.y
+        );
+        pg.y += 12;
+
+        const shortCols = 3;
+        const shortGap = 12;
+        const sW = (CONTENT_W - shortGap * (shortCols - 1)) / shortCols;
+        const sH = 38;
+        for (let i = 0; i < structure.part3ShortItems.length; i += shortCols) {
+          ensureSpace(sH + 8);
+          for (let c = 0; c < shortCols; c++) {
+            const item = structure.part3ShortItems[i + c];
+            if (!item) continue;
+            const sx = MARGIN_L + c * (sW + shortGap);
+            pg.ctx.strokeStyle = '#64748b';
+            pg.ctx.lineWidth = 1;
+            pg.ctx.strokeRect(sx, pg.y, sW, sH);
+            pg.ctx.font = `700 15px ${fontCss}`;
+            pg.ctx.fillStyle = '#0f172a';
+            pg.ctx.fillText(`Câu ${item.questionNumber}:`, sx + 10, pg.y + 24);
+          }
+          pg.y += sH + 8;
+        }
+        pg.y += 10;
+      }
+
+      // Part IV / III: Essay Answer Area
+      if (includeEssayOnRegularSheet && structure.part4EssayItems.length > 0) {
+        ensureSpace(80);
+        pg.ctx.font = `700 18px ${fontCss}`;
+        pg.ctx.fillStyle = '#0f172a';
+        pg.ctx.fillText(
+          `${structure.essaySectionLabel}. Vùng làm bài Tự luận (${structure.part4EssayItems.length} câu)`,
+          MARGIN_L,
+          pg.y
+        );
+        pg.y += 12;
+
+        for (const item of structure.part4EssayItems) {
+          const boxH = 148;
+          ensureSpace(boxH + 10);
+          pg.ctx.strokeStyle = '#64748b';
+          pg.ctx.lineWidth = 1.2;
+          pg.ctx.strokeRect(MARGIN_L, pg.y, CONTENT_W, boxH);
+          pg.ctx.font = `700 15px ${fontCss}`;
+          pg.ctx.fillStyle = '#334155';
+          pg.ctx.fillText(
+            `Bài làm Câu ${item.questionNumber} (${item.points} điểm):`,
+            MARGIN_L + 10,
+            pg.y + 22
+          );
+          pg.ctx.strokeStyle = '#cbd5e1';
+          pg.ctx.lineWidth = 1;
+          for (let l = 1; l <= 4; l++) {
+            const ly = pg.y + 24 + l * 28;
+            pg.ctx.beginPath();
+            pg.ctx.moveTo(MARGIN_L + 10, ly);
+            pg.ctx.lineTo(PDF_W - MARGIN_R - 10, ly);
+            pg.ctx.stroke();
+          }
+          pg.y += boxH + 10;
+        }
+      }
+    }
+  }
 
   return pages.map((p) => {
     const url = p.canvas.toDataURL('image/jpeg', 0.92);
@@ -547,10 +790,22 @@ function renderAnswerPagesToDataUrls(params: {
   });
 }
 
+function resolveBundleSheetMode(
+  mode: ExamBundleMode,
+  explicitSheetMode?: AnswerSheetAttachmentMode
+): AnswerSheetAttachmentMode {
+  if (explicitSheetMode) return explicitSheetMode;
+  if (mode === 'exam_with_omr' || mode === 'bundle_codes') return 'omr_attached';
+  return 'none';
+}
+
 export async function exportExamBundleToPdf(params: {
   exam: Exam;
   questions: Question[];
   mode: ExamBundleMode;
+  sheetMode?: AnswerSheetAttachmentMode;
+  regularSheetCols?: RegularSheetColumns;
+  includeEssayOnRegularSheet?: boolean;
   codes: string[];
   schoolName: string;
   departmentName?: string;
@@ -566,6 +821,9 @@ export async function exportExamBundleToPdf(params: {
     exam,
     questions,
     mode,
+    sheetMode,
+    regularSheetCols = 3,
+    includeEssayOnRegularSheet = true,
     codes,
     schoolName,
     departmentName,
@@ -581,6 +839,7 @@ export async function exportExamBundleToPdf(params: {
   const schoolCfg = getCachedSchoolConfig();
   const resolvedDept = departmentName || schoolCfg.departmentName;
   const targetCodes = codes.length > 0 ? codes : [exam.examCode || '101'];
+  const effectiveSheetMode = resolveBundleSheetMode(mode, sheetMode);
   const paperSize = omrTemplate.sheetLayout?.paperSize || 'A4';
   const omrFormat = paperSize === 'A5' ? 'a5' : 'a4';
   const omrW = paperSize === 'A5' ? 148 : 210;
@@ -615,26 +874,12 @@ export async function exportExamBundleToPdf(params: {
     hasWrittenFirstPage = true;
   };
 
-  for (const code of targetCodes) {
-    if (mode === 'exam' || mode === 'exam_with_omr' || mode === 'bundle_codes') {
-      onProgress?.(`Đang tạo Đề thi Mã ${code}...`);
-      const examImgs = renderExamPagesToDataUrls({
-        exam,
-        questions,
-        code,
-        schoolName,
-        departmentName: resolvedDept,
-        examHeaderTitle,
-        fontFamily,
-      });
-      examImgs.forEach(appendA4Jpeg);
-    }
-
-    if (mode === 'omr_only' || mode === 'exam_with_omr' || mode === 'bundle_codes') {
+  if (mode === 'omr_only') {
+    for (const code of targetCodes) {
       await appendOmrSheet(code);
     }
-
-    if (mode === 'answers') {
+  } else if (mode === 'answers') {
+    for (const code of targetCodes) {
       onProgress?.(`Đang tạo Đáp án Mã ${code}...`);
       const ansImgs = renderAnswerPagesToDataUrls({
         exam,
@@ -646,12 +891,51 @@ export async function exportExamBundleToPdf(params: {
       });
       ansImgs.forEach(appendA4Jpeg);
     }
+  } else if (effectiveSheetMode === 'omr_separate') {
+    // Bộ 1: Toàn bộ Đề thi trước
+    for (const code of targetCodes) {
+      onProgress?.(`Đang tạo Đề thi Mã ${code}...`);
+      const examImgs = renderExamPagesToDataUrls({
+        exam,
+        questions,
+        code,
+        schoolName,
+        departmentName: resolvedDept,
+        examHeaderTitle,
+        fontFamily,
+        includeRegularSheet: false,
+      });
+      examImgs.forEach(appendA4Jpeg);
+    }
+    // Bộ 2: Toàn bộ Phiếu OMR 1:1 thành bộ riêng
+    for (const code of targetCodes) {
+      await appendOmrSheet(code);
+    }
+  } else {
+    // Interleaved / attached per code
+    for (const code of targetCodes) {
+      onProgress?.(`Đang tạo Đề thi Mã ${code}...`);
+      const examImgs = renderExamPagesToDataUrls({
+        exam,
+        questions,
+        code,
+        schoolName,
+        departmentName: resolvedDept,
+        examHeaderTitle,
+        fontFamily,
+        includeRegularSheet: effectiveSheetMode === 'regular',
+        regularSheetCols,
+        includeEssayOnRegularSheet,
+      });
+      examImgs.forEach(appendA4Jpeg);
+
+      if (effectiveSheetMode === 'omr_attached') {
+        await appendOmrSheet(code);
+      }
+    }
   }
 
-  if (
-    includeAnswerKeyAtEnd &&
-    (mode === 'exam_with_omr' || mode === 'bundle_codes')
-  ) {
+  if (includeAnswerKeyAtEnd && mode !== 'answers' && mode !== 'omr_only') {
     for (const code of targetCodes) {
       onProgress?.(`Đang thêm Đáp án Mã ${code}...`);
       const ansImgs = renderAnswerPagesToDataUrls({
@@ -670,12 +954,14 @@ export async function exportExamBundleToPdf(params: {
   const modeSuffix =
     mode === 'omr_only'
       ? 'Phieu_OMR'
-      : mode === 'exam_with_omr'
-      ? 'De_thi_kem_OMR'
-      : mode === 'bundle_codes'
-      ? 'Bo_de_va_OMR'
       : mode === 'answers'
       ? 'Dap_an'
+      : effectiveSheetMode === 'regular'
+      ? 'De_thi_kem_Phieu_thuong'
+      : effectiveSheetMode === 'omr_separate'
+      ? 'Bo_de_va_OMR_rieng'
+      : effectiveSheetMode === 'omr_attached'
+      ? 'De_thi_kem_OMR'
       : 'De_thi';
   pdf.save(`${modeSuffix}_${slug}_${new Date().toISOString().slice(0, 10)}.pdf`);
 }
@@ -684,6 +970,9 @@ export async function exportExamBundleToWord(params: {
   exam: Exam;
   questions: Question[];
   mode: ExamBundleMode;
+  sheetMode?: AnswerSheetAttachmentMode;
+  regularSheetCols?: RegularSheetColumns;
+  includeEssayOnRegularSheet?: boolean;
   codes: string[];
   schoolName: string;
   departmentName?: string;
@@ -696,6 +985,9 @@ export async function exportExamBundleToWord(params: {
     exam,
     questions,
     mode,
+    sheetMode,
+    regularSheetCols = 3,
+    includeEssayOnRegularSheet = true,
     codes,
     schoolName,
     departmentName,
@@ -706,6 +998,7 @@ export async function exportExamBundleToWord(params: {
   } = params;
 
   const targetCodes = codes.length > 0 ? codes : [exam.examCode || '101'];
+  const effectiveSheetMode = resolveBundleSheetMode(mode, sheetMode);
 
   if (mode === 'omr_only') {
     await exportOMRSheetToDocx(
@@ -726,7 +1019,8 @@ export async function exportExamBundleToWord(params: {
     return;
   }
 
-  for (const code of targetCodes) {
+  if (targetCodes.length === 1 && effectiveSheetMode !== 'omr_separate') {
+    const code = targetCodes[0];
     const { p1, p2, p3, p4 } = getQuestionsForExamCode(exam, questions, code);
     const orderedQs = [...p1, ...p2, ...p3, ...p4];
     await exportExamToWord(
@@ -738,10 +1032,37 @@ export async function exportExamBundleToWord(params: {
         departmentName,
         fontFamily,
         examCode: code,
-        includeOMRSheet: mode === 'exam_with_omr' || mode === 'bundle_codes',
+        answerSheetMode: effectiveSheetMode,
+        regularSheetCols,
+        includeEssayArea: includeEssayOnRegularSheet,
+        includeOMRSheet: effectiveSheetMode === 'omr_attached',
         omrTemplate: { ...omrTemplate, fontFamily },
         preFillExamCodeBubbles,
       }
     );
+    return;
   }
+
+  // Multi-code bundle OR separate OMR set -> unified multi-section .docx download
+  const { blob, fileName } = await buildMultiCodeBundleWordBlob({
+    exam,
+    questions,
+    codes: targetCodes,
+    sheetMode: effectiveSheetMode,
+    regularSheetCols,
+    includeEssayArea: includeEssayOnRegularSheet,
+    includeAnswerKeyAtEnd,
+    schoolName,
+    departmentName,
+    fontFamily,
+    omrTemplate: { ...omrTemplate, fontFamily },
+    preFillExamCodeBubbles,
+  });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(link.href), 1500);
 }
