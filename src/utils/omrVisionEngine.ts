@@ -20,6 +20,7 @@ import {
   OMRTrueFalseValue
 } from '../types/omr';
 import { evaluateShortAnswer } from './grading';
+import { detectAndAnalyzeAISheet16 } from './aiSheet16Vision';
 
 interface BullseyeCandidate {
   x: number;
@@ -37,7 +38,7 @@ export function analyzeOMRImageData(
   config: Pick<
     OMRTemplateConfig,
     'sbdDigits' | 'examCodeDigits' | 'part1Count' | 'part2Count' | 'includePart3Essay'
-  > & Partial<Pick<OMRTemplateConfig, 'schemaVersion' | 'part3ShortCount' | 'sheetLayout'>>,
+  > & Partial<Pick<OMRTemplateConfig, 'schemaVersion' | 'part3ShortCount' | 'sheetLayout' | 'examCodes'>>,
   options: {
     generateWarpedPreview?: boolean;
   } = {}
@@ -99,6 +100,7 @@ export function analyzeOMRImageData(
 
   // 3. Detect Nested Bullseye Square Fiducials & select best 4-corner A4 quadrilateral
   let activeBinary = binary;
+  let binaryAlt: Uint8Array | null = null;
   let candidates = detectBullseyeMarkers(activeBinary, smoothGray, width, height);
   let quad = selectBestSheetQuad(candidates, width, height);
 
@@ -107,6 +109,7 @@ export function analyzeOMRImageData(
     const stretched = contrastStretchGray(smoothGray, p10, p90);
     const integral2 = buildIntegralImage(stretched, width, height);
     const binary2 = adaptiveThreshold(stretched, integral2, width, height, blockRadius, 0.84, 8);
+    binaryAlt = binary2;
     const candidates2 = detectBullseyeMarkers(binary2, stretched, width, height);
     const quad2 = selectBestSheetQuad(candidates2, width, height);
     if (quad2 || candidates2.length > candidates.length) {
@@ -141,6 +144,40 @@ export function analyzeOMRImageData(
   }
 
   if (!quad) {
+    const ai16 = detectAndAnalyzeAISheet16({
+      rgbaData: data,
+      gray,
+      smoothGray,
+      binary,
+      binaryAlt,
+      width,
+      height,
+      part1Count: config.part1Count,
+      part2Count: config.part2Count,
+      templateExamCodes: config.examCodes
+        ?.map((c) => (typeof c === 'string' ? c : c?.code))
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0),
+      quality: initialQuality,
+      generateWarpedPreview: options.generateWarpedPreview,
+      t0,
+    });
+    if (ai16) {
+      if (
+        options.generateWarpedPreview &&
+        typeof document !== 'undefined' &&
+        ai16.customGeometry
+      ) {
+        ai16.annotatedOverlayDataUrl = renderAnnotatedOriginalOverlayDataUrl(
+          data,
+          width,
+          height,
+          ai16,
+          ai16.customGeometry as OMRSheetGeometry
+        );
+      }
+      return ai16;
+    }
+
     const reason =
       candidates.length < 4
         ? `Mới thấy ${candidates.length}/4 dấu định vị góc. Đưa toàn bộ 4 ô vuông góc vào khung.`
@@ -2298,6 +2335,23 @@ function renderAnnotatedOriginalOverlayDataUrl(
             const b = row.bubbles.find((bb) => bb.label === c);
             if (b) drawDot(b.cx, b.cy, b.r, '#f59e0b');
           });
+        }
+      }
+      for (const blk of geometry.part2Section.blocks) {
+        const qr = analysis.part2Readings[blk.questionNumber];
+        if (!qr) continue;
+        for (const subRow of blk.rows) {
+          const r = qr[subRow.subKey];
+          if (!r) continue;
+          if (r.state === 'selected' && r.value) {
+            const b = subRow.bubbles.find((bb) => bb.label === r.value);
+            if (b) drawDot(b.cx, b.cy, b.r, '#10b981');
+          } else if (r.state === 'multiple' || r.state === 'ambiguous') {
+            r.candidates.forEach((c) => {
+              const b = subRow.bubbles.find((bb) => bb.label === c);
+              if (b) drawDot(b.cx, b.cy, b.r, '#f59e0b');
+            });
+          }
         }
       }
       for (const blk of geometry.part3ShortSection.blocks) {

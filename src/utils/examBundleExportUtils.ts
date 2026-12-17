@@ -25,9 +25,11 @@ import {
   AI_SHEET_GRID_COL_WIDTHS,
   AI_SHEET_GUIDE_TEXT,
   AI_SHEET_INFO_COL_WIDTHS,
+  AISheetHeaderOptions,
   AnswerSheetAttachmentMode,
   AnswerSheetPosition,
   buildAISheetGridBlocks,
+  buildAISheetHeaderLine,
   buildRegularAnswerSheetStructure,
   DEFAULT_ESSAY_SPACE_CONFIG,
   EssaySpaceConfig,
@@ -233,6 +235,7 @@ async function renderExamPagesToDataUrls(params: {
   regularSheetCols?: RegularSheetColumns;
   includeEssayOnRegularSheet?: boolean;
   essaySpaceConfig?: EssaySpaceConfig;
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
 }): Promise<string[]> {
   const {
     exam,
@@ -247,6 +250,7 @@ async function renderExamPagesToDataUrls(params: {
     regularSheetCols = 3,
     includeEssayOnRegularSheet = true,
     essaySpaceConfig = DEFAULT_ESSAY_SPACE_CONFIG,
+    aiSheetHeaderOptions,
   } = params;
   const { p1, p2, p3, p4 } = getQuestionsForExamCode(exam, questions, code);
   const pages: TextPageRenderer[] = [createBlankPage()];
@@ -414,6 +418,17 @@ async function renderExamPagesToDataUrls(params: {
     const mcCircles = ['Ⓐ', 'Ⓑ', 'Ⓒ', 'Ⓓ'] as const;
     const tfHeaders = ['Ý a', 'Ý b', 'Ý c', 'Ý d'] as const;
     const blocks = buildAISheetGridBlocks(p1.length, p2.length);
+
+    const compactHeaderLine = buildAISheetHeaderLine(exam, aiSheetHeaderOptions);
+    if (compactHeaderLine) {
+      ensureSpace(24);
+      pg.ctx.textAlign = 'center';
+      pg.ctx.fillStyle = '#0f172a';
+      pg.ctx.font = `700 16px ${fontCss}`;
+      pg.ctx.fillText(compactHeaderLine, PDF_W / 2, pg.y + 12, CONTENT_W);
+      pg.ctx.textAlign = 'left';
+      pg.y += 20;
+    }
 
     // 1. Table 1: Info & Score Box (5900 + 2600 + 1700 = 10200 dxa)
     const infoH = 66;
@@ -1458,6 +1473,7 @@ export async function exportExamBundleToPdf(params: {
   regularSheetCols?: RegularSheetColumns;
   includeEssayOnRegularSheet?: boolean;
   essaySpaceConfig?: EssaySpaceConfig;
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
   codes: string[];
   schoolName: string;
   departmentName?: string;
@@ -1478,6 +1494,7 @@ export async function exportExamBundleToPdf(params: {
     regularSheetCols = 3,
     includeEssayOnRegularSheet = true,
     essaySpaceConfig = DEFAULT_ESSAY_SPACE_CONFIG,
+    aiSheetHeaderOptions,
     codes,
     schoolName,
     departmentName,
@@ -1617,6 +1634,7 @@ export async function exportExamBundleToPdf(params: {
         regularSheetCols,
         includeEssayOnRegularSheet,
         essaySpaceConfig,
+        aiSheetHeaderOptions,
       });
       examImgs.forEach(appendA4Jpeg);
 
@@ -1666,6 +1684,7 @@ export async function exportExamBundleToWord(params: {
   regularSheetCols?: RegularSheetColumns;
   includeEssayOnRegularSheet?: boolean;
   essaySpaceConfig?: EssaySpaceConfig;
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
   codes: string[];
   schoolName: string;
   departmentName?: string;
@@ -1684,6 +1703,7 @@ export async function exportExamBundleToWord(params: {
     regularSheetCols = 3,
     includeEssayOnRegularSheet = true,
     essaySpaceConfig = DEFAULT_ESSAY_SPACE_CONFIG,
+    aiSheetHeaderOptions,
     codes,
     schoolName,
     departmentName,
@@ -1735,6 +1755,7 @@ export async function exportExamBundleToWord(params: {
         regularSheetCols,
         includeEssayArea: includeEssayOnRegularSheet,
         essaySpaceConfig,
+        aiSheetHeaderOptions,
         includeOMRSheet: effectiveSheetMode === 'omr_attached',
         omrTemplate: { ...omrTemplate, fontFamily },
         preFillExamCodeBubbles,
@@ -1753,6 +1774,7 @@ export async function exportExamBundleToWord(params: {
     regularSheetCols,
     includeEssayArea: includeEssayOnRegularSheet,
     essaySpaceConfig,
+    aiSheetHeaderOptions,
     includeAnswerKeyAtEnd,
     schoolName,
     departmentName,

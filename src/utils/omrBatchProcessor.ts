@@ -108,9 +108,12 @@ export function processImageDataThroughUnifiedOMR(
       part3ShortCount: template.part3ShortCount,
       includePart3Essay: template.includePart3Essay,
       sheetLayout: template.sheetLayout,
+      examCodes: template.examCodes,
     },
     { generateWarpedPreview: Boolean(context.generateWarpedPreview) }
   );
+
+  const isAISheet16 = analysis.sheetFormat === 'ai_sheet_16';
 
   const isBlankPage =
     !analysis.detected &&
@@ -123,7 +126,8 @@ export function processImageDataThroughUnifiedOMR(
   const p1States: Record<number, { state: 'selected' | 'blank' | 'multiple' | 'ambiguous' }> = {};
   for (let q = 1; q <= template.part1Count; q++) {
     const r = analysis.part1Readings[q];
-    part1Edits[q] = r?.state === 'selected' ? r.value : null;
+    part1Edits[q] =
+      r?.state === 'selected' || r?.state === 'ambiguous' ? r.value : null;
     p1States[q] = { state: r?.state || 'blank' };
   }
 
@@ -145,7 +149,8 @@ export function processImageDataThroughUnifiedOMR(
     };
     for (const sk of subKeys) {
       const sr = rBlock?.[sk];
-      part2Edits[q][sk] = sr?.state === 'selected' ? sr.value : null;
+      part2Edits[q][sk] =
+        sr?.state === 'selected' || sr?.state === 'ambiguous' ? sr.value : null;
       p2States[q][sk] = { state: sr?.state || 'blank' };
     }
   }
@@ -161,6 +166,7 @@ export function processImageDataThroughUnifiedOMR(
   const cleanSbd = rawSbd.length === template.sbdDigits ? rawSbd : analysis.sbdValue || '';
   const hasValidSbd =
     analysis.detected &&
+    !isAISheet16 &&
     !analysis.sbdNeedsReview &&
     !analysis.sbdValue.includes('?') &&
     rawSbd.length === template.sbdDigits;
@@ -168,7 +174,11 @@ export function processImageDataThroughUnifiedOMR(
   const rawCode = (analysis.examCodeValue || '').trim();
   const hasValidCodeDigits =
     analysis.detected && !analysis.examCodeNeedsReview && !rawCode.includes('?') && rawCode.length > 0;
-  const resolvedExamCode = hasValidCodeDigits ? rawCode : '';
+  const resolvedExamCode = hasValidCodeDigits
+    ? rawCode
+    : isAISheet16 && template.examCodes.length === 1
+    ? template.examCodes[0].code
+    : '';
 
   const matchedStudent =
     hasValidSbd && context.rosterStudents
@@ -181,6 +191,8 @@ export function processImageDataThroughUnifiedOMR(
     ? matchedStudent.displayName
     : hasValidSbd
     ? `Thí sinh SBD ${rawSbd}`
+    : isAISheet16
+    ? 'Phiếu trang 1 (16 câu)'
     : 'Chưa xác định';
 
   const breakdown = computeOMRScoreBreakdown({
@@ -204,12 +216,12 @@ export function processImageDataThroughUnifiedOMR(
         'Không tìm thấy đủ 4 dấu định vị góc A4 hoặc trang không phải phiếu OMR.'
     );
   } else {
-    if (!hasValidSbd) {
+    if (!isAISheet16 && !hasValidSbd) {
       reviewReasons.push(
         `SBD chưa rõ (${analysis.sbdValue || 'trống'}) — giáo viên kiểm tra lại.`
       );
     }
-    if (!hasValidCodeDigits) {
+    if (!resolvedExamCode) {
       reviewReasons.push(
         `Mã đề chưa đọc được (${analysis.examCodeValue || 'trống'}) — vui lòng chọn đúng mã đề.`
       );
@@ -218,7 +230,11 @@ export function processImageDataThroughUnifiedOMR(
         `Mã đề "${resolvedExamCode}" chưa có bộ đáp án trong mẫu phiếu này.`
       );
     }
-    if (breakdown.ambiguousCount > 0) {
+    if (analysis.warningCodes && analysis.warningCodes.length > 0) {
+      reviewReasons.push(
+        `Cảnh báo lem/rối (đã dự đoán đáp án tốt nhất): ${analysis.warningCodes.join(', ')}.`
+      );
+    } else if (breakdown.ambiguousCount > 0) {
       reviewReasons.push(`Có ${breakdown.ambiguousCount} ô tô mờ / độ đậm chưa rõ.`);
     }
     if (breakdown.multipleCount > 0) {

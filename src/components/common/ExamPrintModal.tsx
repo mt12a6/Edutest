@@ -26,8 +26,10 @@ import {
 } from '../../utils/examBundleExportUtils';
 import { RegularAnswerSheet } from './RegularAnswerSheet';
 import {
+  AISheetHeaderOptions,
   AnswerSheetAttachmentMode,
   AnswerSheetPosition,
+  DEFAULT_AI_SHEET_HEADER_OPTIONS,
   DEFAULT_ESSAY_SPACE_CONFIG,
   EssaySpaceConfig,
   RegularSheetColumns,
@@ -118,6 +120,9 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [includeEssayOnRegular, setIncludeEssayOnRegular] = useState<boolean>(true);
   const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
+  const [aiSheetHeaderOpts, setAiSheetHeaderOpts] = useState<AISheetHeaderOptions>(
+    DEFAULT_AI_SHEET_HEADER_OPTIONS
+  );
   const [loadedQuestions, setLoadedQuestions] = useState<Question[]>(initialQuestions || []);
   const [schoolName, setSchoolName] = useState<string>(schoolCfg.schoolName.toUpperCase());
   const [examHeaderTitle, setExamHeaderTitle] = useState<string>('BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ');
@@ -255,6 +260,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
         regularSheetCols,
         includeEssayOnRegularSheet: includeEssayOnRegular,
         essaySpaceConfig,
+        aiSheetHeaderOptions: aiSheetHeaderOpts,
         codes: activeCodes,
         schoolName,
         departmentName: schoolCfg.departmentName,
@@ -288,6 +294,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
         regularSheetCols,
         includeEssayOnRegularSheet: includeEssayOnRegular,
         essaySpaceConfig,
+        aiSheetHeaderOptions: aiSheetHeaderOpts,
         codes: activeCodes,
         schoolName,
         departmentName: schoolCfg.departmentName,
@@ -337,6 +344,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
             position="top"
             includeEssayArea={includeEssayOnRegular}
             essaySpaceConfig={essaySpaceConfig}
+            aiSheetHeaderOptions={aiSheetHeaderOpts}
             compact
             isForPrint={isForPrint}
           />
@@ -1406,6 +1414,54 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                       />
                       <span>Kèm Đáp án cuối bộ</span>
                     </label>
+
+                    {sheetPosition === 'top' && (
+                      <div className="w-full pt-1.5 border-t border-slate-200/70 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px]">
+                        <span className="font-semibold text-slate-600">Tiêu đề trên cùng phiếu:</span>
+                        <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={aiSheetHeaderOpts.showExamTitle}
+                            onChange={(e) =>
+                              setAiSheetHeaderOpts((prev) => ({
+                                ...prev,
+                                showExamTitle: e.target.checked,
+                              }))
+                            }
+                            className="accent-blue-600"
+                          />
+                          <span>Hiện tên đề thi</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={aiSheetHeaderOpts.showSubject}
+                            onChange={(e) =>
+                              setAiSheetHeaderOpts((prev) => ({
+                                ...prev,
+                                showSubject: e.target.checked,
+                              }))
+                            }
+                            className="accent-blue-600"
+                          />
+                          <span>Hiện môn</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={aiSheetHeaderOpts.showGrade}
+                            onChange={(e) =>
+                              setAiSheetHeaderOpts((prev) => ({
+                                ...prev,
+                                showGrade: e.target.checked,
+                              }))
+                            }
+                            className="accent-blue-600"
+                          />
+                          <span>Hiện khối</span>
+                        </label>
+                      </div>
+                    )}
                   </>
                 )}
 

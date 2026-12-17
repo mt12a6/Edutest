@@ -16,8 +16,10 @@ import {
   exportExamBundleToPdf,
 } from '../../utils/examBundleExportUtils';
 import {
+  AISheetHeaderOptions,
   AnswerSheetAttachmentMode,
   AnswerSheetPosition,
+  DEFAULT_AI_SHEET_HEADER_OPTIONS,
   DEFAULT_ESSAY_SPACE_CONFIG,
   EssaySpaceConfig,
   RegularSheetColumns,
@@ -45,6 +47,9 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
   const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
+  const [aiSheetHeaderOpts, setAiSheetHeaderOpts] = useState<AISheetHeaderOptions>(
+    DEFAULT_AI_SHEET_HEADER_OPTIONS
+  );
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -77,6 +82,7 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
           sheetPosition,
           regularSheetCols,
           essaySpaceConfig,
+          aiSheetHeaderOptions: aiSheetHeaderOpts,
           codes: [exam.examCode || exam.trialCode || '101'],
           schoolName,
           departmentName,
@@ -99,6 +105,7 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
           sheetPosition,
           regularSheetCols,
           essaySpaceConfig,
+          aiSheetHeaderOptions: aiSheetHeaderOpts,
           includeOMRSheet:
             (sheetMode === 'omr_attached' || sheetMode === 'omr_separate') &&
             selectedMode !== 'answers_only',
@@ -436,6 +443,54 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {sheetMode === 'regular' && sheetPosition === 'top' && (
+                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+                      <span className="font-semibold text-slate-600">Tiêu đề trên cùng phiếu:</span>
+                      <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={aiSheetHeaderOpts.showExamTitle}
+                          onChange={(e) =>
+                            setAiSheetHeaderOpts((prev) => ({
+                              ...prev,
+                              showExamTitle: e.target.checked,
+                            }))
+                          }
+                          className="accent-blue-600"
+                        />
+                        <span>Hiện tên đề thi</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={aiSheetHeaderOpts.showSubject}
+                          onChange={(e) =>
+                            setAiSheetHeaderOpts((prev) => ({
+                              ...prev,
+                              showSubject: e.target.checked,
+                            }))
+                          }
+                          className="accent-blue-600"
+                        />
+                        <span>Hiện môn</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={aiSheetHeaderOpts.showGrade}
+                          onChange={(e) =>
+                            setAiSheetHeaderOpts((prev) => ({
+                              ...prev,
+                              showGrade: e.target.checked,
+                            }))
+                          }
+                          className="accent-blue-600"
+                        />
+                        <span>Hiện khối</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

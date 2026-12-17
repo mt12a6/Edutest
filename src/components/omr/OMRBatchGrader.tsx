@@ -43,7 +43,11 @@ import {
   renderAndProcessSinglePdfPage,
   UnifiedOMRProcessOutput,
 } from '../../utils/omrBatchProcessor';
-import { computeOMRScoreBreakdown, generateOMRSheetGeometry } from '../../utils/omrSheetSpec';
+import {
+  computeOMRScoreBreakdown,
+  generateOMRSheetGeometry,
+  OMRSheetGeometry,
+} from '../../utils/omrSheetSpec';
 import {
   buildEffectiveAnswersAndStates,
   buildUnifiedOMRStatistics,
@@ -161,6 +165,9 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
 
   const inspectingGeometry = useMemo(() => {
     const a = inspectingItem?.analysis;
+    if (a?.customGeometry) {
+      return a.customGeometry as OMRSheetGeometry;
+    }
     return generateOMRSheetGeometry({
       schemaVersion: a?.detectedSchemaVersion ?? template.schemaVersion,
       sbdDigits: template.sbdDigits,

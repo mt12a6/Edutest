@@ -39,9 +39,11 @@ import {
   AI_SHEET_MARGIN_TB_DXA,
   AI_SHEET_PAGE_H_DXA,
   AI_SHEET_PAGE_W_DXA,
+  AISheetHeaderOptions,
   AnswerSheetAttachmentMode,
   AnswerSheetPosition,
   buildAISheetGridBlocks,
+  buildAISheetHeaderLine,
   buildRegularAnswerSheetStructure,
   DEFAULT_ESSAY_SPACE_CONFIG,
   EssaySpaceConfig,
@@ -72,6 +74,7 @@ export interface WordExportOptions {
   regularSheetCols?: RegularSheetColumns;
   includeEssayArea?: boolean;
   essaySpaceConfig?: Partial<EssaySpaceConfig>;
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
   omrTemplate?: OMRTemplateConfig;
   preFillExamCodeBubbles?: boolean;
 }
@@ -510,10 +513,31 @@ function appendAISheetPage1ToDocxChildren(
   exam: Exam,
   orderedQuestions: Question[],
   fontName: string,
-  resolvedExamCode: string
+  resolvedExamCode: string,
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>
 ): void {
   const { p1, p2, p3 } = resolveOrderedExamQuestionsByCode(exam, orderedQuestions, resolvedExamCode);
   if (p1.length === 0 && p2.length === 0 && p3.length === 0) return;
+
+  const compactHeaderLine = buildAISheetHeaderLine(exam, aiSheetHeaderOptions);
+  if (compactHeaderLine) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        keepNext: true,
+        children: [
+          new TextRun({
+            text: compactHeaderLine,
+            bold: true,
+            size: 19,
+            color: '0f172a',
+            font: fontName,
+          }),
+        ],
+        spacing: { before: 0, after: 45 },
+      })
+    );
+  }
 
   const boldEdge = { style: BorderStyle.SINGLE, size: 10, color: '0f172a' };
   const medEdge = { style: BorderStyle.SINGLE, size: 6, color: '1e293b' };
@@ -912,12 +936,20 @@ export function appendRegularAnswerSheetToDocxChildren(
     examHeaderTitle?: string;
     position?: AnswerSheetPosition;
     essaySpaceConfig?: Partial<EssaySpaceConfig>;
+    aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
   }
 ): void {
   const position: AnswerSheetPosition = sheetOpts?.position || 'bottom';
   const isTop = position === 'top';
   if (isTop) {
-    appendAISheetPage1ToDocxChildren(children, exam, orderedQuestions, fontName, resolvedExamCode);
+    appendAISheetPage1ToDocxChildren(
+      children,
+      exam,
+      orderedQuestions,
+      fontName,
+      resolvedExamCode,
+      sheetOpts?.aiSheetHeaderOptions
+    );
     return;
   }
 
@@ -1402,7 +1434,14 @@ export async function buildExamWordDocumentBlob(
   // ==================== 1. HEADER (SCHOOL / EXAM INFO) ====================
   if (normalizedMode !== 'answers_only') {
     if (isTopAISheet) {
-      appendAISheetPage1ToDocxChildren(children, exam, questions, fontName, resolvedExamCode);
+      appendAISheetPage1ToDocxChildren(
+        children,
+        exam,
+        questions,
+        fontName,
+        resolvedExamCode,
+        options.aiSheetHeaderOptions
+      );
       children.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,
@@ -2299,6 +2338,7 @@ export async function buildMultiCodeBundleWordBlob(params: {
   regularSheetCols?: RegularSheetColumns;
   includeEssayArea?: boolean;
   essaySpaceConfig?: Partial<EssaySpaceConfig>;
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
   includeAnswerKeyAtEnd?: boolean;
   schoolName?: string;
   departmentName?: string;
@@ -2317,6 +2357,7 @@ export async function buildMultiCodeBundleWordBlob(params: {
     regularSheetCols = 3,
     includeEssayArea = true,
     essaySpaceConfig = DEFAULT_ESSAY_SPACE_CONFIG,
+    aiSheetHeaderOptions,
     includeAnswerKeyAtEnd = false,
     schoolName,
     departmentName,
@@ -2411,7 +2452,14 @@ export async function buildMultiCodeBundleWordBlob(params: {
     const secChildren: (Paragraph | Table)[] = [];
 
     if (includeRegular && sheetPosition === 'top') {
-      appendAISheetPage1ToDocxChildren(secChildren, exam, orderedQs, resolvedFont, code);
+      appendAISheetPage1ToDocxChildren(
+        secChildren,
+        exam,
+        orderedQs,
+        resolvedFont,
+        code,
+        aiSheetHeaderOptions
+      );
       secChildren.push(
         new Paragraph({
           alignment: AlignmentType.CENTER,

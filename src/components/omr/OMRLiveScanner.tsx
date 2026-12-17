@@ -40,6 +40,7 @@ import { processImageDataThroughUnifiedOMR } from '../../utils/omrBatchProcessor
 import {
   computeOMRScoreBreakdown,
   generateOMRSheetGeometry,
+  OMRSheetGeometry,
 } from '../../utils/omrSheetSpec';
 import {
   buildEffectiveAnswersAndStates,
@@ -166,6 +167,9 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   }, [template.id, template.examCodes, examCodeInput]);
 
   const resolveDisplayGeometry = (analysis: OMRScanAnalysis | null) => {
+    if (analysis?.customGeometry) {
+      return analysis.customGeometry as OMRSheetGeometry;
+    }
     if (!analysis || (!analysis.detectedSchemaVersion && !analysis.detectedPart1Cols)) {
       return geometry;
     }
@@ -340,7 +344,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     const p1: Record<number, OMROptionLetter | null> = {};
     for (let q = 1; q <= template.part1Count; q++) {
       const r = analysis.part1Readings[q];
-      p1[q] = r?.state === 'selected' ? r.value : null;
+      p1[q] = r?.state === 'selected' || r?.state === 'ambiguous' ? r.value : null;
     }
     setPart1Edits(p1);
 
@@ -348,10 +352,10 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     for (let q = 1; q <= template.part2Count; q++) {
       const blk = analysis.part2Readings[q];
       p2[q] = {
-        a: blk?.a?.state === 'selected' ? blk.a.value : null,
-        b: blk?.b?.state === 'selected' ? blk.b.value : null,
-        c: blk?.c?.state === 'selected' ? blk.c.value : null,
-        d: blk?.d?.state === 'selected' ? blk.d.value : null,
+        a: blk?.a?.state === 'selected' || blk?.a?.state === 'ambiguous' ? blk.a.value : null,
+        b: blk?.b?.state === 'selected' || blk?.b?.state === 'ambiguous' ? blk.b.value : null,
+        c: blk?.c?.state === 'selected' || blk?.c?.state === 'ambiguous' ? blk.c.value : null,
+        d: blk?.d?.state === 'selected' || blk?.d?.state === 'ambiguous' ? blk.d.value : null,
       };
     }
     setPart2Edits(p2);

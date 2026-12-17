@@ -1042,7 +1042,7 @@ export function computeOMRScoreBreakdown(params: {
     if (rawState === 'multiple' && selected === null) {
       status = 'multiple';
       multipleCount++;
-    } else if (rawState === 'ambiguous' && selected === null) {
+    } else if (rawState === 'ambiguous') {
       status = 'ambiguous';
       ambiguousCount++;
     } else if (!selected) {
@@ -1063,10 +1063,10 @@ export function computeOMRScoreBreakdown(params: {
     part1Results.push({
       questionNumber: q,
       reading: {
-        state: selected ? 'selected' : rawState || 'blank',
+        state: rawState === 'ambiguous' ? 'ambiguous' : selected ? 'selected' : rawState || 'blank',
         value: selected,
         candidates: selected ? [selected] : [],
-        confidence: selected ? 1 : 0,
+        confidence: rawState === 'ambiguous' ? 0.45 : selected ? 1 : 0,
         bubbles: [],
       },
       selectedOption: selected,
@@ -1101,7 +1101,7 @@ export function computeOMRScoreBreakdown(params: {
         status = 'multiple';
         multipleCount++;
         hasAmbiguousOrMultiple = true;
-      } else if (rawState === 'ambiguous' && selected === null) {
+      } else if (rawState === 'ambiguous') {
         status = 'ambiguous';
         ambiguousCount++;
         hasAmbiguousOrMultiple = true;
@@ -1120,10 +1120,10 @@ export function computeOMRScoreBreakdown(params: {
       items[sk] = {
         subKey: sk,
         reading: {
-          state: selected ? 'selected' : rawState || 'blank',
+          state: rawState === 'ambiguous' ? 'ambiguous' : selected ? 'selected' : rawState || 'blank',
           value: selected,
           candidates: selected ? [selected] : [],
-          confidence: selected ? 1 : 0,
+          confidence: rawState === 'ambiguous' ? 0.45 : selected ? 1 : 0,
           bubbles: [],
         },
         selectedValue: selected,

@@ -389,6 +389,47 @@ export const AI_SHEET_GUIDE_TEXT =
 export const AI_SHEET_DIVIDER_TEXT =
   '──────────────────────  NỘI DUNG ĐỀ THI & BÀI LÀM TỰ LUẬN  ──────────────────────';
 
+export interface AISheetHeaderOptions {
+  showExamTitle: boolean;
+  showSubject: boolean;
+  showGrade: boolean;
+}
+
+export const DEFAULT_AI_SHEET_HEADER_OPTIONS: AISheetHeaderOptions = {
+  showExamTitle: false,
+  showSubject: false,
+  showGrade: false,
+};
+
+/**
+ * Builds the optional 1-line compact header placed strictly above Table 1
+ * on Page-1 horizontal AI answer sheets. Returns null when all checkboxes are unchecked
+ * so callers omit the line completely without leaving vertical whitespace.
+ */
+export function buildAISheetHeaderLine(
+  exam: Pick<Exam, 'title' | 'subjectName' | 'grade'>,
+  options?: Partial<AISheetHeaderOptions>
+): string | null {
+  if (!options) return null;
+  const parts: string[] = [];
+  if (options.showExamTitle) {
+    const t = (exam.title || '').trim();
+    if (t) parts.push(t.toUpperCase());
+  }
+  if (options.showSubject) {
+    const s = (exam.subjectName || '').trim();
+    if (s) parts.push(`Môn: ${s}`);
+  }
+  if (options.showGrade) {
+    const g = String(exam.grade ?? '').trim();
+    if (g) {
+      parts.push(/^(khối|lớp)/i.test(g) ? g : `Khối ${g}`);
+    }
+  }
+  if (parts.length === 0) return null;
+  return parts.join('  ·  ');
+}
+
 export interface AISheetGridMcSlot {
   questionNumber: number | null; // null if unused slot beyond p1Count
 }

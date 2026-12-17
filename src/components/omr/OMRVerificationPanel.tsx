@@ -139,13 +139,21 @@ export const OMRVerificationPanel: React.FC<OMRVerificationPanelProps> = ({
   const renderSelectedInspector = () => {
     if (!selectedTarget) {
       if (stats.hasPendingVerification) {
+        const warnCodes = analysis?.warningCodes?.filter(Boolean) || [];
         return (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                Có <strong>{stats.needsReviewCount}</strong> mục đánh dấu vàng chờ giáo viên kiểm tra &amp; xác nhận (chưa tính sai).
-              </span>
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <span>
+                  Có <strong>{stats.needsReviewCount}</strong> mục đánh dấu vàng chờ giáo viên kiểm tra &amp; xác nhận (chưa tính sai).
+                </span>
+                {warnCodes.length > 0 && (
+                  <div className="mt-1 font-bold text-amber-900">
+                    Danh sách cảnh báo: {warnCodes.join(', ')}
+                  </div>
+                )}
+              </div>
             </div>
             <button
               type="button"

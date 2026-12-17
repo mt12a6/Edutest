@@ -544,9 +544,20 @@ export const OMRSheetInteractiveViewer: React.FC<OMRSheetInteractiveViewerProps>
                   const lastB = row.bubbles[row.bubbles.length - 1];
                   if (!firstB || !lastB) return null;
 
-                  const hitTL = projector.project(row.labelX - 18, row.cy - firstB.r - 4);
-                  const hitBR = projector.project(lastB.cx + lastB.r + 7, row.cy + firstB.r + 4);
-                  const labelPt = projector.project(row.labelX - 10, row.cy);
+                  const isVerticalCol =
+                    Math.abs(lastB.cy - firstB.cy) > Math.abs(lastB.cx - firstB.cx);
+                  const minX = isVerticalCol
+                    ? Math.min(...row.bubbles.map((b) => b.cx - b.r)) - 4
+                    : row.labelX - 18;
+                  const maxX =
+                    Math.max(...row.bubbles.map((b) => b.cx + b.r)) + (isVerticalCol ? 4 : 7);
+                  const minY = Math.min(...row.bubbles.map((b) => b.cy - b.r)) - 4;
+                  const maxY = Math.max(...row.bubbles.map((b) => b.cy + b.r)) + 4;
+                  const hitTL = projector.project(minX, minY);
+                  const hitBR = projector.project(maxX, maxY);
+                  const labelPt = isVerticalCol
+                    ? projector.project(firstB.cx, firstB.cy - firstB.r - 5)
+                    : projector.project(row.labelX - 10, row.cy);
 
                   const correctKeyOpt = res.correctOption;
                   const studentSelected = res.selectedOption;

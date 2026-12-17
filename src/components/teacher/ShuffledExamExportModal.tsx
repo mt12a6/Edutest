@@ -24,8 +24,10 @@ import {
 } from '../../utils/examBundleExportUtils';
 import { RegularAnswerSheet } from '../common/RegularAnswerSheet';
 import {
+  AISheetHeaderOptions,
   AnswerSheetAttachmentMode,
   AnswerSheetPosition,
+  DEFAULT_AI_SHEET_HEADER_OPTIONS,
   DEFAULT_ESSAY_SPACE_CONFIG,
   EssaySpaceConfig,
   RegularSheetColumns,
@@ -66,6 +68,9 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
   const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
+  const [aiSheetHeaderOpts, setAiSheetHeaderOpts] = useState<AISheetHeaderOptions>(
+    DEFAULT_AI_SHEET_HEADER_OPTIONS
+  );
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [variantCodes, setVariantCodes] = useState<string[]>(['101', '102', '103', '104']);
@@ -160,6 +165,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           sheetPosition,
           regularSheetCols,
           essaySpaceConfig,
+          aiSheetHeaderOptions: aiSheetHeaderOpts,
           codes: targetCodes,
           schoolName: schoolCfg.schoolName.toUpperCase(),
           departmentName: schoolCfg.departmentName.toUpperCase(),
@@ -179,6 +185,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
           sheetPosition,
           regularSheetCols,
           essaySpaceConfig,
+          aiSheetHeaderOptions: aiSheetHeaderOpts,
           codes: targetCodes,
           schoolName: schoolCfg.schoolName.toUpperCase(),
           departmentName: schoolCfg.departmentName.toUpperCase(),
@@ -538,6 +545,54 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                     </button>
                   ))}
                 </div>
+
+                {sheetMode === 'regular' && sheetPosition === 'top' && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs pt-1">
+                    <span className="font-semibold text-slate-600">Tiêu đề trên cùng phiếu:</span>
+                    <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={aiSheetHeaderOpts.showExamTitle}
+                        onChange={(e) =>
+                          setAiSheetHeaderOpts((prev) => ({
+                            ...prev,
+                            showExamTitle: e.target.checked,
+                          }))
+                        }
+                        className="accent-blue-600"
+                      />
+                      <span>Hiện tên đề thi</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={aiSheetHeaderOpts.showSubject}
+                        onChange={(e) =>
+                          setAiSheetHeaderOpts((prev) => ({
+                            ...prev,
+                            showSubject: e.target.checked,
+                          }))
+                        }
+                        className="accent-blue-600"
+                      />
+                      <span>Hiện môn</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={aiSheetHeaderOpts.showGrade}
+                        onChange={(e) =>
+                          setAiSheetHeaderOpts((prev) => ({
+                            ...prev,
+                            showGrade: e.target.checked,
+                          }))
+                        }
+                        className="accent-blue-600"
+                      />
+                      <span>Hiện khối</span>
+                    </label>
+                  </div>
+                )}
               </div>
 
               {/* Printable Document Container */}
@@ -555,6 +610,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                       position="top"
                       includeEssayArea
                       essaySpaceConfig={essaySpaceConfig}
+                      aiSheetHeaderOptions={aiSheetHeaderOpts}
                       compact
                     />
                     <div className="text-center font-bold text-sm text-slate-950 pb-1">

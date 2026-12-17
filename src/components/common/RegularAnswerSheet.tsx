@@ -7,8 +7,10 @@ import {
   AI_SHEET_GRID_COL_WIDTHS,
   AI_SHEET_GUIDE_TEXT,
   AI_SHEET_INFO_COL_WIDTHS,
+  AISheetHeaderOptions,
   AnswerSheetPosition,
   buildAISheetGridBlocks,
+  buildAISheetHeaderLine,
   buildRegularAnswerSheetStructure,
   EssaySpaceConfig,
   RegularSheetColumns,
@@ -25,6 +27,7 @@ interface RegularAnswerSheetProps {
   position?: AnswerSheetPosition;
   includeEssayArea?: boolean;
   essaySpaceConfig?: Partial<EssaySpaceConfig>;
+  aiSheetHeaderOptions?: Partial<AISheetHeaderOptions>;
   compact?: boolean;
   isForPrint?: boolean;
 }
@@ -46,6 +49,7 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
   position = 'bottom',
   includeEssayArea = true,
   essaySpaceConfig,
+  aiSheetHeaderOptions,
   compact = true,
   isForPrint = false,
 }) => {
@@ -85,6 +89,7 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
     const mcCircles = ['Ⓐ', 'Ⓑ', 'Ⓒ', 'Ⓓ'] as const;
     const tfHeaders = ['Ý a', 'Ý b', 'Ý c', 'Ý d'] as const;
     const p3StartNum = structure.part1Items.length + structure.part2Items.length + 1;
+    const compactHeaderLine = buildAISheetHeaderLine(exam, aiSheetHeaderOptions);
 
     return (
       <section
@@ -93,6 +98,15 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
         data-position="top"
       >
         <div className="space-y-1.5">
+          {compactHeaderLine && (
+            <div
+              className="text-center font-bold text-[11px] leading-tight text-slate-950 truncate"
+              data-testid="ai-sheet-compact-header"
+            >
+              {compactHeaderLine}
+            </div>
+          )}
+
           {/* 1. Bảng Thông tin & Điểm số (1 hàng x 3 cột = 5900 + 2600 + 1700 = 10200 dxa) */}
           <table className="w-full table-fixed border-collapse border-2 border-slate-900 bg-white text-[12px] leading-snug">
             <colgroup>

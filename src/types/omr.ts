@@ -184,6 +184,7 @@ export interface OMRImageQuality {
 
 export interface OMRScanAnalysis {
   detected: boolean;
+  sheetFormat?: 'bullseye_omr' | 'ai_sheet_16';
   orientation: '0' | '90' | '180' | '270';
   detectedSchemaVersion?: 1 | 2;
   detectedPart1Cols?: 2 | 4 | 5;
@@ -201,6 +202,8 @@ export interface OMRScanAnalysis {
   part1Readings: Record<number, OMRRowReading<OMROptionLetter>>;
   part2Readings: Record<number, Record<OMRSubKey, OMRRowReading<OMRTrueFalseValue>>>;
   part3ShortReadings?: Record<number, OMRPart3ShortReading>;
+  customGeometry?: unknown;
+  warningCodes?: string[];
   cleanWarpedDataUrl?: string; // un-annotated canonical 1000x1414 rectified grayscale preview
   warpedPreviewDataUrl?: string; // canonical 1000x1414 rectified preview or compressed original
   annotatedOverlayDataUrl?: string;

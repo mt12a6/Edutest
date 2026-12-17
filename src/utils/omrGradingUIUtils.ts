@@ -421,11 +421,14 @@ export function buildEffectiveAnswersAndStates(params: {
       part1Answers[q] = val;
       if (vEntry) {
         part1States[q] = { state: val ? 'selected' : 'blank' };
+      } else if (r?.state === 'ambiguous' && val && val === r.value) {
+        part1States[q] = { state: 'ambiguous' };
       } else {
         part1States[q] = { state: val ? 'selected' : r?.state || 'blank' };
       }
     } else {
-      part1Answers[q] = r?.state === 'selected' ? r.value : null;
+      part1Answers[q] =
+        r?.state === 'selected' || r?.state === 'ambiguous' ? r.value : null;
       part1States[q] = { state: r?.state || 'blank' };
     }
   }
@@ -451,11 +454,14 @@ export function buildEffectiveAnswersAndStates(params: {
         part2Answers[q][sk] = val;
         if (vEntry) {
           part2States[q][sk] = { state: val ? 'selected' : 'blank' };
+        } else if (sr?.state === 'ambiguous' && val && val === sr.value) {
+          part2States[q][sk] = { state: 'ambiguous' };
         } else {
           part2States[q][sk] = { state: val ? 'selected' : sr?.state || 'blank' };
         }
       } else {
-        part2Answers[q][sk] = sr?.state === 'selected' ? sr.value : null;
+        part2Answers[q][sk] =
+          sr?.state === 'selected' || sr?.state === 'ambiguous' ? sr.value : null;
         part2States[q][sk] = { state: sr?.state || 'blank' };
       }
     }
