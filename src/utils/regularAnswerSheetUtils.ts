@@ -364,3 +364,70 @@ export function buildRegularAnswerSheetStructure(
   };
 }
 
+// ==================== AI-GRADED PAGE-1 COMPACT ANSWER SHEET SPEC (18.0 cm = 10200 dxa) ====================
+
+export const AI_SHEET_PAGE_W_DXA = 11906; // 21.0 cm A4 width
+export const AI_SHEET_PAGE_H_DXA = 16838; // 29.7 cm A4 height
+export const AI_SHEET_MARGIN_TB_DXA = 850; // 1.5 cm top & bottom
+export const AI_SHEET_MARGIN_LR_DXA = 853; // ~1.5 cm left & right (11906 - 2*853 = 10200 dxa)
+export const AI_SHEET_CONTENT_W_DXA = 10200; // 18.0 cm exact
+
+export const AI_SHEET_INFO_COL_WIDTHS = [5900, 2600, 1700] as const; // sum = 10200 dxa
+export const AI_SHEET_GUIDE_HEIGHT_DXA = 295; // 0.52 cm
+export const AI_SHEET_GRID_ROW_HEIGHT_DXA = 283; // 0.50 cm
+export const AI_SHEET_GRID_COL_WIDTHS = [
+  520, // Left label "Câu"
+  435, 435, 435, 435, 435, 435, 435, 435, 435, 435, 435, 435, // 12 MC cols = 5220 -> Left total 5740 dxa
+  140, // Center spacer (top/bottom borderless)
+  640, // Right label "Câu"
+  920, 920, 920, 920, // 4 TF cols (Ý a..Ý d) = 3680 -> Right total 4320 dxa
+] as const; // sum = 5740 + 140 + 4320 = 10200 dxa
+
+export const AI_SHEET_GUIDE_TEXT =
+  'HƯỚNG DẪN:   Chọn: Ⓐ → ⓧ      |      Sửa: ⓧ → ●  &  Ⓑ → ◉      |      Chọn lại cũ: ◉ → ●  &  ● → ◉';
+
+export const AI_SHEET_DIVIDER_TEXT =
+  '──────────────────────  NỘI DUNG ĐỀ THI & BÀI LÀM TỰ LUẬN  ──────────────────────';
+
+export interface AISheetGridMcSlot {
+  questionNumber: number | null; // null if unused slot beyond p1Count
+}
+
+export interface AISheetGridTfSlot {
+  questionNumber: number | null; // e.g. 13..16; null if unused slot beyond p2Count
+}
+
+export interface AISheetGridBlock {
+  mcSlots: AISheetGridMcSlot[]; // Always length 12
+  tfSlots: AISheetGridTfSlot[]; // Always length 4
+}
+
+/**
+ * Builds 1 or more 5-row x 19-column horizontal merged grid blocks (10200 dxa each).
+ * For standard <=12 MC & <=4 TF exams (e.g. 12 + 4), returns a single 5x19 block:
+ * Left = Câu 1..12, Right = Câu 13..16.
+ */
+export function buildAISheetGridBlocks(p1Count: number, p2Count: number): AISheetGridBlock[] {
+  const mcTotal = Math.max(0, p1Count);
+  const tfTotal = Math.max(0, p2Count);
+  const mcBlocks = mcTotal > 0 ? Math.ceil(mcTotal / 12) : 0;
+  const tfBlocks = tfTotal > 0 ? Math.ceil(tfTotal / 4) : 0;
+  const blockCount = Math.max(1, mcBlocks, tfBlocks);
+
+  const blocks: AISheetGridBlock[] = [];
+  for (let b = 0; b < blockCount; b++) {
+    const mcSlots: AISheetGridMcSlot[] = Array.from({ length: 12 }).map((_, cIdx) => {
+      const qNum = b * 12 + cIdx + 1;
+      return { questionNumber: qNum <= mcTotal ? qNum : null };
+    });
+    const tfSlots: AISheetGridTfSlot[] = Array.from({ length: 4 }).map((_, rIdx) => {
+      const tfIdx = b * 4 + rIdx + 1;
+      const qNum = mcTotal + tfIdx;
+      return { questionNumber: tfIdx <= tfTotal ? qNum : null };
+    });
+    blocks.push({ mcSlots, tfSlots });
+  }
+  return blocks;
+}
+
+

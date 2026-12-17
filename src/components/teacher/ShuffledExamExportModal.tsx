@@ -61,9 +61,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
   const schoolCfg = getCachedSchoolConfig();
   const [selectedCode, setSelectedCode] = useState<string>('101');
   const [viewMode, setViewMode] = useState<'overview' | 'print_exam' | 'print_key'>('overview');
-  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>(
-    schoolCfg.defaultFontFamily || 'Arial'
-  );
+  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>('Times New Roman');
   const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('regular');
   const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
@@ -517,7 +515,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                   {(
                     [
                       { id: 'none' as const, label: '1. Không kèm phiếu' },
-                      { id: 'regular' as const, label: '2. Phiếu tô thông thường' },
+                      { id: 'regular' as const, label: '2. Phiếu chấm AI (Trang 1)' },
                       { id: 'omr_attached' as const, label: '3. Kèm phiếu OMR 1:1' },
                       { id: 'omr_separate' as const, label: '4. Đề & OMR bộ riêng' },
                     ] as const
@@ -545,69 +543,79 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
               {/* Printable Document Container */}
               <div className={`p-8 sm:p-10 bg-white border border-slate-200 rounded-2xl shadow-sm text-slate-900 max-w-4xl mx-auto space-y-6 ${fontFamily === 'Times New Roman' ? 'font-serif' : 'font-sans'}`}>
 
-                {sheetMode === 'regular' && sheetPosition === 'top' && (
-                  <RegularAnswerSheet
-                    exam={exam}
-                    questions={currentVariant.questions}
-                    examCode={currentVariant.code}
-                    schoolName={schoolCfg.schoolName.toUpperCase()}
-                    fontFamily={fontFamily}
-                    columnCount={regularSheetCols}
-                    position="top"
-                    includeEssayArea
-                    essaySpaceConfig={essaySpaceConfig}
-                    compact
-                  />
+                {sheetMode === 'regular' && sheetPosition === 'top' ? (
+                  <>
+                    <RegularAnswerSheet
+                      exam={exam}
+                      questions={currentVariant.questions}
+                      examCode={currentVariant.code}
+                      schoolName={schoolCfg.schoolName.toUpperCase()}
+                      fontFamily={fontFamily}
+                      columnCount={regularSheetCols}
+                      position="top"
+                      includeEssayArea
+                      essaySpaceConfig={essaySpaceConfig}
+                      compact
+                    />
+                    <div className="text-center font-bold text-sm text-slate-950 pb-1">
+                      {exam.title.toUpperCase()} — Môn: {exam.subjectName || 'Chung'} — Thời gian: {exam.durationMinutes || 45} phút
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {(sheetMode === 'omr_attached' || sheetMode === 'omr_separate') && sheetPosition === 'top' && (
+                      <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs font-semibold text-emerald-900">
+                        PHẦN A: Khi xuất PDF / Word, trang 1 sẽ tự động đặt Phiếu OMR chuẩn 1:1 cho Mã đề {currentVariant.code} ngay đầu bộ đề để chấm tự động bằng camera.
+                      </div>
+                    )}
+
+                    {sheetMode !== 'none' && sheetPosition === 'top' && (
+                      <div className="border-l-4 border-indigo-700 bg-indigo-50/70 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-950">
+                        PHẦN B. NỘI DUNG ĐỀ THI (MÃ ĐỀ: {currentVariant.code})
+                      </div>
+                    )}
+
+                    {/* School & Exam Header */}
+                    <div className="grid grid-cols-2 gap-4 pb-4 border-b-2 border-slate-900 text-xs leading-normal">
+                      <div className="space-y-1">
+                        <p className="font-bold uppercase tracking-wider">{schoolCfg.departmentName}</p>
+                        <p className="font-bold uppercase">{schoolCfg.schoolName}</p>
+                        <p className="italic">
+                          Năm học {new Date().getMonth() >= 7 ? `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}` : `${new Date().getFullYear() - 1} - ${new Date().getFullYear()}`}
+                        </p>
+                      </div>
+                      <div className="text-right space-y-1">
+                        <p className="font-extrabold uppercase text-sm">{exam.title}</p>
+                        <p className="font-bold">MÔN: {exam.subjectName?.toUpperCase()} - KHỐI {exam.grade}</p>
+                        <p>Thời gian làm bài: <strong>{exam.durationMinutes} phút</strong> (Không kể thời gian phát đề)</p>
+                      </div>
+                    </div>
+
+                    {/* Student info box and Exam Code */}
+                    <div className="flex items-center justify-between p-3 border border-slate-400 text-xs">
+                      <div className="space-y-1.5 flex-1">
+                        <p>Họ và tên thí sinh: ............................................................................ Lớp: .........................</p>
+                        <p>Số báo danh (SBD): .........................................................................................................</p>
+                      </div>
+                      <div className="pl-4 border-l-2 border-slate-400 text-center shrink-0">
+                        <span className="block text-[11px] font-bold">MÃ ĐỀ THI</span>
+                        <span className="text-2xl font-black font-sans">{currentVariant.code}</span>
+                      </div>
+                    </div>
+                  </>
                 )}
-
-                {(sheetMode === 'omr_attached' || sheetMode === 'omr_separate') && sheetPosition === 'top' && (
-                  <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-xs font-semibold text-emerald-900">
-                    PHẦN A: Khi xuất PDF / Word, trang 1 sẽ tự động đặt Phiếu OMR chuẩn 1:1 cho Mã đề {currentVariant.code} ngay đầu bộ đề để chấm tự động bằng camera.
-                  </div>
-                )}
-
-                {sheetMode !== 'none' && sheetPosition === 'top' && (
-                  <div className="border-l-4 border-indigo-700 bg-indigo-50/70 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-950">
-                    PHẦN B. NỘI DUNG ĐỀ THI (MÃ ĐỀ: {currentVariant.code})
-                  </div>
-                )}
-
-                {/* School & Exam Header */}
-                <div className="grid grid-cols-2 gap-4 pb-4 border-b-2 border-slate-900 text-xs leading-normal">
-                  <div className="space-y-1">
-                    <p className="font-bold uppercase tracking-wider">{schoolCfg.departmentName}</p>
-                    <p className="font-bold uppercase">{schoolCfg.schoolName}</p>
-                    <p className="italic">
-                      Năm học {new Date().getMonth() >= 7 ? `${new Date().getFullYear()} - ${new Date().getFullYear() + 1}` : `${new Date().getFullYear() - 1} - ${new Date().getFullYear()}`}
-                    </p>
-                  </div>
-                  <div className="text-right space-y-1">
-                    <p className="font-extrabold uppercase text-sm">{exam.title}</p>
-                    <p className="font-bold">MÔN: {exam.subjectName?.toUpperCase()} - KHỐI {exam.grade}</p>
-                    <p>Thời gian làm bài: <strong>{exam.durationMinutes} phút</strong> (Không kể thời gian phát đề)</p>
-                  </div>
-                </div>
-
-                {/* Student info box and Exam Code */}
-                <div className="flex items-center justify-between p-3 border border-slate-400 text-xs">
-                  <div className="space-y-1.5 flex-1">
-                    <p>Họ và tên thí sinh: ............................................................................ Lớp: .........................</p>
-                    <p>Số báo danh (SBD): .........................................................................................................</p>
-                  </div>
-                  <div className="pl-4 border-l-2 border-slate-400 text-center shrink-0">
-                    <span className="block text-[11px] font-bold">MÃ ĐỀ THI</span>
-                    <span className="text-2xl font-black font-sans">{currentVariant.code}</span>
-                  </div>
-                </div>
 
                 {/* Exam Questions Formatted */}
-                <div className="space-y-6 pt-2 font-sans text-xs sm:text-sm">
+                <div className={`space-y-5 pt-1 text-xs sm:text-sm ${fontFamily === 'Times New Roman' ? 'font-serif' : 'font-sans'}`}>
                   {(() => {
                     const p1List = currentVariant.questions.filter((q) => q.type === 'multiple_choice');
                     const p2List = currentVariant.questions.filter((q) => q.type === 'true_false');
                     const p3List = currentVariant.questions.filter((q) => q.type === 'fill_blank');
                     const p4List = currentVariant.questions.filter((q) => q.type === 'essay');
                     const essayLabel = p3List.length > 0 ? 'PHẦN IV' : 'PHẦN III';
+                    const isTopAISheet = sheetMode === 'regular' && sheetPosition === 'top';
+                    const p2StartNum = isTopAISheet ? p1List.length + 1 : 1;
+                    const p3StartNum = isTopAISheet ? p1List.length + p2List.length + 1 : 1;
 
                     return (
                       <>
@@ -644,13 +652,15 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                         {p2List.length > 0 && (
                           <div className="space-y-3 pt-4 border-t border-slate-200">
                             <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
-                              PHẦN II: Câu trắc nghiệm Đúng / Sai (Câu 1 – Câu {p2List.length}). Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.
+                              {isTopAISheet
+                                ? `PHẦN II. Trắc nghiệm Đúng / Sai (Câu ${p2StartNum} đến Câu ${p2StartNum + p2List.length - 1})`
+                                : `PHẦN II: Câu trắc nghiệm Đúng / Sai (Câu 1 – Câu ${p2List.length}). Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.`}
                             </div>
                             <div className="space-y-5">
                               {p2List.map((q, idx) => (
                                 <div key={q.id} className="space-y-2 break-inside-avoid">
                                   <p className="font-bold text-slate-900 leading-relaxed">
-                                    Câu {idx + 1}: <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
+                                    Câu {p2StartNum + idx}: <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
                                   </p>
                                   {q.imageUrl && (
                                     <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
@@ -675,13 +685,15 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                         {p3List.length > 0 && (
                           <div className="space-y-3 pt-4 border-t border-slate-200">
                             <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
-                              PHẦN III: Câu trắc nghiệm trả lời ngắn (Câu 1 – Câu {p3List.length}).
+                              {isTopAISheet
+                                ? `PHẦN III. Trắc nghiệm trả lời ngắn (Câu ${p3StartNum} đến Câu ${p3StartNum + p3List.length - 1})`
+                                : `PHẦN III: Câu trắc nghiệm trả lời ngắn (Câu 1 – Câu ${p3List.length}).`}
                             </div>
                             <div className="space-y-4">
                               {p3List.map((q, idx) => (
                                 <div key={q.id} className="space-y-2 break-inside-avoid">
                                   <p className="font-bold text-slate-900 leading-relaxed">
-                                    Câu {idx + 1} ({q.points || 0.5} điểm): <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
+                                    Câu {p3StartNum + idx} ({q.points || 0.5} điểm): <span className="font-normal"><MathRenderer content={q.prompt} inline /></span>
                                   </p>
                                   {q.imageUrl && (
                                     <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
@@ -698,7 +710,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                         {p4List.length > 0 && (
                           <div className="space-y-3 pt-4 border-t border-slate-200">
                             <div className="p-2 bg-slate-100 font-bold border-l-4 border-slate-900 text-xs uppercase">
-                              {essayLabel}: Câu hỏi Tự luận. Trình bày chi tiết lời giải vào vùng làm bài.
+                              {essayLabel}. Tự luận (Trình bày bài làm vào phần trống dưới đây)
                             </div>
                             <div className="space-y-4">
                               {p4List.map((q, idx) => {
@@ -711,12 +723,9 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                                     {q.imageUrl && (
                                       <img src={q.imageUrl} alt="" className="max-h-48 border rounded my-1" />
                                     )}
-                                    <div className="border border-slate-300 rounded px-3 py-2 bg-white space-y-2.5">
-                                      <div className="text-[10px] font-bold uppercase text-slate-500">
-                                        Bài làm Câu {idx + 1} ({writingLines} dòng):
-                                      </div>
+                                    <div className="space-y-1 pt-0.5 leading-[1.3]">
                                       {Array.from({ length: writingLines }).map((_, lineIdx) => (
-                                        <div key={lineIdx} className="h-4 border-b border-dotted border-slate-400" />
+                                        <div key={lineIdx} className="h-5 border-b border-dotted border-slate-500 w-full" />
                                       ))}
                                     </div>
                                   </div>

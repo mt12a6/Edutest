@@ -38,12 +38,10 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
   const [selectedMode, setSelectedMode] = useState<WordExportMode>('exam_only');
   const [schoolName, setSchoolName] = useState<string>(schoolCfg.schoolName.toUpperCase());
   const [departmentName, setDepartmentName] = useState<string>(schoolCfg.departmentName.toUpperCase());
-  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>(
-    schoolCfg.defaultFontFamily || 'Arial'
-  );
+  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>('Times New Roman');
   const [fontSize, setFontSize] = useState<number>(22); // 11pt
   const [includeStudentBox, setIncludeStudentBox] = useState<boolean>(true);
-  const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('none');
+  const [sheetMode, setSheetMode] = useState<AnswerSheetAttachmentMode>('regular');
   const [sheetPosition, setSheetPosition] = useState<AnswerSheetPosition>('top');
   const [regularSheetCols, setRegularSheetCols] = useState<RegularSheetColumns>(3);
   const [essaySpaceConfig, setEssaySpaceConfig] = useState<EssaySpaceConfig>(DEFAULT_ESSAY_SPACE_CONFIG);
@@ -335,7 +333,7 @@ export const WordExportModal: React.FC<WordExportModalProps> = ({
                         { id: 'none' as const, label: 'Không kèm phiếu' },
                         {
                           id: 'regular' as const,
-                          label: 'Phiếu tô thông thường',
+                          label: 'Phiếu chấm AI (Đầu trang 1)',
                         },
                         {
                           id: 'omr_attached' as const,

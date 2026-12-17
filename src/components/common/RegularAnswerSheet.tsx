@@ -2,7 +2,13 @@ import React, { useMemo } from 'react';
 import { Exam, Question } from '../../types';
 import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
 import {
+  AI_SHEET_CONTENT_W_DXA,
+  AI_SHEET_DIVIDER_TEXT,
+  AI_SHEET_GRID_COL_WIDTHS,
+  AI_SHEET_GUIDE_TEXT,
+  AI_SHEET_INFO_COL_WIDTHS,
   AnswerSheetPosition,
+  buildAISheetGridBlocks,
   buildRegularAnswerSheetStructure,
   EssaySpaceConfig,
   RegularSheetColumns,
@@ -24,10 +30,10 @@ interface RegularAnswerSheetProps {
 }
 
 /**
- * Mode A: Phiếu tô đáp án thông thường (Paper-saving, integrated into exam top or end).
- * - Synchronized 1:1 with Exam & Question[] via buildRegularAnswerSheetStructure.
- * - Supports A/B/C/D (2-3 columns), True/False (a,b,c,d), Short Answer, and Essay space.
- * - Supports PHẦN A (Top of exam) and trailing placement without breaking existing layout.
+ * Mode A: Phiếu trả lời tích hợp vào đề thi.
+ * - Khi position === 'top': hiển thị Phiếu trả lời chấm bằng AI chuẩn 18.0 cm đầu trang 1
+ *   gồm 3 bảng thẳng mép: Khung Thông tin/Điểm (3 cột), Thanh Hướng dẫn (#F4F6F8), Lưới 19 cột gộp.
+ * - Khi position === 'bottom': giữ bố cục phiếu tô thông thường cuối đề.
  */
 export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
   exam,
@@ -35,7 +41,7 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
   examCode,
   schoolName,
   examHeaderTitle,
-  fontFamily = 'Arial',
+  fontFamily = 'Times New Roman',
   columnCount = 3,
   position = 'bottom',
   includeEssayArea = true,
@@ -55,27 +61,209 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
     [exam, questions, examCode, columnCount, essaySpaceConfig]
   );
 
-  const fontClass = fontFamily === 'Times New Roman' ? 'font-serif' : 'font-sans';
+  const fontClass = fontFamily === 'Arial' ? 'font-sans' : 'font-serif';
   const resolvedSchool = (schoolName || getCachedSchoolConfig().schoolName).toUpperCase();
   const resolvedExamSession = (examHeaderTitle || exam.title || 'BÀI KIỂM TRA ĐỊNH KỲ').toUpperCase();
   const isTopPlacement = position === 'top';
   const shouldRenderEssayHere = includeEssayArea && !isTopPlacement;
 
+  const gridBlocks = useMemo(
+    () =>
+      buildAISheetGridBlocks(
+        structure.part1Items.length,
+        structure.part2Items.length
+      ),
+    [structure.part1Items.length, structure.part2Items.length]
+  );
+
   if (structure.totalQuestionCount === 0) {
     return null;
   }
 
+  if (isTopPlacement) {
+    const mcLetters = ['A', 'B', 'C', 'D'] as const;
+    const mcCircles = ['Ⓐ', 'Ⓑ', 'Ⓒ', 'Ⓓ'] as const;
+    const tfHeaders = ['Ý a', 'Ý b', 'Ý c', 'Ý d'] as const;
+    const p3StartNum = structure.part1Items.length + structure.part2Items.length + 1;
+
+    return (
+      <section
+        className={`mb-3 text-slate-950 ${fontClass} ${isForPrint ? 'break-inside-avoid' : ''}`}
+        data-testid="regular-answer-sheet"
+        data-position="top"
+      >
+        <div className="space-y-1.5">
+          {/* 1. Bảng Thông tin & Điểm số (1 hàng x 3 cột = 5900 + 2600 + 1700 = 10200 dxa) */}
+          <table className="w-full table-fixed border-collapse border-2 border-slate-900 bg-white text-[12px] leading-snug">
+            <colgroup>
+              {AI_SHEET_INFO_COL_WIDTHS.map((w, idx) => (
+                <col
+                  key={`info-col-${idx}`}
+                  style={{ width: `${(w / AI_SHEET_CONTENT_W_DXA) * 100}%` }}
+                />
+              ))}
+            </colgroup>
+            <tbody>
+              <tr>
+                <td className="border-r border-slate-700 px-2.5 py-1.5 align-middle">
+                  <div className="truncate">
+                    Họ và tên: ............................................................
+                  </div>
+                  <div className="mt-1 truncate">
+                    Lớp: ............. &nbsp;&nbsp;SBD: ............. &nbsp;&nbsp;Mã đề:{' '}
+                    <strong className="font-mono">[ {structure.examCode || '...'} ]</strong>
+                  </div>
+                </td>
+                <td className="border-r border-slate-700 px-1.5 py-1.5 text-center align-middle font-bold text-[11px]">
+                  <div>ĐIỂM THÀNH PHẦN</div>
+                  <div className="mt-1">TN: ........ &nbsp;|&nbsp; TL: ........</div>
+                </td>
+                <td className="px-1.5 py-1.5 text-center align-top font-bold text-[11px]">
+                  <div>TỔNG ĐIỂM</div>
+                  <div className="h-4" />
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          {/* 2. Thanh Hướng dẫn bằng ký tự (#F4F6F8) */}
+          <table className="w-full table-fixed border-collapse border border-slate-800 bg-[#F4F6F8] text-[11px]">
+            <tbody>
+              <tr>
+                <td className="px-2 py-1 text-center font-medium text-slate-950">
+                  {AI_SHEET_GUIDE_TEXT}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          {/* 3. Lưới Trả lời gộp 19 cột (5 hàng x 19 cột) */}
+          {gridBlocks.map((blk, blkIdx) => (
+            <table
+              key={`ai-grid-${blkIdx}`}
+              className="w-full table-fixed border-collapse bg-white text-center text-[11px] leading-none"
+            >
+              <colgroup>
+                {AI_SHEET_GRID_COL_WIDTHS.map((w, cIdx) => (
+                  <col
+                    key={`gcol-${cIdx}`}
+                    style={{ width: `${(w / AI_SHEET_CONTENT_W_DXA) * 100}%` }}
+                  />
+                ))}
+              </colgroup>
+              <tbody>
+                {/* Row 1: Header (#E8ECEF) */}
+                <tr className="h-[19px]">
+                  <td className="border-t-2 border-l-2 border-b border-r border-slate-900 bg-[#E8ECEF] font-bold py-0.5">
+                    Câu
+                  </td>
+                  {blk.mcSlots.map((slot, i) => (
+                    <td
+                      key={`hdr-mc-${i}`}
+                      className={`border-t-2 border-b border-slate-900 bg-[#E8ECEF] font-bold py-0.5 tabular-nums ${
+                        i === 11 ? 'border-r-2 border-r-slate-900' : 'border-r border-r-slate-500'
+                      }`}
+                    >
+                      {slot.questionNumber ?? ''}
+                    </td>
+                  ))}
+                  {/* Spacer column: no top or bottom border */}
+                  <td className="border-t-0 border-b-0 bg-transparent" />
+                  <td className="border-t-2 border-l-2 border-b border-r border-slate-900 bg-[#E8ECEF] font-bold py-0.5">
+                    Câu
+                  </td>
+                  {tfHeaders.map((hdr, i) => (
+                    <td
+                      key={`hdr-tf-${i}`}
+                      className={`border-t-2 border-b border-slate-900 bg-[#E8ECEF] font-bold py-0.5 ${
+                        i === 3 ? 'border-r-2 border-r-slate-900' : 'border-r border-r-slate-500'
+                      }`}
+                    >
+                      {hdr}
+                    </td>
+                  ))}
+                </tr>
+
+                {/* Rows 2-5: Data */}
+                {mcLetters.map((letter, rIdx) => {
+                  const tfSlot = blk.tfSlots[rIdx];
+                  const isLast = rIdx === 3;
+                  const bottomCls = isLast
+                    ? 'border-b-2 border-b-slate-900'
+                    : 'border-b border-b-slate-400';
+
+                  return (
+                    <tr key={`row-${letter}`} className="h-[19px]">
+                      <td
+                        className={`border-l-2 border-l-slate-900 border-r border-r-slate-600 ${bottomCls} bg-[#F5F7F9] font-bold py-0.5`}
+                      >
+                        {letter}
+                      </td>
+                      {blk.mcSlots.map((slot, cIdx) => (
+                        <td
+                          key={`mc-${letter}-${cIdx}`}
+                          className={`${bottomCls} ${
+                            cIdx === 11
+                              ? 'border-r-2 border-r-slate-900'
+                              : 'border-r border-r-slate-400'
+                          } py-0.5 text-[12px]`}
+                        >
+                          {slot.questionNumber ? mcCircles[rIdx] : ''}
+                        </td>
+                      ))}
+                      {/* Spacer column */}
+                      <td className="border-t-0 border-b-0 bg-transparent" />
+                      <td
+                        className={`border-l-2 border-l-slate-900 border-r border-r-slate-600 ${bottomCls} bg-[#F5F7F9] font-bold py-0.5 text-[10.5px] whitespace-nowrap`}
+                      >
+                        {tfSlot?.questionNumber ? `Câu ${tfSlot.questionNumber}` : ''}
+                      </td>
+                      {tfHeaders.map((_, tIdx) => (
+                        <td
+                          key={`tf-${rIdx}-${tIdx}`}
+                          className={`${bottomCls} ${
+                            tIdx === 3
+                              ? 'border-r-2 border-r-slate-900'
+                              : 'border-r border-r-slate-400'
+                          } py-0.5 text-[10.5px] whitespace-nowrap`}
+                        >
+                          {tfSlot?.questionNumber ? 'Ⓓ  Ⓢ' : ''}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ))}
+
+          {/* Optional Part III Short Answer strip if exam contains fill_blank */}
+          {structure.part3ShortItems.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-800 divide-x divide-y divide-slate-400 text-[11px]">
+              {structure.part3ShortItems.map((item, idx) => (
+                <div key={`ai-short-${item.questionId}`} className="px-2 py-1 font-bold">
+                  Câu {p3StartNum + idx}: ........................
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Centered Bold Divider */}
+          <div className="pt-2 pb-1 text-center font-bold text-[11px] tracking-tight text-slate-950 overflow-hidden whitespace-nowrap">
+            {AI_SHEET_DIVIDER_TEXT}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section
-      className={`${
-        isTopPlacement
-          ? 'mb-5 pb-4 border-b-2 border-dashed border-slate-700'
-          : 'mt-5 pt-4 border-t-2 border-dashed border-slate-700'
-      } text-slate-950 ${fontClass} ${isForPrint ? 'break-inside-avoid-page' : ''}`}
+      className="mt-5 pt-4 border-t-2 border-dashed border-slate-700 text-slate-950 font-sans"
       data-testid="regular-answer-sheet"
       data-position={position}
     >
-      <div className="border-2 border-slate-900 bg-white">
+      <div className={`border-2 border-slate-900 bg-white ${fontClass}`}>
         {/* Top Metadata Banner: School, Exam Name, Subject, Duration, Mã đề, ID đề */}
         <div className="border-b border-slate-900 bg-slate-100 px-3 py-2">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -84,9 +272,7 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
                 {resolvedSchool}
               </div>
               <h4 className="text-xs font-black uppercase tracking-wide text-slate-950">
-                {isTopPlacement
-                  ? 'PHẦN A. PHIẾU TRẢ LỜI TRẮC NGHIỆM'
-                  : 'PHIẾU TRẢ LỜI TRẮC NGHIỆM (DẠNG THÔNG THƯỜNG)'}
+                PHIẾU TRẢ LỜI TRẮC NGHIỆM (DẠNG THÔNG THƯỜNG)
               </h4>
               <p className="text-[10.5px] font-semibold text-slate-700">
                 Kỳ thi: {resolvedExamSession} · Môn: {exam.subjectName || 'Chung'} (Khối {exam.grade}) · Thời gian:{' '}
@@ -120,7 +306,7 @@ export const RegularAnswerSheet: React.FC<RegularAnswerSheetProps> = ({
 
         <div className="px-3 py-2.5 space-y-3">
           <p className="text-[10px] italic text-slate-600">
-            Hướng dẫn: Học sinh tô kín hoặc đánh dấu rõ vào ô tương ứng với đáp án chọn ở Phần A trước khi làm tiếp Phần B.
+            Hướng dẫn: Học sinh tô kín hoặc đánh dấu rõ vào ô tương ứng với đáp án chọn.
           </p>
 
           {/* PART I: A/B/C/D IN 2 OR 3 COMPACT COLUMNS */}

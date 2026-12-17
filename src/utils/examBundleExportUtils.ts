@@ -20,8 +20,14 @@ import {
   getDefaultPointsForQuestionType,
 } from '../services/schoolSettingsService';
 import {
+  AI_SHEET_CONTENT_W_DXA,
+  AI_SHEET_DIVIDER_TEXT,
+  AI_SHEET_GRID_COL_WIDTHS,
+  AI_SHEET_GUIDE_TEXT,
+  AI_SHEET_INFO_COL_WIDTHS,
   AnswerSheetAttachmentMode,
   AnswerSheetPosition,
+  buildAISheetGridBlocks,
   buildRegularAnswerSheetStructure,
   DEFAULT_ESSAY_SPACE_CONFIG,
   EssaySpaceConfig,
@@ -136,13 +142,13 @@ interface TextPageRenderer {
   y: number;
 }
 
-const PDF_W = 1240; // ~150 DPI A4
-const PDF_H = 1754;
-const MARGIN_L = 88;
-const MARGIN_R = 80;
-const CONTENT_W = PDF_W - MARGIN_L - MARGIN_R;
-const TOP_Y = 76;
-const BOTTOM_Y = PDF_H - 86;
+const PDF_W = 1240; // ~150 DPI A4 (21.0 cm)
+const PDF_H = 1754; // ~150 DPI A4 (29.7 cm)
+const MARGIN_L = 89; // 1.5 cm
+const MARGIN_R = 89; // 1.5 cm
+const CONTENT_W = PDF_W - MARGIN_L - MARGIN_R; // 1062 px = 18.0 cm
+const TOP_Y = 89; // 1.5 cm
+const BOTTOM_Y = PDF_H - 89; // 1.5 cm
 
 function createBlankPage(): TextPageRenderer {
   const canvas = document.createElement('canvas');
@@ -246,9 +252,9 @@ async function renderExamPagesToDataUrls(params: {
   const pages: TextPageRenderer[] = [createBlankPage()];
   let pg = pages[0];
   const fontCss =
-    fontFamily === 'Times New Roman'
-      ? '"Times New Roman", Times, serif'
-      : 'Arial, Helvetica, sans-serif';
+    fontFamily === 'Arial'
+      ? 'Arial, "Segoe UI Symbol", "DejaVu Sans", Helvetica, sans-serif'
+      : '"Times New Roman", "Segoe UI Symbol", "DejaVu Sans", Times, serif';
 
   // Preload all unique images cleanly in parallel before layout measurement
   const imageUrls = new Set<string>();
@@ -402,7 +408,229 @@ async function renderExamPagesToDataUrls(params: {
     pg.y += sz.h + 12;
   };
 
+  const drawAISheetPage1OnCanvas = () => {
+    const scaleX = (dxa: number) => (dxa / AI_SHEET_CONTENT_W_DXA) * CONTENT_W;
+    const mcLetters = ['A', 'B', 'C', 'D'] as const;
+    const mcCircles = ['Ⓐ', 'Ⓑ', 'Ⓒ', 'Ⓓ'] as const;
+    const tfHeaders = ['Ý a', 'Ý b', 'Ý c', 'Ý d'] as const;
+    const blocks = buildAISheetGridBlocks(p1.length, p2.length);
+
+    // 1. Table 1: Info & Score Box (5900 + 2600 + 1700 = 10200 dxa)
+    const infoH = 66;
+    ensureSpace(infoH + 10);
+    const w1 = Math.round(scaleX(AI_SHEET_INFO_COL_WIDTHS[0]));
+    const w2 = Math.round(scaleX(AI_SHEET_INFO_COL_WIDTHS[1]));
+    const w3 = CONTENT_W - w1 - w2;
+    const x1 = MARGIN_L;
+    const x2 = x1 + w1;
+    const x3 = x2 + w2;
+
+    pg.ctx.strokeStyle = '#0f172a';
+    pg.ctx.lineWidth = 2;
+    pg.ctx.strokeRect(x1, pg.y, CONTENT_W, infoH);
+    pg.ctx.lineWidth = 1.2;
+    pg.ctx.beginPath();
+    pg.ctx.moveTo(x2, pg.y);
+    pg.ctx.lineTo(x2, pg.y + infoH);
+    pg.ctx.moveTo(x3, pg.y);
+    pg.ctx.lineTo(x3, pg.y + infoH);
+    pg.ctx.stroke();
+
+    pg.ctx.fillStyle = '#0f172a';
+    pg.ctx.textAlign = 'left';
+    pg.ctx.font = `400 17px ${fontCss}`;
+    pg.ctx.fillText('Họ và tên: ............................................................', x1 + 12, pg.y + 25);
+    pg.ctx.fillText(
+      `Lớp: .............   SBD: .............   Mã đề: [ ${code || '...'} ]`,
+      x1 + 12,
+      pg.y + 51
+    );
+
+    pg.ctx.textAlign = 'center';
+    pg.ctx.font = `700 16px ${fontCss}`;
+    pg.ctx.fillText('ĐIỂM THÀNH PHẦN', x2 + w2 / 2, pg.y + 25);
+    pg.ctx.fillText('TN: ........  |  TL: ........', x2 + w2 / 2, pg.y + 51);
+    pg.ctx.fillText('TỔNG ĐIỂM', x3 + w3 / 2, pg.y + 25);
+    pg.ctx.textAlign = 'left';
+    pg.y += infoH + 6;
+
+    // 2. Table 2: Guide Bar (#F4F6F8, height 0.52 cm ~ 31px)
+    const guideH = 31;
+    ensureSpace(guideH + 8);
+    pg.ctx.fillStyle = '#F4F6F8';
+    pg.ctx.fillRect(MARGIN_L, pg.y, CONTENT_W, guideH);
+    pg.ctx.strokeStyle = '#1e293b';
+    pg.ctx.lineWidth = 1.5;
+    pg.ctx.strokeRect(MARGIN_L, pg.y, CONTENT_W, guideH);
+    pg.ctx.fillStyle = '#0f172a';
+    pg.ctx.font = `400 15.5px ${fontCss}`;
+    pg.ctx.textAlign = 'center';
+    pg.ctx.fillText(AI_SHEET_GUIDE_TEXT, MARGIN_L + CONTENT_W / 2, pg.y + 21);
+    pg.ctx.textAlign = 'left';
+    pg.y += guideH + 6;
+
+    // 3. Table 3: Merged 19-Column Grid (5 rows x 19 cols, height 0.50 cm ~ 30px/row)
+    const colWidthsPx = AI_SHEET_GRID_COL_WIDTHS.map((w) => scaleX(w));
+    const colXs: number[] = [];
+    let curX = MARGIN_L;
+    for (const cw of colWidthsPx) {
+      colXs.push(curX);
+      curX += cw;
+    }
+    const rowH = 30;
+    const blockH = rowH * 5;
+    const leftBlockW = colXs[13] - colXs[0];
+    const rightBlockX = colXs[14];
+    const rightBlockW = MARGIN_L + CONTENT_W - rightBlockX;
+
+    blocks.forEach((blk) => {
+      ensureSpace(blockH + 10);
+      const topY = pg.y;
+
+      // Backgrounds: Row 0 header (#E8ECEF) and label columns (#F5F7F9)
+      pg.ctx.fillStyle = '#E8ECEF';
+      pg.ctx.fillRect(MARGIN_L, topY, leftBlockW, rowH);
+      pg.ctx.fillRect(rightBlockX, topY, rightBlockW, rowH);
+      pg.ctx.fillStyle = '#F5F7F9';
+      pg.ctx.fillRect(colXs[0], topY + rowH, colWidthsPx[0], rowH * 4);
+      pg.ctx.fillRect(colXs[14], topY + rowH, colWidthsPx[14], rowH * 4);
+
+      // Thin inner grid lines (skipping spacer col 13)
+      pg.ctx.strokeStyle = '#64748b';
+      pg.ctx.lineWidth = 0.85;
+      for (let r = 1; r < 5; r++) {
+        const ry = topY + r * rowH;
+        pg.ctx.beginPath();
+        pg.ctx.moveTo(MARGIN_L, ry);
+        pg.ctx.lineTo(MARGIN_L + leftBlockW, ry);
+        pg.ctx.moveTo(rightBlockX, ry);
+        pg.ctx.lineTo(rightBlockX + rightBlockW, ry);
+        pg.ctx.stroke();
+      }
+      // Header bottom divider slightly bolder
+      pg.ctx.strokeStyle = '#1e293b';
+      pg.ctx.lineWidth = 1.3;
+      pg.ctx.beginPath();
+      pg.ctx.moveTo(MARGIN_L, topY + rowH);
+      pg.ctx.lineTo(MARGIN_L + leftBlockW, topY + rowH);
+      pg.ctx.moveTo(rightBlockX, topY + rowH);
+      pg.ctx.lineTo(rightBlockX + rightBlockW, topY + rowH);
+      pg.ctx.stroke();
+
+      // Inner vertical lines
+      pg.ctx.strokeStyle = '#64748b';
+      pg.ctx.lineWidth = 0.85;
+      for (let c = 1; c < 13; c++) {
+        pg.ctx.beginPath();
+        pg.ctx.moveTo(colXs[c], topY);
+        pg.ctx.lineTo(colXs[c], topY + blockH);
+        pg.ctx.stroke();
+      }
+      for (let c = 15; c < 19; c++) {
+        pg.ctx.beginPath();
+        pg.ctx.moveTo(colXs[c], topY);
+        pg.ctx.lineTo(colXs[c], topY + blockH);
+        pg.ctx.stroke();
+      }
+
+      // Bold outer borders on Left block (cols 0..12) & Right block (cols 14..18)
+      pg.ctx.strokeStyle = '#0f172a';
+      pg.ctx.lineWidth = 2;
+      pg.ctx.strokeRect(MARGIN_L, topY, leftBlockW, blockH);
+      pg.ctx.strokeRect(rightBlockX, topY, rightBlockW, blockH);
+
+      // Cell text
+      pg.ctx.textAlign = 'center';
+      pg.ctx.fillStyle = '#0f172a';
+      // Row 0
+      const r0CenterY = topY + 20;
+      pg.ctx.font = `700 15.5px ${fontCss}`;
+      pg.ctx.fillText('Câu', colXs[0] + colWidthsPx[0] / 2, r0CenterY);
+      blk.mcSlots.forEach((slot, i) => {
+        if (slot.questionNumber) {
+          pg.ctx.fillText(
+            String(slot.questionNumber),
+            colXs[1 + i] + colWidthsPx[1 + i] / 2,
+            r0CenterY
+          );
+        }
+      });
+      pg.ctx.fillText('Câu', colXs[14] + colWidthsPx[14] / 2, r0CenterY);
+      tfHeaders.forEach((hdr, i) => {
+        pg.ctx.fillText(hdr, colXs[15 + i] + colWidthsPx[15 + i] / 2, r0CenterY);
+      });
+
+      // Rows 1..4
+      for (let r = 0; r < 4; r++) {
+        const cy = topY + (r + 1) * rowH + 20;
+        const tfSlot = blk.tfSlots[r];
+        pg.ctx.font = `700 15.5px ${fontCss}`;
+        pg.ctx.fillText(mcLetters[r], colXs[0] + colWidthsPx[0] / 2, cy);
+        pg.ctx.font = `400 17px ${fontCss}`;
+        blk.mcSlots.forEach((slot, cIdx) => {
+          if (slot.questionNumber) {
+            pg.ctx.fillText(mcCircles[r], colXs[1 + cIdx] + colWidthsPx[1 + cIdx] / 2, cy);
+          }
+        });
+        pg.ctx.font = `700 14.5px ${fontCss}`;
+        if (tfSlot?.questionNumber) {
+          pg.ctx.fillText(`Câu ${tfSlot.questionNumber}`, colXs[14] + colWidthsPx[14] / 2, cy);
+          pg.ctx.font = `400 16px ${fontCss}`;
+          for (let t = 0; t < 4; t++) {
+            pg.ctx.fillText('Ⓓ  Ⓢ', colXs[15 + t] + colWidthsPx[15 + t] / 2, cy);
+          }
+        }
+      }
+      pg.ctx.textAlign = 'left';
+      pg.y += blockH + 6;
+    });
+
+    if (p3.length > 0) {
+      const p3Start = p1.length + p2.length + 1;
+      const cols = Math.min(4, p3.length);
+      const cellW = CONTENT_W / cols;
+      const sRowH = 28;
+      for (let i = 0; i < p3.length; i += cols) {
+        ensureSpace(sRowH + 6);
+        for (let c = 0; c < cols; c++) {
+          const item = p3[i + c];
+          const sx = MARGIN_L + c * cellW;
+          pg.ctx.strokeStyle = '#334155';
+          pg.ctx.lineWidth = 1;
+          pg.ctx.strokeRect(sx, pg.y, cellW, sRowH);
+          if (item) {
+            pg.ctx.font = `700 14.5px ${fontCss}`;
+            pg.ctx.fillStyle = '#0f172a';
+            pg.ctx.fillText(`Câu ${p3Start + i + c}: ...................`, sx + 8, pg.y + 19);
+          }
+        }
+        pg.y += sRowH;
+      }
+      pg.y += 6;
+    }
+
+    // Centered bold divider text + compact exam subtitle
+    ensureSpace(56);
+    pg.ctx.textAlign = 'center';
+    pg.ctx.fillStyle = '#0f172a';
+    pg.ctx.font = `700 16px ${fontCss}`;
+    pg.ctx.fillText(AI_SHEET_DIVIDER_TEXT, PDF_W / 2, pg.y + 16);
+    pg.y += 34;
+    pg.ctx.font = `700 19px ${fontCss}`;
+    pg.ctx.fillText(
+      `${exam.title.toUpperCase()} — Môn: ${exam.subjectName || 'Chung'} — Thời gian: ${exam.durationMinutes || 45} phút`,
+      PDF_W / 2,
+      pg.y + 4
+    );
+    pg.y += 28;
+    pg.ctx.textAlign = 'left';
+  };
+
   const drawRegularAnswerSheetSection = (isTopPlacement: boolean) => {
+    if (isTopPlacement) {
+      drawAISheetPage1OnCanvas();
+      return;
+    }
     const structure = buildRegularAnswerSheetStructure(
       exam,
       questions,
@@ -698,62 +926,64 @@ async function renderExamPagesToDataUrls(params: {
     }
   };
 
-  // Place PHẦN A (Phiếu trả lời) at very top when requested
-  if (includeRegularSheet && sheetPosition === 'top') {
-    drawRegularAnswerSheetSection(true);
-  }
+  const isTopAISheet = includeRegularSheet && sheetPosition === 'top';
 
-  // Header for PHẦN B (Nội dung đề thi)
-  ensureSpace(190);
-  if (includeRegularSheet && sheetPosition === 'top') {
+  // Place PHẦN A (Phiếu trả lời) at very top when requested
+  if (isTopAISheet) {
+    drawRegularAnswerSheetSection(true);
+  } else {
+    // Header for standalone exam / OMR attached flow
+    ensureSpace(190);
+    if (includeRegularSheet && sheetPosition === 'top') {
+      pg.ctx.fillStyle = '#0f172a';
+      pg.ctx.font = `700 20px ${fontCss}`;
+      pg.ctx.textAlign = 'left';
+      pg.ctx.fillText('PHẦN B. NỘI DUNG ĐỀ THI', MARGIN_L, pg.y);
+      pg.y += 28;
+    }
+
+    const halfW = CONTENT_W / 2;
+    pg.ctx.textAlign = 'center';
     pg.ctx.fillStyle = '#0f172a';
     pg.ctx.font = `700 20px ${fontCss}`;
-    pg.ctx.textAlign = 'left';
-    pg.ctx.fillText('PHẦN B. NỘI DUNG ĐỀ THI', MARGIN_L, pg.y);
+    pg.ctx.fillText(departmentName.toUpperCase(), MARGIN_L + halfW * 0.5, pg.y);
+    pg.ctx.fillText(examHeaderTitle.toUpperCase(), MARGIN_L + halfW * 1.5, pg.y);
     pg.y += 28;
+
+    pg.ctx.font = `700 21px ${fontCss}`;
+    pg.ctx.fillText(schoolName.toUpperCase(), MARGIN_L + halfW * 0.5, pg.y);
+    pg.ctx.fillText(
+      `MÔN: ${(exam.subjectName || 'CHUNG').toUpperCase()} – KHỐI ${exam.grade || '10'}`,
+      MARGIN_L + halfW * 1.5,
+      pg.y
+    );
+    pg.y += 26;
+
+    pg.ctx.font = `italic 19px ${fontCss}`;
+    pg.ctx.fillText(`Mã đề thi: ${code}`, MARGIN_L + halfW * 0.5, pg.y);
+    pg.ctx.fillText(
+      `Thời gian làm bài: ${exam.durationMinutes || 45} phút (không kể phát đề)`,
+      MARGIN_L + halfW * 1.5,
+      pg.y
+    );
+    pg.y += 18;
+
+    pg.ctx.strokeStyle = '#0f172a';
+    pg.ctx.lineWidth = 2.5;
+    pg.ctx.beginPath();
+    pg.ctx.moveTo(MARGIN_L, pg.y);
+    pg.ctx.lineTo(PDF_W - MARGIN_R, pg.y);
+    pg.ctx.stroke();
+    pg.y += 24;
+
+    // Title
+    pg.ctx.textAlign = 'center';
+    pg.ctx.font = `700 25px ${fontCss}`;
+    pg.ctx.fillStyle = '#0f172a';
+    pg.ctx.fillText(exam.title.toUpperCase(), PDF_W / 2, pg.y + 8);
+    pg.y += 38;
+    pg.ctx.textAlign = 'left';
   }
-
-  const halfW = CONTENT_W / 2;
-  pg.ctx.textAlign = 'center';
-  pg.ctx.fillStyle = '#0f172a';
-  pg.ctx.font = `700 20px ${fontCss}`;
-  pg.ctx.fillText(departmentName.toUpperCase(), MARGIN_L + halfW * 0.5, pg.y);
-  pg.ctx.fillText(examHeaderTitle.toUpperCase(), MARGIN_L + halfW * 1.5, pg.y);
-  pg.y += 28;
-
-  pg.ctx.font = `700 21px ${fontCss}`;
-  pg.ctx.fillText(schoolName.toUpperCase(), MARGIN_L + halfW * 0.5, pg.y);
-  pg.ctx.fillText(
-    `MÔN: ${(exam.subjectName || 'CHUNG').toUpperCase()} – KHỐI ${exam.grade || '10'}`,
-    MARGIN_L + halfW * 1.5,
-    pg.y
-  );
-  pg.y += 26;
-
-  pg.ctx.font = `italic 19px ${fontCss}`;
-  pg.ctx.fillText(`Mã đề thi: ${code}`, MARGIN_L + halfW * 0.5, pg.y);
-  pg.ctx.fillText(
-    `Thời gian làm bài: ${exam.durationMinutes || 45} phút (không kể phát đề)`,
-    MARGIN_L + halfW * 1.5,
-    pg.y
-  );
-  pg.y += 18;
-
-  pg.ctx.strokeStyle = '#0f172a';
-  pg.ctx.lineWidth = 2.5;
-  pg.ctx.beginPath();
-  pg.ctx.moveTo(MARGIN_L, pg.y);
-  pg.ctx.lineTo(PDF_W - MARGIN_R, pg.y);
-  pg.ctx.stroke();
-  pg.y += 24;
-
-  // Title
-  pg.ctx.textAlign = 'center';
-  pg.ctx.font = `700 25px ${fontCss}`;
-  pg.ctx.fillStyle = '#0f172a';
-  pg.ctx.fillText(exam.title.toUpperCase(), PDF_W / 2, pg.y + 8);
-  pg.y += 38;
-  pg.ctx.textAlign = 'left';
 
   const drawSectionBanner = (title: string) => {
     ensureSpace(88);
@@ -842,50 +1072,99 @@ async function renderExamPagesToDataUrls(params: {
   };
 
   if (p1.length > 0) {
-    drawSectionBanner(`PHẦN I. Trắc nghiệm một lựa chọn (Câu 1 – Câu ${p1.length})`);
+    drawSectionBanner(
+      isTopAISheet
+        ? `PHẦN I. Trắc nghiệm nhiều phương án lựa chọn (Câu 1 đến Câu ${p1.length})`
+        : `PHẦN I. Trắc nghiệm một lựa chọn (Câu 1 – Câu ${p1.length})`
+    );
     p1.forEach((q, idx) => {
+      const optKeys = ['A', 'B', 'C', 'D'] as const;
+      const hasOptImgs = Boolean(q.optionImages && optKeys.some((k) => Boolean(q.optionImages?.[k])));
+      const maxOptLen = q.options
+        ? Math.max(...optKeys.map((k) => stripCommentsAndHtml(q.options?.[k] || '').trim().length))
+        : 999;
+      const layoutMode: 4 | 2 | 1 =
+        !hasOptImgs && maxOptLen <= 18 ? 4 : !hasOptImgs && maxOptLen <= 42 ? 2 : 1;
+
       let blockH = measurePromptBlocksHeight(`Câu ${idx + 1}`, q.prompt);
       if (q.imageUrl) {
         const sz = getScaledImageSize(q.imageUrl);
         if (sz) blockH += sz.h + 14;
       }
       if (q.options) {
-        (['A', 'B', 'C', 'D'] as const).forEach((k) => {
-          blockH += measureWrappedHeight(`${k}. ${latexToUnicodeMath(q.options?.[k] || '')}`, {
-            size: 20,
-            indent: 24,
-            lineGap: 27,
+        if (layoutMode === 4) {
+          blockH += 30;
+        } else if (layoutMode === 2) {
+          blockH += 60;
+        } else {
+          optKeys.forEach((k) => {
+            blockH += measureWrappedHeight(`${k}. ${latexToUnicodeMath(q.options?.[k] || '')}`, {
+              size: 20,
+              indent: 24,
+              lineGap: 27,
+            });
+            const optImg = q.optionImages?.[k];
+            if (optImg) {
+              const sz = getScaledImageSize(optImg, 240, 120);
+              if (sz) blockH += sz.h + 10;
+            }
           });
-          const optImg = q.optionImages?.[k];
-          if (optImg) {
-            const sz = getScaledImageSize(optImg, 240, 120);
-            if (sz) blockH += sz.h + 10;
-          }
-        });
+        }
       }
       if (blockH <= BOTTOM_Y - TOP_Y - 20) ensureSpace(blockH + 12);
 
       drawPromptBlocks(`Câu ${idx + 1}`, q.prompt);
       if (q.imageUrl) drawImageOnCanvas(q.imageUrl, 24);
       if (q.options) {
-        (['A', 'B', 'C', 'D'] as const).forEach((k) => {
-          drawWrapped(`${k}. ${latexToUnicodeMath(q.options?.[k] || '')}`, {
-            size: 20,
-            indent: 24,
-            lineGap: 27,
+        if (layoutMode === 4) {
+          ensureSpace(30);
+          pg.ctx.font = `400 19.5px ${fontCss}`;
+          pg.ctx.fillStyle = '#0f172a';
+          const colW = (CONTENT_W - 24) / 4;
+          optKeys.forEach((k, cIdx) => {
+            const txt = `${k}. ${latexToUnicodeMath(q.options?.[k] || '')}`;
+            pg.ctx.fillText(txt, MARGIN_L + 24 + cIdx * colW, pg.y);
           });
-          const optImg = q.optionImages?.[k];
-          if (optImg) drawImageOnCanvas(optImg, 44, 240, 120);
-        });
+          pg.y += 28;
+        } else if (layoutMode === 2) {
+          const colW = (CONTENT_W - 24) / 2;
+          pg.ctx.font = `400 19.5px ${fontCss}`;
+          pg.ctx.fillStyle = '#0f172a';
+          ensureSpace(30);
+          pg.ctx.fillText(`A. ${latexToUnicodeMath(q.options?.A || '')}`, MARGIN_L + 24, pg.y);
+          pg.ctx.fillText(`B. ${latexToUnicodeMath(q.options?.B || '')}`, MARGIN_L + 24 + colW, pg.y);
+          pg.y += 28;
+          ensureSpace(30);
+          pg.ctx.fillText(`C. ${latexToUnicodeMath(q.options?.C || '')}`, MARGIN_L + 24, pg.y);
+          pg.ctx.fillText(`D. ${latexToUnicodeMath(q.options?.D || '')}`, MARGIN_L + 24 + colW, pg.y);
+          pg.y += 28;
+        } else {
+          optKeys.forEach((k) => {
+            drawWrapped(`${k}. ${latexToUnicodeMath(q.options?.[k] || '')}`, {
+              size: 20,
+              indent: 24,
+              lineGap: 27,
+            });
+            const optImg = q.optionImages?.[k];
+            if (optImg) drawImageOnCanvas(optImg, 44, 240, 120);
+          });
+        }
       }
-      pg.y += 10;
+      pg.y += 8;
     });
   }
 
   if (p2.length > 0) {
-    drawSectionBanner(`PHẦN II. Câu trắc nghiệm đúng / sai (Câu 1 – Câu ${p2.length})`);
+    const p2Start = isTopAISheet ? p1.length + 1 : 1;
+    const p2End = p2Start + p2.length - 1;
+    drawSectionBanner(
+      isTopAISheet
+        ? `PHẦN II. Trắc nghiệm Đúng / Sai (Câu ${p2Start} đến Câu ${p2End})`
+        : `PHẦN II. Câu trắc nghiệm đúng / sai (Câu 1 – Câu ${p2.length})`
+    );
     p2.forEach((q, idx) => {
-      let blockH = measurePromptBlocksHeight(`Câu ${idx + 1}`, q.prompt);
+      const qLabel = `Câu ${p2Start + idx}`;
+      let blockH = measurePromptBlocksHeight(qLabel, q.prompt);
       if (q.imageUrl) {
         const sz = getScaledImageSize(q.imageUrl);
         if (sz) blockH += sz.h + 14;
@@ -899,7 +1178,7 @@ async function renderExamPagesToDataUrls(params: {
       });
       if (blockH <= BOTTOM_Y - TOP_Y - 20) ensureSpace(blockH + 12);
 
-      drawPromptBlocks(`Câu ${idx + 1}`, q.prompt);
+      drawPromptBlocks(qLabel, q.prompt);
       if (q.imageUrl) drawImageOnCanvas(q.imageUrl, 24);
       (q.subQuestions || []).forEach((sub) => {
         drawWrapped(`${sub.key}) ${latexToUnicodeMath(sub.text)}`, {
@@ -913,16 +1192,23 @@ async function renderExamPagesToDataUrls(params: {
   }
 
   if (p3.length > 0) {
-    drawSectionBanner(`PHẦN III. Câu trả lời ngắn (Câu 1 – Câu ${p3.length})`);
+    const p3Start = isTopAISheet ? p1.length + p2.length + 1 : 1;
+    const p3End = p3Start + p3.length - 1;
+    drawSectionBanner(
+      isTopAISheet
+        ? `PHẦN III. Trắc nghiệm trả lời ngắn (Câu ${p3Start} đến Câu ${p3End})`
+        : `PHẦN III. Câu trả lời ngắn (Câu 1 – Câu ${p3.length})`
+    );
     p3.forEach((q, idx) => {
-      let blockH = measurePromptBlocksHeight(`Câu ${idx + 1}`, q.prompt) + 34;
+      const qLabel = `Câu ${p3Start + idx}`;
+      let blockH = measurePromptBlocksHeight(qLabel, q.prompt) + 34;
       if (q.imageUrl) {
         const sz = getScaledImageSize(q.imageUrl);
         if (sz) blockH += sz.h + 14;
       }
       if (blockH <= BOTTOM_Y - TOP_Y - 20) ensureSpace(blockH + 10);
 
-      drawPromptBlocks(`Câu ${idx + 1}`, q.prompt);
+      drawPromptBlocks(qLabel, q.prompt);
       if (q.imageUrl) drawImageOnCanvas(q.imageUrl, 24);
       drawWrapped('Trả lời (ghi và tô vào phiếu trả lời): ........................................', {
         size: 19,
@@ -936,12 +1222,16 @@ async function renderExamPagesToDataUrls(params: {
 
   if (p4.length > 0) {
     const essayLabel = p3.length > 0 ? 'PHẦN IV' : 'PHẦN III';
-    drawSectionBanner(`${essayLabel}. Tự luận`);
+    drawSectionBanner(
+      isTopAISheet
+        ? `${essayLabel}. Tự luận (Trình bày bài làm vào phần trống dưới đây)`
+        : `${essayLabel}. Tự luận`
+    );
     p4.forEach((q, idx) => {
       const pts = q.points ?? getDefaultPointsForQuestionType('essay');
       const linesCount = resolveEssayLinesForQuestion(q, idx, essaySpaceConfig);
       const lineSpacing = 30;
-      const writingAreaH = 28 + linesCount * lineSpacing;
+      const writingAreaH = linesCount * lineSpacing;
 
       let blockH = measurePromptBlocksHeight(`Câu ${idx + 1} (${pts} điểm)`, q.prompt) + writingAreaH + 14;
       if (q.imageUrl) {
@@ -953,29 +1243,26 @@ async function renderExamPagesToDataUrls(params: {
       drawPromptBlocks(`Câu ${idx + 1} (${pts} điểm)`, q.prompt);
       if (q.imageUrl) drawImageOnCanvas(q.imageUrl, 24);
 
-      // Draw student essay writing lines right beneath the essay question
-      ensureSpace(writingAreaH);
-      pg.ctx.strokeStyle = '#94a3b8';
-      pg.ctx.lineWidth = 1.1;
-      pg.ctx.strokeRect(MARGIN_L, pg.y, CONTENT_W, writingAreaH);
-      pg.ctx.font = `700 14px ${fontCss}`;
-      pg.ctx.fillStyle = '#475569';
-      pg.ctx.fillText(`Bài làm Câu ${idx + 1} (${linesCount} dòng):`, MARGIN_L + 10, pg.y + 20);
-
+      // Draw open dotted writing lines directly beneath each essay question (1.25x spacing, no heavy wrapper box)
       if (essaySpaceConfig.showGuides !== false) {
         pg.ctx.save();
-        pg.ctx.setLineDash([4, 4]);
-        pg.ctx.strokeStyle = '#cbd5e1';
+        pg.ctx.setLineDash([2, 5]);
+        pg.ctx.strokeStyle = '#64748b';
+        pg.ctx.lineWidth = 1.1;
         for (let l = 1; l <= linesCount; l++) {
-          const ly = pg.y + 22 + l * lineSpacing;
+          ensureSpace(lineSpacing + 4);
+          const ly = pg.y + 18;
           pg.ctx.beginPath();
-          pg.ctx.moveTo(MARGIN_L + 10, ly);
-          pg.ctx.lineTo(PDF_W - MARGIN_R - 10, ly);
+          pg.ctx.moveTo(MARGIN_L, ly);
+          pg.ctx.lineTo(PDF_W - MARGIN_R, ly);
           pg.ctx.stroke();
+          pg.y += lineSpacing;
         }
         pg.ctx.restore();
+      } else {
+        pg.y += writingAreaH;
       }
-      pg.y += writingAreaH + 14;
+      pg.y += 10;
     });
   }
 
@@ -1013,9 +1300,9 @@ function renderAnswerPagesToDataUrls(params: {
   const pages: TextPageRenderer[] = [createBlankPage()];
   let pg = pages[0];
   const fontCss =
-    fontFamily === 'Times New Roman'
-      ? '"Times New Roman", Times, serif'
-      : 'Arial, Helvetica, sans-serif';
+    fontFamily === 'Arial'
+      ? 'Arial, "Segoe UI Symbol", "DejaVu Sans", Helvetica, sans-serif'
+      : '"Times New Roman", "Segoe UI Symbol", "DejaVu Sans", Times, serif';
 
   const ensureSpace = (neededH: number) => {
     if (pg.y + neededH > BOTTOM_Y) {

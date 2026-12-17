@@ -107,7 +107,8 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
 
   const resolveInitialSheetMode = (): AnswerSheetAttachmentMode => {
     const raw = mode || defaultMode;
-    if (raw === 'exam_with_omr' || raw === 'bundle_codes' || raw === 'exam') return 'omr_attached';
+    if (raw === 'exam_with_omr' || raw === 'bundle_codes') return 'omr_attached';
+    if (raw === 'exam') return 'regular';
     return 'none';
   };
 
@@ -121,9 +122,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
   const [schoolName, setSchoolName] = useState<string>(schoolCfg.schoolName.toUpperCase());
   const [examHeaderTitle, setExamHeaderTitle] = useState<string>('BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ');
   const [teacherName, setTeacherName] = useState<string>(exam.createdByName || 'Tổ bộ môn');
-  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>(
-    schoolCfg.defaultFontFamily || 'Arial'
-  );
+  const [fontFamily, setFontFamily] = useState<'Arial' | 'Times New Roman'>('Times New Roman');
   const [omrPresetChoice, setOmrPresetChoice] = useState<
     'auto' | 'edutest_primary_thcs' | 'official_thpt_2026'
   >('auto');
@@ -313,17 +312,20 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
   const renderExamPaper = (code: string, isForPrint = false, embedRegularSheet = false) => {
     const { p1, p2, p3, p4 } = getQuestionsForExamCode(exam, questions, code);
     const essaySectionNum = p3.length > 0 ? 'PHẦN IV' : 'PHẦN III';
+    const isTopAISheet = embedRegularSheet && sheetPosition === 'top';
     const isTopFlow = sheetMode !== 'none' && sheetPosition === 'top';
+    const p2StartNum = isTopAISheet ? p1.length + 1 : 1;
+    const p3StartNum = isTopAISheet ? p1.length + p2.length + 1 : 1;
 
     return (
       <div
         className={
           isForPrint
-            ? `exam-print-doc-page bg-white text-slate-950 ${docFontClass} leading-normal space-y-4`
-            : `bg-white p-6 sm:p-10 shadow-lg text-slate-950 ${docFontClass} leading-normal space-y-5`
+            ? `exam-print-doc-page bg-white text-slate-950 ${docFontClass} leading-normal space-y-3`
+            : `bg-white p-6 sm:p-10 shadow-lg text-slate-950 ${docFontClass} leading-normal space-y-4`
         }
       >
-        {embedRegularSheet && sheetPosition === 'top' && (
+        {isTopAISheet && (
           <RegularAnswerSheet
             exam={exam}
             questions={questions}
@@ -340,54 +342,64 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
           />
         )}
 
-        {isTopFlow && (
-          <div className="exam-section-header border-l-4 border-indigo-700 bg-indigo-50/70 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-950 flex flex-wrap items-center justify-between gap-2">
-            <span>PHẦN B. NỘI DUNG ĐỀ THI (MÃ ĐỀ: {code})</span>
-            <span className="font-semibold text-[11px] text-slate-700 normal-case">
-              Môn {exam.subjectName} · Khối {exam.grade} · {exam.durationMinutes} phút
-            </span>
+        {isTopAISheet ? (
+          <div className="text-center font-bold text-sm text-slate-950 pb-1 break-inside-avoid">
+            {exam.title.toUpperCase()} — Môn: {exam.subjectName || 'Chung'} — Thời gian: {exam.durationMinutes || 45} phút
           </div>
+        ) : (
+          <>
+            {isTopFlow && (
+              <div className="exam-section-header border-l-4 border-indigo-700 bg-indigo-50/70 px-3 py-2 text-xs font-black uppercase tracking-wide text-slate-950 flex flex-wrap items-center justify-between gap-2">
+                <span>PHẦN B. NỘI DUNG ĐỀ THI (MÃ ĐỀ: {code})</span>
+                <span className="font-semibold text-[11px] text-slate-700 normal-case">
+                  Môn {exam.subjectName} · Khối {exam.grade} · {exam.durationMinutes} phút
+                </span>
+              </div>
+            )}
+
+            {/* Header section (Nghị định 30/2020 style) */}
+            <div className="border-b-2 border-slate-900 pb-3 break-inside-avoid">
+              <div className="grid grid-cols-2 gap-4 text-center">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-xs uppercase tracking-wider">{schoolName}</p>
+                  <p className="font-bold text-xs uppercase tracking-wide">
+                    TỔ CHUYÊN MÔN: {exam.subjectName?.toUpperCase()}
+                  </p>
+                  <p className="text-[11px] italic text-slate-700">
+                    Mã đề thi: <strong className="text-slate-950 text-xs">{code}</strong>
+                  </p>
+                </div>
+                <div className="space-y-0.5 border-l border-slate-300 pl-4">
+                  <p className="font-black text-sm uppercase tracking-wider">{examHeaderTitle}</p>
+                  <p className="font-bold text-xs uppercase text-slate-800">
+                    MÔN: {exam.subjectName} – KHỐI {exam.grade}
+                  </p>
+                  <p className="text-[11px] italic text-slate-700">
+                    Thời gian làm bài: <strong>{exam.durationMinutes} phút</strong> (Không kể thời gian phát đề)
+                  </p>
+                </div>
+              </div>
+
+              {!isTopFlow && (
+                <div className="mt-4 pt-3 border-t border-dashed border-slate-400 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div>Họ và tên thí sinh: .......................................</div>
+                  <div>Lớp: ............................</div>
+                  <div>Số báo danh: ................</div>
+                  <div>Phòng thi: ....................</div>
+                </div>
+              )}
+            </div>
+          </>
         )}
 
-        {/* Header section (Nghị định 30/2020 style) */}
-        <div className="border-b-2 border-slate-900 pb-3 break-inside-avoid">
-          <div className="grid grid-cols-2 gap-4 text-center">
-            <div className="space-y-0.5">
-              <p className="font-bold text-xs uppercase tracking-wider">{schoolName}</p>
-              <p className="font-bold text-xs uppercase tracking-wide">
-                TỔ CHUYÊN MÔN: {exam.subjectName?.toUpperCase()}
-              </p>
-              <p className="text-[11px] italic text-slate-700">
-                Mã đề thi: <strong className="text-slate-950 text-xs">{code}</strong>
-              </p>
-            </div>
-            <div className="space-y-0.5 border-l border-slate-300 pl-4">
-              <p className="font-black text-sm uppercase tracking-wider">{examHeaderTitle}</p>
-              <p className="font-bold text-xs uppercase text-slate-800">
-                MÔN: {exam.subjectName} – KHỐI {exam.grade}
-              </p>
-              <p className="text-[11px] italic text-slate-700">
-                Thời gian làm bài: <strong>{exam.durationMinutes} phút</strong> (Không kể thời gian phát đề)
-              </p>
-            </div>
-          </div>
-
-          {!isTopFlow && (
-            <div className="mt-4 pt-3 border-t border-dashed border-slate-400 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-              <div>Họ và tên thí sinh: .......................................</div>
-              <div>Lớp: ............................</div>
-              <div>Số báo danh: ................</div>
-              <div>Phòng thi: ....................</div>
-            </div>
-          )}
-        </div>
-
         {/* Questions Body */}
-        <div className="space-y-5 text-[13px] leading-relaxed">
+        <div className="space-y-4 text-[13px] leading-relaxed">
           {p1.length > 0 && (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <div className="exam-section-header font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                PHẦN I. Thí sinh trả lời từ câu 1 đến câu {p1.length}. Mỗi câu hỏi thí sinh chỉ chọn một phương án.
+                {isTopAISheet
+                  ? `PHẦN I. Trắc nghiệm nhiều phương án lựa chọn (Câu 1 đến Câu ${p1.length})`
+                  : `PHẦN I. Thí sinh trả lời từ câu 1 đến câu ${p1.length}. Mỗi câu hỏi thí sinh chỉ chọn một phương án.`}
               </div>
               <div className="space-y-3.5">
                 {p1.map((q, idx) => (
@@ -448,13 +460,15 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
           {p2.length > 0 && (
             <div className="space-y-3 pt-2">
               <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                PHẦN II. Thí sinh trả lời từ câu 1 đến câu {p2.length}. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.
+                {isTopAISheet
+                  ? `PHẦN II. Trắc nghiệm Đúng / Sai (Câu ${p2StartNum} đến Câu ${p2StartNum + p2.length - 1})`
+                  : `PHẦN II. Thí sinh trả lời từ câu 1 đến câu ${p2.length}. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.`}
               </div>
               <div className="space-y-3.5">
                 {p2.map((q, idx) => (
                   <div key={`${code}-p2-${q.id}`} className="space-y-1.5 break-inside-avoid">
                     <div className="font-semibold text-slate-900">
-                      <strong>Câu {idx + 1}: </strong>
+                      <strong>Câu {p2StartNum + idx}: </strong>
                       <MathRenderer content={q.prompt} inline />
                     </div>
                     {q.imageUrl && (
@@ -485,13 +499,15 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
           {p3.length > 0 && (
             <div className="space-y-3 pt-2">
               <div className="font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                PHẦN III. Thí sinh trả lời từ câu 1 đến câu {p3.length}. Ghi và tô kết quả trả lời ngắn vào phiếu OMR.
+                {isTopAISheet
+                  ? `PHẦN III. Trắc nghiệm trả lời ngắn (Câu ${p3StartNum} đến Câu ${p3StartNum + p3.length - 1})`
+                  : `PHẦN III. Thí sinh trả lời từ câu 1 đến câu ${p3.length}. Ghi và tô kết quả trả lời ngắn vào phiếu OMR.`}
               </div>
               <div className="space-y-3.5">
                 {p3.map((q, idx) => (
                   <div key={`${code}-p3-${q.id}`} className="space-y-1.5 break-inside-avoid">
                     <div className="font-semibold text-slate-900">
-                      <strong>Câu {idx + 1}: </strong>
+                      <strong>Câu {p3StartNum + idx}: </strong>
                       <MathRenderer content={q.prompt} inline />
                     </div>
                     {q.imageUrl && (
@@ -515,7 +531,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
           {p4.length > 0 && (
             <div className="space-y-3 pt-2">
               <div className="exam-section-header font-bold text-xs uppercase bg-slate-100 p-1.5 border-l-4 border-slate-900">
-                {essaySectionNum}. CÂU HỎI TỰ LUẬN. Trình bày chi tiết lời giải vào vùng làm bài dưới đây.
+                {essaySectionNum}. Tự luận (Trình bày bài làm vào phần trống dưới đây)
               </div>
               <div className="space-y-4">
                 {p4.map((q, idx) => {
@@ -562,20 +578,17 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                         </div>
                       )}
                       {essaySpaceConfig.showGuides !== false ? (
-                        <div className="border border-slate-300 rounded px-3 py-2 bg-white space-y-2.5">
-                          <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">
-                            Bài làm Câu {idx + 1}:
-                          </div>
+                        <div className="space-y-1 pt-0.5 leading-[1.3]">
                           {Array.from({ length: writingLines }).map((_, lineIdx) => (
                             <div
                               key={lineIdx}
-                              className="h-4 border-b border-dotted border-slate-400"
+                              className="h-5 border-b border-dotted border-slate-500 w-full"
                             />
                           ))}
                         </div>
                       ) : (
                         <div
-                          className="border border-dashed border-slate-300 rounded p-2 text-xs text-slate-400 italic"
+                          className="border-b border-dashed border-slate-300 text-xs text-slate-400 italic"
                           style={{ minHeight: `${writingLines * 22}px` }}
                         >
                           Không gian làm bài ({writingLines} dòng)...
@@ -1202,8 +1215,8 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                     },
                     {
                       id: 'regular' as const,
-                      title: '2. Kèm phiếu tô đáp án thông thường',
-                      desc: 'Tích hợp 2–3 cột gọn đẹp, tiết kiệm giấy, chấm thủ công',
+                      title: '2. Kèm phiếu trả lời chấm AI (Đầu trang 1)',
+                      desc: 'Khung 18.0 cm chuẩn Word/PDF với lưới A-D & Đúng/Sai gộp, chấm bằng AI & tiết kiệm giấy',
                     },
                     {
                       id: 'omr_attached' as const,
@@ -1568,7 +1581,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                   padding: 0 !important;
                 }
                 .exam-print-doc-page {
-                  padding: 18mm 16mm 18mm 22mm !important;
+                  padding: 15mm !important;
                   font-family: ${
                     fontFamily === 'Times New Roman'
                       ? "'Times New Roman', Times, serif"
