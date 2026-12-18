@@ -48,6 +48,7 @@ import { ShareExamModal } from '../common/ShareExamModal';
 import { SecureExamStudentSelectModal } from '../common/SecureExamStudentSelectModal';
 import { ExamCard } from './ExamCard';
 import { PinnedExamsConfigModal } from './PinnedExamsConfigModal';
+import { FeaturedStudyPostsSection } from './FeaturedStudyPostsSection';
 
 interface HomeLandingProps {
   exams: Exam[];
@@ -649,6 +650,11 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
           <span className="font-bold">{pinActionSuccess}</span>
         </div>
       )}
+
+      {/* ================================================================= */}
+      {/* 2B. BÀI VIẾT NỔI BẬT: ĐỀ CƯƠNG ÔN TẬP CK1 TIN HỌC (6 - 9) */}
+      {/* ================================================================= */}
+      <FeaturedStudyPostsSection />
 
       {/* ================================================================= */}
       {/* 3. KHU VỰC ĐỀ THI ĐƯỢC GHIM: "ĐỀ THI NỔI BẬT" */}
