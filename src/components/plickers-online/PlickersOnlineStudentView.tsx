@@ -52,6 +52,7 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
   const [room, setRoom] = useState<PlickersOnlineRoom | null>(null);
   const [roomMissing, setRoomMissing] = useState(false);
   const [participants, setParticipants] = useState<PlickersOnlineParticipant[]>([]);
+  const [participantsLoaded, setParticipantsLoaded] = useState(false);
   const [responses, setResponses] = useState<PlickersOnlineResponse[]>([]);
 
   // Identity state
@@ -79,6 +80,7 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
   const selfQuestionStartRef = useRef<number>(Date.now());
 
   useEffect(() => {
+    setParticipantsLoaded(false);
     const unsubRoom = subscribeRoom(roomCode, (next) => {
       if (!next) {
         setRoomMissing(true);
@@ -87,7 +89,10 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
         setRoom(next);
       }
     });
-    const unsubPart = subscribeParticipants(roomCode, setParticipants);
+    const unsubPart = subscribeParticipants(roomCode, (list) => {
+      setParticipants(list);
+      setParticipantsLoaded(true);
+    });
     const unsubResp = subscribeResponses(roomCode, setResponses);
     return () => {
       unsubRoom();
@@ -110,9 +115,14 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
       .finally(() => setRosterLoading(false));
   }, [room?.classId]);
 
-  // Ensure reconnecting student is marked online again
+  // Ensure reconnecting student is marked online again (only after initial snapshot)
   useEffect(() => {
-    if (identity && room && !participants.some((p) => p.studentId === identity.studentId)) {
+    if (
+      participantsLoaded &&
+      identity &&
+      room &&
+      !participants.some((p) => p.studentId === identity.studentId)
+    ) {
       joinRoom({
         roomCode: room.roomCode,
         studentId: identity.studentId,
@@ -121,7 +131,7 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
         className: identity.className,
       }).catch(() => {});
     }
-  }, [identity, room?.roomCode, participants.length]);
+  }, [participantsLoaded, identity, room?.roomCode, participants.length]);
 
   // Sync self-paced progress from participant doc on reconnect
   const myParticipant = useMemo(() => {

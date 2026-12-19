@@ -18,6 +18,7 @@ import {
   Lock,
   Loader2,
   SlidersHorizontal,
+  AlertCircle,
 } from 'lucide-react';
 import {
   OPTION_LETTERS,
@@ -62,6 +63,7 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [remainingSec, setRemainingSec] = useState<number>(0);
   const [showQuickToggles, setShowQuickToggles] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const autoLockedQuestionRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -193,9 +195,12 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
 
   const handleStart = async () => {
     setBusyAction('start');
+    setActionError(null);
     try {
       autoLockedQuestionRef.current = null;
       await startRoom(roomCode);
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể bắt đầu phòng kiểm tra.');
     } finally {
       setBusyAction(null);
     }
@@ -204,12 +209,15 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const handleTogglePause = async () => {
     if (!room) return;
     setBusyAction('pause');
+    setActionError(null);
     try {
       if (room.status === 'running') {
         await pauseRoom(room.roomCode);
       } else if (room.status === 'paused') {
         await resumeRoom(room);
       }
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể cập nhật trạng thái tạm dừng.');
     } finally {
       setBusyAction(null);
     }
@@ -218,8 +226,11 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const handleRevealCorrect = async () => {
     if (!room) return;
     setBusyAction('reveal');
+    setActionError(null);
     try {
       await revealAndGradeCurrentQuestion(room.roomCode, currentIdx);
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể công bố đáp án và chấm điểm.');
     } finally {
       setBusyAction(null);
     }
@@ -228,12 +239,15 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const handleNext = async () => {
     if (!room) return;
     setBusyAction('next');
+    setActionError(null);
     try {
       autoLockedQuestionRef.current = null;
       const moved = await moveToNextQuestion(room);
       if (!moved) {
         setShowEndConfirm(true);
       }
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể chuyển sang câu tiếp theo.');
     } finally {
       setBusyAction(null);
     }
@@ -242,9 +256,12 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const handleEndRoom = async () => {
     setBusyAction('end');
     setShowEndConfirm(false);
+    setActionError(null);
     try {
       await endRoomAndFinalizeGrades(roomCode);
       setActiveTab('summary');
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể kết thúc phòng và tổng hợp điểm.');
     } finally {
       setBusyAction(null);
     }
@@ -252,10 +269,15 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
 
   const toggleSetting = async (key: keyof PlickersOnlineRoom['settings']) => {
     if (!room) return;
-    await updateRoomSettings(room.roomCode, {
-      ...room.settings,
-      [key]: !room.settings[key],
-    });
+    setActionError(null);
+    try {
+      await updateRoomSettings(room.roomCode, {
+        ...room.settings,
+        [key]: !room.settings[key],
+      });
+    } catch (err: any) {
+      setActionError(err?.message || 'Không thể cập nhật cài đặt phòng.');
+    }
   };
 
   if (!room) {
@@ -274,6 +296,21 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
 
   return (
     <div className="space-y-4 pb-12">
+      {actionError && (
+        <div className="flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span className="truncate">{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
       {/* Top Bar: Room Code & Quick Controls */}
       <div className="bg-gradient-to-r from-blue-700 to-blue-900 text-white rounded-2xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-start sm:items-center gap-3 min-w-0">
