@@ -506,11 +506,11 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
         {/* Subtle geometric light accent */}
         <div className="absolute top-0 right-0 w-80 h-80 bg-teal-600/10 rounded-full blur-3xl pointer-events-none" />
 
-        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           {/* Left: Branding & Core Message */}
-          <div className="space-y-1.5 max-w-xl min-w-0">
+          <div className="flex-1 min-w-0 space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#009F91]/20 text-teal-300 border border-[#009F91]/30">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#009F91]/20 text-teal-300 border border-[#009F91]/30 shrink-0">
                 <Sparkles className="w-3.5 h-3.5 text-teal-400" />
                 <span>EduTest PRO</span>
               </span>
@@ -519,18 +519,18 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
               </span>
             </div>
 
-            <h1 className="text-lg sm:text-xl lg:text-2xl font-black tracking-tight text-white leading-tight break-words [overflow-wrap:anywhere]">
+            <h1 className="text-lg sm:text-xl font-black tracking-tight text-white leading-snug">
               HỆ THỐNG THI TRỰC TUYẾN THÔNG MINH
             </h1>
 
-            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed break-words [overflow-wrap:anywhere]">
+            <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed max-w-2xl">
               Nền tảng kiểm tra, đánh giá và luyện tập dành cho giáo viên và học sinh.
             </p>
           </div>
 
-          {/* Right: Quick Exam Code Entry & Action */}
-          <div className="flex flex-col items-stretch lg:items-end gap-2 shrink-0">
-            <form onSubmit={handleEnterExamCode} className="w-full sm:w-80">
+          {/* Right: Quick Exam Code Entry only (prevents squeezing left title) */}
+          <div className="w-full sm:w-80 shrink-0">
+            <form onSubmit={handleEnterExamCode} className="w-full">
               <div className="flex items-center bg-slate-900/90 p-1 rounded-xl border border-slate-700 shadow-inner">
                 <div className="relative flex-1 flex items-center min-w-0">
                   <KeyRound className="w-4 h-4 text-teal-400 absolute left-3 shrink-0" />
@@ -541,7 +541,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                       setExamCodeInput(e.target.value);
                       if (codeError) setCodeError(null);
                     }}
-                    placeholder="Nhập mã đề (ví dụ: TOAN6)..."
+                    placeholder="Nhập mã đề (VD: TOAN6)..."
                     className="w-full pl-9 pr-2 py-1.5 text-xs font-semibold text-white placeholder-slate-400 bg-transparent border-none focus:outline-none uppercase"
                   />
                 </div>
@@ -561,66 +561,67 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                 </div>
               )}
             </form>
+          </div>
+        </div>
 
-            <div className="flex flex-wrap items-center gap-2 justify-end w-full">
+        {/* Balanced Quick Action Buttons Row */}
+        <div className="relative z-10 flex flex-wrap items-center gap-2 pt-3 mt-3 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('plickers-online')}
+            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <MonitorPlay className="w-3.5 h-3.5" />
+            <span>Plickers Online (Máy tính)</span>
+          </button>
+
+          {isPrivilegedStaff && (
+            <>
               <button
                 type="button"
-                onClick={() => onNavigateTab('plickers-online')}
-                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                onClick={onOpenWordUpload}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
               >
-                <MonitorPlay className="w-3.5 h-3.5" />
-                <span>Plickers Online (Máy tính)</span>
+                <FileUp className="w-3.5 h-3.5" />
+                <span>Nhập đề (Link / Word / PDF)</span>
               </button>
-
-              {isPrivilegedStaff && (
-                <>
-                  <button
-                    type="button"
-                    onClick={onOpenWordUpload}
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FileUp className="w-3.5 h-3.5" />
-                    <span>Nhập đề (Link / Word / PDF)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('omr-grading')}
-                    className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Library className="w-3.5 h-3.5" />
-                    <span>Thư viện phiếu OMR 2026</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowVanNgheSettingsModal(true)}
-                    className="px-2.5 py-1.5 bg-rose-600/90 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                    title="Ẩn/hiện và chỉnh sửa mục Văn nghệ 20/11"
-                  >
-                    <Music className="w-3.5 h-3.5" />
-                    <span>Văn nghệ 20/11</span>
-                  </button>
-                  {onOpenSchoolSettings && (
-                    <button
-                      type="button"
-                      onClick={onOpenSchoolSettings}
-                      className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                    >
-                      <Building2 className="w-3.5 h-3.5 text-amber-300" />
-                      <span>Trường &amp; Điểm</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowPinConfigModal(true)}
-                    className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                  >
-                    <Settings2 className="w-3.5 h-3.5 text-teal-300" />
-                    <span>Cấu hình ghim</span>
-                  </button>
-                </>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('omr-grading')}
+                className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Library className="w-3.5 h-3.5" />
+                <span>Thư viện phiếu OMR 2026</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowVanNgheSettingsModal(true)}
+                className="px-2.5 py-1.5 bg-rose-600/90 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+                title="Ẩn/hiện và chỉnh sửa mục Văn nghệ 20/11"
+              >
+                <Music className="w-3.5 h-3.5" />
+                <span>Văn nghệ 20/11</span>
+              </button>
+              {onOpenSchoolSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSchoolSettings}
+                  className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+                >
+                  <Building2 className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Trường &amp; Điểm</span>
+                </button>
               )}
-            </div>
-          </div>
+              <button
+                type="button"
+                onClick={() => setShowPinConfigModal(true)}
+                className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-teal-300" />
+                <span>Cấu hình ghim</span>
+              </button>
+            </>
+          )}
         </div>
 
         {/* 4 Stats Cards integrated directly inside Banner with compact elegant layout */}
