@@ -48,7 +48,8 @@ import {
   Presentation,
   FileCode,
   Layers,
-  Building2
+  Building2,
+  MonitorPlay
 } from 'lucide-react';
 import { Exam, Question, SchoolClass, Subject, ExamDisplayMode, HomepageSettings, DEFAULT_HOMEPAGE_SETTINGS } from '../../types';
 import { 
@@ -89,6 +90,8 @@ import { QRCardPrintModal } from '../qr-exam/QRCardPrintModal';
 import { QRExamScannerModal } from '../qr-exam/QRExamScannerModal';
 import { PlickersScannerView } from '../qr-exam/PlickersScannerView';
 import { PlickersPresentationView } from '../qr-exam/PlickersPresentationView';
+import { PlickersOnlineSetupModal } from '../plickers-online/PlickersOnlineSetupModal';
+import { PlickersOnlineTeacherControl } from '../plickers-online/PlickersOnlineTeacherControl';
 import { TexExamUploadModal } from './TexExamUploadModal';
 import { WordExportModal } from './WordExportModal';
 import { PowerPointExportModal } from './PowerPointExportModal';
@@ -177,7 +180,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   onViewResults,
   onRefreshExams
 }) => {
-  const { user, getGoogleAccessToken, requestGoogleScopes } = useAuth();
+  const { user, profile, getGoogleAccessToken, requestGoogleScopes } = useAuth();
   const [generatingGfExamId, setGeneratingGfExamId] = useState<string | null>(null);
 
   // Display Mode ('list' | 'table' | 'grid') with localStorage persistence (Default: single line list)
@@ -244,6 +247,8 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   const [qrScannerModalSession, setQrScannerModalSession] = useState<{ exam: Exam; questions: Question[] } | null>(null);
   const [plickersScannerSession, setPlickersScannerSession] = useState<{ exam: Exam; questions: Question[] } | null>(null);
   const [plickersPresentationSession, setPlickersPresentationSession] = useState<{ exam: Exam; questions: Question[] } | null>(null);
+  const [plickersOnlineSetupExam, setPlickersOnlineSetupExam] = useState<Exam | null>(null);
+  const [plickersOnlineActiveRoomCode, setPlickersOnlineActiveRoomCode] = useState<string | null>(null);
   const [exportingPptxExamId, setExportingPptxExamId] = useState<string | null>(null);
 
   // Word & PowerPoint Custom Export Modals
@@ -735,6 +740,18 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
               >
                 <Presentation className="w-3.5 h-3.5 text-indigo-600" />
                 <span>Trình chiếu câu hỏi Plickers (Màn hình lớn)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveMenuExamId(null);
+                  setPlickersOnlineSetupExam(exam);
+                }}
+                className="w-full px-3.5 py-1.5 text-left font-bold text-blue-700 hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
+              >
+                <MonitorPlay className="w-3.5 h-3.5 text-blue-600" />
+                <span>Plickers Online (Học sinh làm trên máy tính)</span>
               </button>
             </div>
 
@@ -2185,6 +2202,34 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
             setPrintTarget({ exam: targetExam, mode: 'exam' });
           }}
         />
+      )}
+      {/* Plickers Online Setup Modal launched from Exam Manager */}
+      {plickersOnlineSetupExam && (
+        <PlickersOnlineSetupModal
+          isOpen={Boolean(plickersOnlineSetupExam)}
+          exams={exams}
+          classes={classes}
+          initialExamId={plickersOnlineSetupExam.id}
+          teacherId={user?.uid || 'teacher_local'}
+          teacherName={profile?.displayName || user?.displayName || 'Giáo viên'}
+          onClose={() => setPlickersOnlineSetupExam(null)}
+          onRoomCreated={(room) => {
+            setPlickersOnlineSetupExam(null);
+            setPlickersOnlineActiveRoomCode(room.roomCode);
+          }}
+        />
+      )}
+
+      {/* Plickers Online Live Teacher Control Overlay */}
+      {plickersOnlineActiveRoomCode && (
+        <div className="fixed inset-0 z-50 bg-slate-100 overflow-y-auto p-3 sm:p-5">
+          <div className="max-w-7xl mx-auto">
+            <PlickersOnlineTeacherControl
+              roomCode={plickersOnlineActiveRoomCode}
+              onBack={() => setPlickersOnlineActiveRoomCode(null)}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

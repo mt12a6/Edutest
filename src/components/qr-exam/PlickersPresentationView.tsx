@@ -18,7 +18,12 @@ import {
   QrCode,
   Copy,
   Check,
-  Radio
+  Radio,
+  MonitorPlay,
+  Trophy,
+  Zap,
+  Loader2,
+  Square
 } from 'lucide-react';
 import { Exam, Question, SchoolClass, PlickersSession, PlickersResponse, PlickersStudent } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
@@ -32,6 +37,24 @@ import {
 } from '../../services/db';
 import { generateQRCodeDataUrl } from '../../utils/qrEncoder';
 import { useAuth } from '../../context/AuthContext';
+import {
+  DEFAULT_PLICKERS_ONLINE_SETTINGS,
+  OPTION_LETTERS,
+  PlickersOnlineParticipant,
+  PlickersOnlineResponse,
+  PlickersOnlineRoom,
+} from '../../types/plickersOnline';
+import {
+  createPlickersOnlineRoom,
+  endRoomAndFinalizeGrades,
+  formatResponseTime,
+  moveToNextQuestion,
+  revealAndGradeCurrentQuestion,
+  subscribeParticipants,
+  subscribeResponses,
+  subscribeRoom,
+} from '../../services/plickersOnlineService';
+import { PlickersOnlineSummaryTable } from '../plickers-online/PlickersOnlineSummaryTable';
 
 interface PlickersPresentationViewProps {
   exam: Exam;
@@ -67,6 +90,18 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
   const [showPhoneConnectModal, setShowPhoneConnectModal] = useState<boolean>(false);
   const [connectQrUrl, setConnectQrUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
+
+  // Plickers Online (Student PC / Browser live answering right from Presentation View)
+  const [onlineRoom, setOnlineRoom] = useState<PlickersOnlineRoom | null>(null);
+  const [onlineParticipants, setOnlineParticipants] = useState<PlickersOnlineParticipant[]>([]);
+  const [onlineResponses, setOnlineResponses] = useState<PlickersOnlineResponse[]>([]);
+  const [enablingOnline, setEnablingOnline] = useState<boolean>(false);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [showOnlineShareModal, setShowOnlineShareModal] = useState<boolean>(false);
+  const [onlineQrUrl, setOnlineQrUrl] = useState<string>('');
+  const [copiedOnlineLink, setCopiedOnlineLink] = useState<boolean>(false);
+  const [showOnlineStatsModal, setShowOnlineStatsModal] = useState<boolean>(false);
+  const [statsModalTab, setStatsModalTab] = useState<'cards' | 'summary'>('cards');
 
   const currentQ = questions[currentQuestionIndex] || questions[0];
 
@@ -111,6 +146,61 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
         .catch(err => console.warn('QR code generation error:', err));
     }
   }, [activeSession?.id, selectedClassId]);
+
+  // Generate QR code & subscribe to live updates when Online Room is enabled
+  useEffect(() => {
+    if (!onlineRoom?.roomCode) return;
+    const code = onlineRoom.roomCode;
+
+    if (typeof window !== 'undefined') {
+      const studentUrl = `${window.location.origin}/plickers-online?room=${code}`;
+      generateQRCodeDataUrl(studentUrl, { width: 320, margin: 2 })
+        .then(setOnlineQrUrl)
+        .catch(() => {});
+    }
+
+    const unsubRoom = subscribeRoom(code, (updated) => {
+      if (updated) setOnlineRoom(updated);
+    });
+    const unsubPart = subscribeParticipants(code, setOnlineParticipants);
+    const unsubResp = subscribeResponses(code, setOnlineResponses);
+    return () => {
+      unsubRoom();
+      unsubPart();
+      unsubResp();
+    };
+  }, [onlineRoom?.roomCode]);
+
+  const handleEnableOnlineMode = async () => {
+    if (onlineRoom) {
+      setShowOnlineShareModal(true);
+      return;
+    }
+    setEnablingOnline(true);
+    setOnlineError(null);
+    try {
+      const cls = classes.find((c) => c.id === selectedClassId);
+      const room = await createPlickersOnlineRoom({
+        exam,
+        questions,
+        classId: cls?.id || selectedClassId,
+        className: cls?.name || selectedClassId,
+        teacherId: user?.uid || 'teacher',
+        teacherName: profile?.displayName || user?.displayName || 'Giáo viên',
+        mode: 'sync',
+        settings: { ...DEFAULT_PLICKERS_ONLINE_SETTINGS, timerEnabled: true, timePerQuestionSec: 30 },
+        autoStart: true,
+        initialQuestionIndex: currentQuestionIndex,
+      });
+      setOnlineRoom(room);
+      setShowOnlineShareModal(true);
+    } catch (err: any) {
+      console.error('Enable online mode error:', err);
+      setOnlineError(err?.message || 'Không thể tạo phòng nhận đáp án online.');
+    } finally {
+      setEnablingOnline(false);
+    }
+  };
 
   // Real-time synchronization across devices (PC and Mobile Phone via Firestore)
   useEffect(() => {
@@ -196,6 +286,9 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
         revealAnswer: false
       });
     }
+    if (onlineRoom && onlineRoom.status !== 'ended') {
+      moveToNextQuestion(onlineRoom, newIdx).catch(() => {});
+    }
   };
 
   const handleToggleRevealAnswer = async () => {
@@ -205,6 +298,9 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
       await updatePlickersSessionState(activeSession.id, {
         revealAnswer: nextState
       });
+    }
+    if (onlineRoom && nextState && onlineRoom.status !== 'ended') {
+      revealAndGradeCurrentQuestion(onlineRoom.roomCode, currentQuestionIndex).catch(() => {});
     }
   };
 
@@ -220,19 +316,32 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
     }
   };
 
-  // Filter responses for current question
+  // Filter responses for current question (combine QR camera + Online student answers)
   const currentResponses = responses.filter(r => r.questionId === currentQ?.id);
-  const totalStudents = students.length || 35;
-  const answeredCount = currentResponses.length;
+  const currentOnlineResponses = onlineResponses
+    .filter((r) => r.questionIndex === currentQuestionIndex)
+    .sort((a, b) => a.submittedAt - b.submittedAt);
+
+  const totalStudents = Math.max(students.length, onlineParticipants.length) || 35;
+  const answeredCount = currentResponses.length + currentOnlineResponses.length;
   const percentAnswered = Math.min(100, Math.round((answeredCount / totalStudents) * 100));
 
-  // Tally options A, B, C, D
+  // Tally options A, B, C, D across both QR and Online
   const tally = { A: 0, B: 0, C: 0, D: 0 };
   let correctCount = 0;
   currentResponses.forEach(r => {
     if (r.answer && tally[r.answer] !== undefined) {
       tally[r.answer]++;
       if (r.answer === currentQ?.correctOption) {
+        correctCount++;
+      }
+    }
+  });
+  currentOnlineResponses.forEach((r) => {
+    const letter = OPTION_LETTERS[r.selectedOption];
+    if (letter) {
+      tally[letter]++;
+      if (letter === currentQ?.correctOption) {
         correctCount++;
       }
     }
@@ -264,27 +373,61 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
         </div>
 
         {/* Top Control Actions */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap justify-end">
+          <button
+            type="button"
+            onClick={handleEnableOnlineMode}
+            disabled={enablingOnline}
+            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-black flex items-center gap-2 transition-all cursor-pointer shadow-md border border-blue-400/50 disabled:opacity-60"
+            title="Nhận câu trả lời trực tiếp từ máy tính/điện thoại học sinh qua mã phòng và link chia sẻ"
+          >
+            {enablingOnline ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <MonitorPlay className="w-4 h-4" />
+            )}
+            <span>
+              {onlineRoom
+                ? `ONLINE: ${onlineRoom.roomCode} (${onlineParticipants.length} HS)`
+                : 'NHẬN ĐÁP ÁN ONLINE'}
+            </span>
+          </button>
+
+          {onlineRoom && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatsModalTab('cards');
+                setShowOnlineStatsModal(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-blue-950 hover:bg-blue-900 text-sky-200 border border-blue-400/40 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              title="Xem thẻ học sinh, xếp hạng tốc độ và bảng tổng hợp điểm"
+            >
+              <BarChart3 className="w-4 h-4 text-sky-300" />
+              <span className="hidden md:inline">Thống kê &amp; Bảng HS</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowPhoneConnectModal(true)}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-black flex items-center gap-2 transition-all cursor-pointer shadow-md"
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-md"
             title="Quét mã QR để mở camera quét thẻ trên điện thoại của giáo viên"
           >
             <Smartphone className="w-4 h-4" />
-            <span className="hidden md:inline">KẾT NỐI ĐIỆN THOẠI QUÉT THẺ</span>
-            <span className="md:hidden">QUÉT BẰNG ĐIỆN THOẠI</span>
+            <span className="hidden lg:inline">KẾT NỐI ĐT QUÉT THẺ</span>
+            <span className="lg:hidden">QUÉT ĐT</span>
           </button>
 
           {onOpenScanner && (
             <button
               type="button"
               onClick={onOpenScanner}
-              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/30 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer shadow-xs"
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/30 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-xs"
               title="Mở camera quét thẻ trên thiết bị này"
             >
               <Camera className="w-4 h-4 text-teal-400" />
-              <span>Mở Camera Quét</span>
+              <span className="hidden xl:inline">Mở Camera Quét</span>
             </button>
           )}
 
@@ -391,7 +534,12 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
           <div>
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-white">
-                {answeredCount} / {totalStudents} học sinh đã giơ thẻ
+                {answeredCount} / {totalStudents} học sinh đã trả lời
+                {onlineRoom && currentOnlineResponses.length > 0 && (
+                  <span className="text-sky-300 font-semibold ml-1">
+                    (Online: {currentOnlineResponses.length})
+                  </span>
+                )}
               </span>
               <span className="text-xs font-mono font-bold text-teal-400">
                 ({percentAnswered}%)
@@ -568,6 +716,290 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
               <span className="font-mono text-[11px] text-slate-500">ID: {activeSession?.id}</span>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* MODAL: CHIA SẺ LINK & MÃ QR CHO HỌC SINH LÀM TRỰC TIẾP (PLICKERS ONLINE) */}
+      {showOnlineShareModal && onlineRoom && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-text">
+          <div className="bg-white text-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4 border-2 border-blue-200">
+            <div className="flex items-center justify-between pb-3 border-b border-blue-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center">
+                  <MonitorPlay className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-slate-900">
+                    Link Chia Sẻ Plickers Online
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Học sinh mở link hoặc nhập mã phòng để trả lời ngay trên màn chiếu này.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowOnlineShareModal(false)}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-center py-2 px-4 rounded-2xl bg-blue-50 border border-blue-200">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                Mã phòng tham gia
+              </div>
+              <div className="text-4xl font-black tracking-[0.2em] text-blue-800 mt-0.5">
+                {onlineRoom.roomCode}
+              </div>
+            </div>
+
+            <div className="bg-white p-3 rounded-2xl border border-slate-200 flex flex-col items-center justify-center mx-auto max-w-[230px]">
+              {onlineQrUrl ? (
+                <img
+                  src={onlineQrUrl}
+                  alt="Mã QR vào phòng Plickers Online"
+                  className="w-48 h-48 object-contain"
+                />
+              ) : (
+                <div className="w-48 h-48 flex items-center justify-center text-slate-400 text-xs">
+                  Đang tạo mã QR...
+                </div>
+              )}
+              <span className="text-[10px] font-bold uppercase text-slate-500 mt-1">
+                Học sinh quét QR để vào làm ngay
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                readOnly
+                value={
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/plickers-online?room=${onlineRoom.roomCode}`
+                    : ''
+                }
+                className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono text-slate-700 select-all"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    const url = `${window.location.origin}/plickers-online?room=${onlineRoom.roomCode}`;
+                    navigator.clipboard?.writeText(url).catch(() => {});
+                    setCopiedOnlineLink(true);
+                    setTimeout(() => setCopiedOnlineLink(false), 2000);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedOnlineLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedOnlineLink ? 'Đã chép' : 'Sao chép'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-100 text-slate-600">
+              <span className="font-bold text-emerald-700">
+                Đã vào phòng: {onlineParticipants.length} học sinh
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowOnlineShareModal(false);
+                  setStatsModalTab('cards');
+                  setShowOnlineStatsModal(true);
+                }}
+                className="text-blue-700 font-bold hover:underline cursor-pointer"
+              >
+                Xem danh sách HS →
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: THỐNG KÊ, THẺ HỌC SINH & BẢNG TỔNG HỢP ONLINE TRÊN MÀN CHIẾU */}
+      {showOnlineStatsModal && onlineRoom && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 select-text">
+          <div className="bg-slate-50 text-slate-900 rounded-3xl max-w-5xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden border-2 border-blue-200">
+            <div className="px-5 py-3.5 bg-blue-700 text-white flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <BarChart3 className="w-5 h-5" />
+                <div>
+                  <h3 className="text-sm sm:text-base font-black">
+                    Thống Kê Plickers Online — Phòng {onlineRoom.roomCode}
+                  </h3>
+                  <p className="text-xs text-blue-100">
+                    Câu {currentQuestionIndex + 1}/{questions.length} · {currentOnlineResponses.length}/{onlineParticipants.length} HS đã trả lời
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="inline-flex rounded-xl bg-blue-900/60 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setStatsModalTab('cards')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      statsModalTab === 'cards' ? 'bg-white text-blue-800' : 'text-blue-100'
+                    }`}
+                  >
+                    Thẻ HS &amp; Tốc độ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStatsModalTab('summary')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer inline-flex items-center gap-1 ${
+                      statsModalTab === 'summary' ? 'bg-white text-blue-800' : 'text-blue-100'
+                    }`}
+                  >
+                    <Trophy className="w-3.5 h-3.5" />
+                    Bảng Tổng Hợp
+                  </button>
+                </div>
+
+                {onlineRoom.status !== 'ended' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await endRoomAndFinalizeGrades(onlineRoom.roomCode);
+                      setStatsModalTab('summary');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Square className="w-3 h-3 fill-white" />
+                    Kết thúc &amp; Chốt điểm
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowOnlineStatsModal(false)}
+                  className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {statsModalTab === 'summary' ? (
+                <PlickersOnlineSummaryTable
+                  room={onlineRoom}
+                  participants={onlineParticipants}
+                />
+              ) : (
+                <>
+                  {/* Speed Leaderboard */}
+                  <div className="bg-white rounded-2xl border border-blue-200 p-4 space-y-2">
+                    <div className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+                      <Zap className="w-4 h-4 text-amber-500 fill-amber-400" />
+                      <span>Xếp hạng tốc độ câu {currentQuestionIndex + 1}</span>
+                    </div>
+                    {currentOnlineResponses.length === 0 ? (
+                      <p className="text-xs text-slate-500">Chưa có học sinh nào gửi đáp án.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {[...currentOnlineResponses]
+                          .sort((a, b) => a.responseTimeMs - b.responseTimeMs)
+                          .slice(0, 8)
+                          .map((r, idx) => (
+                            <div
+                              key={r.id}
+                              className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-xs font-bold flex items-center gap-1.5"
+                            >
+                              <span className="w-5 h-5 rounded-md bg-blue-600 text-white text-[10px] font-black flex items-center justify-center">
+                                {idx + 1}
+                              </span>
+                              <span>{r.studentName}</span>
+                              <span className="text-blue-700">
+                                ({OPTION_LETTERS[r.selectedOption]} · {formatResponseTime(r.responseTimeMs)})
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Student Cards Grid */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+                    {onlineParticipants.map((p) => {
+                      const resp = currentOnlineResponses.find((r) => r.studentId === p.studentId);
+                      const orderIdx = currentOnlineResponses.findIndex((r) => r.studentId === p.studentId);
+                      const letter = resp ? OPTION_LETTERS[resp.selectedOption] : null;
+                      const isCorrect = revealAnswer && letter && letter === currentQ?.correctOption;
+                      const isWrong = revealAnswer && letter && letter !== currentQ?.correctOption;
+
+                      return (
+                        <div
+                          key={p.studentId}
+                          className={`p-2.5 rounded-xl border text-xs space-y-1 ${
+                            isCorrect
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                              : isWrong
+                              ? 'bg-rose-50 border-rose-400 text-rose-950'
+                              : resp
+                              ? 'bg-blue-50 border-blue-400 text-blue-950'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold truncate">{p.displayName}</span>
+                            {orderIdx >= 0 && (
+                              <span className="text-[10px] font-black text-blue-700 bg-white px-1 rounded border border-blue-200">
+                                #{orderIdx + 1}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                isCorrect
+                                  ? 'bg-emerald-600 text-white'
+                                  : isWrong
+                                  ? 'bg-rose-600 text-white'
+                                  : resp
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {isCorrect
+                                ? `Đúng (${letter})`
+                                : isWrong
+                                ? `Sai (${letter})`
+                                : resp
+                                ? `Chọn ${letter}`
+                                : 'Đang chờ'}
+                            </span>
+                            {resp && (
+                              <span className="text-[10px] opacity-80">
+                                {formatResponseTime(resp.responseTimeMs)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {onlineError && (
+        <div className="fixed bottom-24 right-6 z-50 px-4 py-3 rounded-2xl bg-rose-600 text-white text-xs font-bold shadow-xl flex items-center gap-2">
+          <span>{onlineError}</span>
+          <button
+            type="button"
+            onClick={() => setOnlineError(null)}
+            className="underline cursor-pointer"
+          >
+            Đóng
+          </button>
         </div>
       )}
 

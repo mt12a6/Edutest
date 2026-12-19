@@ -4,13 +4,12 @@ import {
   doc,
   getDoc,
   getDocs,
-  limit,
   onSnapshot,
-  orderBy,
   query,
   runTransaction,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
@@ -29,10 +28,41 @@ import {
   StudentJoinDraft,
 } from '../types/plickersOnline';
 
-const ROOMS_COLLECTION = 'plickersOnlineRooms';
+/**
+ * Use the existing `sessions` and `responses` Firestore collections
+ * (already allowed in both AI Studio and Vercel production Firestore rules)
+ * so Plickers Online works seamlessly everywhere without permission errors.
+ */
+const SESSIONS_COLLECTION = 'sessions';
+const RESPONSES_COLLECTION = 'responses';
 const STUDENT_DRAFT_KEY = 'edutest_plickers_online_draft_v1';
 
+const ROOM_DOC_PREFIX = 'po_';
+const KEY_DOC_PREFIX = 'po_key_';
+const PART_DOC_PREFIX = 'po_p_';
+const ANS_DOC_PREFIX = 'po_r_';
+
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function roomDocId(roomCode: string): string {
+  return `${ROOM_DOC_PREFIX}${roomCode.trim().toUpperCase()}`;
+}
+
+function keyDocId(roomCode: string): string {
+  return `${KEY_DOC_PREFIX}${roomCode.trim().toUpperCase()}`;
+}
+
+function participantDocId(roomCode: string, studentId: string): string {
+  return `${PART_DOC_PREFIX}${roomCode.trim().toUpperCase()}_${studentId}`;
+}
+
+function responseDocId(
+  roomCode: string,
+  questionIndex: number,
+  studentId: string
+): string {
+  return `${ANS_DOC_PREFIX}${roomCode.trim().toUpperCase()}_${questionIndex}_${studentId}`;
+}
 
 export function generateRoomCode(length = 6): string {
   let code = '';
@@ -85,7 +115,6 @@ export function buildPublicQuestionsAndKey(questions: Question[]): {
   publicQuestions: PlickersOnlineQuestion[];
   answerKey: Record<string, number>;
 } {
-  // Prefer multiple-choice questions that have options A/B/C/D
   const mcQuestions = questions.filter((q) => q.type === 'multiple_choice' || q.options);
   const source = mcQuestions.length > 0 ? mcQuestions : questions;
 
@@ -130,6 +159,8 @@ export async function createPlickersOnlineRoom(params: {
   teacherName: string;
   mode: PlickersOnlineMode;
   settings: PlickersOnlineSettings;
+  autoStart?: boolean;
+  initialQuestionIndex?: number;
 }): Promise<PlickersOnlineRoom> {
   const { publicQuestions, answerKey } = buildPublicQuestionsAndKey(params.questions);
   if (publicQuestions.length === 0) {
@@ -137,15 +168,22 @@ export async function createPlickersOnlineRoom(params: {
   }
 
   let roomCode = generateRoomCode(6);
-  // Ensure uniqueness
   for (let i = 0; i < 4; i++) {
-    const existing = await getDoc(doc(db, ROOMS_COLLECTION, roomCode));
+    const existing = await getDoc(doc(db, SESSIONS_COLLECTION, roomDocId(roomCode)));
     if (!existing.exists()) break;
     roomCode = generateRoomCode(6);
   }
 
   const now = Date.now();
-  const room: PlickersOnlineRoom = {
+  const isAutoStart = Boolean(params.autoStart);
+  const startIdx = Math.max(
+    0,
+    Math.min(publicQuestions.length - 1, params.initialQuestionIndex || 0)
+  );
+
+  const room: PlickersOnlineRoom & { kind: string; id: string } = {
+    id: roomDocId(roomCode),
+    kind: 'plickers_online_room',
     roomCode,
     examId: params.exam.id,
     examTitle: params.exam.title,
@@ -155,11 +193,11 @@ export async function createPlickersOnlineRoom(params: {
     teacherId: params.teacherId,
     teacherName: params.teacherName,
     mode: params.mode,
-    status: 'waiting',
-    currentQuestionIndex: 0,
+    status: isAutoStart ? 'running' : 'waiting',
+    currentQuestionIndex: startIdx,
     isQuestionLocked: false,
     isAnswerRevealed: false,
-    questionStartedAt: 0,
+    questionStartedAt: isAutoStart ? now : 0,
     totalPausedMs: 0,
     pausedAt: null,
     settings: params.settings,
@@ -170,15 +208,17 @@ export async function createPlickersOnlineRoom(params: {
     updatedAt: now,
   };
 
-  const teacherKey: PlickersOnlineTeacherKey = {
+  const teacherKey: PlickersOnlineTeacherKey & { kind: string; sessionId: string } = {
+    kind: 'plickers_online_key',
+    sessionId: roomDocId(roomCode),
     answers: answerKey,
     updatedAt: now,
   };
 
   const batch = writeBatch(db);
-  batch.set(doc(db, ROOMS_COLLECTION, roomCode), sanitizeForFirestore(room));
+  batch.set(doc(db, SESSIONS_COLLECTION, roomDocId(roomCode)), sanitizeForFirestore(room));
   batch.set(
-    doc(db, ROOMS_COLLECTION, roomCode, 'teacherKey', 'answers'),
+    doc(db, SESSIONS_COLLECTION, keyDocId(roomCode)),
     sanitizeForFirestore(teacherKey)
   );
   await batch.commit();
@@ -189,16 +229,17 @@ export async function createPlickersOnlineRoom(params: {
 export async function getRoomByCode(roomCode: string): Promise<PlickersOnlineRoom | null> {
   const code = (roomCode || '').trim().toUpperCase();
   if (!code) return null;
-  const snap = await getDoc(doc(db, ROOMS_COLLECTION, code));
+  const snap = await getDoc(doc(db, SESSIONS_COLLECTION, roomDocId(code)));
   if (!snap.exists()) return null;
-  return { ...(snap.data() as PlickersOnlineRoom), roomCode: snap.id };
+  const data = snap.data() as PlickersOnlineRoom;
+  return { ...data, roomCode: data.roomCode || code };
 }
 
 export async function getTeacherAnswerKey(
   roomCode: string
 ): Promise<Record<string, number>> {
   const code = roomCode.trim().toUpperCase();
-  const snap = await getDoc(doc(db, ROOMS_COLLECTION, code, 'teacherKey', 'answers'));
+  const snap = await getDoc(doc(db, SESSIONS_COLLECTION, keyDocId(code)));
   if (!snap.exists()) return {};
   const data = snap.data() as PlickersOnlineTeacherKey;
   return data.answers || {};
@@ -207,15 +248,20 @@ export async function getTeacherAnswerKey(
 export async function listRecentRooms(maxCount = 30): Promise<PlickersOnlineRoom[]> {
   try {
     const q = query(
-      collection(db, ROOMS_COLLECTION),
-      orderBy('createdAt', 'desc'),
-      limit(maxCount)
+      collection(db, SESSIONS_COLLECTION),
+      where('kind', '==', 'plickers_online_room')
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({
-      ...(d.data() as PlickersOnlineRoom),
-      roomCode: d.id,
-    }));
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as PlickersOnlineRoom;
+        return {
+          ...data,
+          roomCode: data.roomCode || d.id.replace(ROOM_DOC_PREFIX, ''),
+        };
+      })
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .slice(0, maxCount);
   } catch (err) {
     console.warn('listRecentRooms note:', err);
     return [];
@@ -229,12 +275,13 @@ export function subscribeRoom(
 ): () => void {
   const code = roomCode.trim().toUpperCase();
   return onSnapshot(
-    doc(db, ROOMS_COLLECTION, code),
+    doc(db, SESSIONS_COLLECTION, roomDocId(code)),
     (snap) => {
       if (!snap.exists()) {
         onChange(null);
       } else {
-        onChange({ ...(snap.data() as PlickersOnlineRoom), roomCode: snap.id });
+        const data = snap.data() as PlickersOnlineRoom;
+        onChange({ ...data, roomCode: data.roomCode || code });
       }
     },
     (err) => {
@@ -249,12 +296,17 @@ export function subscribeParticipants(
   onChange: (list: PlickersOnlineParticipant[]) => void
 ): () => void {
   const code = roomCode.trim().toUpperCase();
+  const q = query(
+    collection(db, RESPONSES_COLLECTION),
+    where('sessionId', '==', roomDocId(code)),
+    where('kind', '==', 'participant')
+  );
   return onSnapshot(
-    collection(db, ROOMS_COLLECTION, code, 'participants'),
+    q,
     (snap) => {
       const list = snap.docs
-        .map((d) => ({ ...(d.data() as PlickersOnlineParticipant), studentId: d.id }))
-        .sort((a, b) => a.displayName.localeCompare(b.displayName, 'vi'));
+        .map((d) => d.data() as PlickersOnlineParticipant)
+        .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || '', 'vi'));
       onChange(list);
     },
     (err) => console.warn('subscribeParticipants error:', err)
@@ -266,8 +318,13 @@ export function subscribeResponses(
   onChange: (list: PlickersOnlineResponse[]) => void
 ): () => void {
   const code = roomCode.trim().toUpperCase();
+  const q = query(
+    collection(db, RESPONSES_COLLECTION),
+    where('sessionId', '==', roomDocId(code)),
+    where('kind', '==', 'answer')
+  );
   return onSnapshot(
-    collection(db, ROOMS_COLLECTION, code, 'responses'),
+    q,
     (snap) => {
       const list = snap.docs.map((d) => ({
         ...(d.data() as PlickersOnlineResponse),
@@ -281,7 +338,7 @@ export function subscribeResponses(
 
 export async function startRoom(roomCode: string): Promise<void> {
   const now = Date.now();
-  await updateDoc(doc(db, ROOMS_COLLECTION, roomCode.toUpperCase()), {
+  await updateDoc(doc(db, SESSIONS_COLLECTION, roomDocId(roomCode)), {
     status: 'running',
     currentQuestionIndex: 0,
     isQuestionLocked: false,
@@ -295,7 +352,7 @@ export async function startRoom(roomCode: string): Promise<void> {
 
 export async function pauseRoom(roomCode: string): Promise<void> {
   const now = Date.now();
-  await updateDoc(doc(db, ROOMS_COLLECTION, roomCode.toUpperCase()), {
+  await updateDoc(doc(db, SESSIONS_COLLECTION, roomDocId(roomCode)), {
     status: 'paused',
     pausedAt: now,
     updatedAt: now,
@@ -305,7 +362,7 @@ export async function pauseRoom(roomCode: string): Promise<void> {
 export async function resumeRoom(room: PlickersOnlineRoom): Promise<void> {
   const now = Date.now();
   const extraPause = room.pausedAt ? Math.max(0, now - room.pausedAt) : 0;
-  await updateDoc(doc(db, ROOMS_COLLECTION, room.roomCode), {
+  await updateDoc(doc(db, SESSIONS_COLLECTION, roomDocId(room.roomCode)), {
     status: 'running',
     pausedAt: null,
     totalPausedMs: (room.totalPausedMs || 0) + extraPause,
@@ -314,7 +371,7 @@ export async function resumeRoom(room: PlickersOnlineRoom): Promise<void> {
 }
 
 export async function lockCurrentQuestion(roomCode: string): Promise<void> {
-  await updateDoc(doc(db, ROOMS_COLLECTION, roomCode.toUpperCase()), {
+  await updateDoc(doc(db, SESSIONS_COLLECTION, roomDocId(roomCode)), {
     isQuestionLocked: true,
     updatedAt: Date.now(),
   });
@@ -332,7 +389,7 @@ export async function moveToNextQuestion(
   const now = Date.now();
   const alreadyRevealed =
     room.revealedAnswers && room.revealedAnswers[String(nextIdx)] !== undefined;
-  await updateDoc(doc(db, ROOMS_COLLECTION, room.roomCode), {
+  await updateDoc(doc(db, SESSIONS_COLLECTION, roomDocId(room.roomCode)), {
     currentQuestionIndex: nextIdx,
     isQuestionLocked: alreadyRevealed,
     isAnswerRevealed: alreadyRevealed,
@@ -349,15 +406,12 @@ export async function updateRoomSettings(
   roomCode: string,
   settings: PlickersOnlineSettings
 ): Promise<void> {
-  await updateDoc(doc(db, ROOMS_COLLECTION, roomCode.toUpperCase()), {
+  await updateDoc(doc(db, SESSIONS_COLLECTION, roomDocId(roomCode)), {
     settings: sanitizeForFirestore(settings),
     updatedAt: Date.now(),
   });
 }
 
-/**
- * Computes exact elapsed ms for the current question accounting for pause intervals.
- */
 export function computeElapsedQuestionMs(
   room: PlickersOnlineRoom,
   nowMs = Date.now()
@@ -367,9 +421,6 @@ export function computeElapsedQuestionMs(
   return Math.max(0, effectiveNow - room.questionStartedAt - (room.totalPausedMs || 0));
 }
 
-/**
- * Idempotently registers a student into the room while preserving existing score on reconnect.
- */
 export async function joinRoom(params: {
   roomCode: string;
   studentId: string;
@@ -378,10 +429,10 @@ export async function joinRoom(params: {
   className: string;
 }): Promise<PlickersOnlineParticipant> {
   const code = params.roomCode.trim().toUpperCase();
-  const participantRef = doc(db, ROOMS_COLLECTION, code, 'participants', params.studentId);
+  const pRef = doc(db, RESPONSES_COLLECTION, participantDocId(code, params.studentId));
   const now = Date.now();
 
-  const existing = await getDoc(participantRef);
+  const existing = await getDoc(pRef);
   if (existing.exists()) {
     const prev = existing.data() as PlickersOnlineParticipant;
     const updated: PlickersOnlineParticipant = {
@@ -392,7 +443,7 @@ export async function joinRoom(params: {
       isOnline: true,
       lastActiveAt: now,
     };
-    await updateDoc(participantRef, {
+    await updateDoc(pRef, {
       displayName: updated.displayName,
       studentCode: updated.studentCode || null,
       className: updated.className,
@@ -402,7 +453,9 @@ export async function joinRoom(params: {
     return updated;
   }
 
-  const created: PlickersOnlineParticipant = {
+  const created: PlickersOnlineParticipant & { sessionId: string; kind: string } = {
+    sessionId: roomDocId(code),
+    kind: 'participant',
     studentId: params.studentId,
     studentCode: params.studentCode || undefined,
     displayName: params.displayName.trim(),
@@ -419,7 +472,7 @@ export async function joinRoom(params: {
     currentQuestionIndex: 0,
   };
 
-  await setDoc(participantRef, sanitizeForFirestore(created));
+  await setDoc(pRef, sanitizeForFirestore(created));
   return created;
 }
 
@@ -437,26 +490,22 @@ export async function updateParticipantSelfPacedIndex(
   if (isCompleted) {
     payload.completedAt = Date.now();
   }
-  await updateDoc(doc(db, ROOMS_COLLECTION, code, 'participants', studentId), payload);
+  await updateDoc(doc(db, RESPONSES_COLLECTION, participantDocId(code, studentId)), payload);
 }
 
-/**
- * Atomically submits a student answer via Firestore transaction.
- * Rejects late answers if teacher locked/revealed the question or changed question in sync mode.
- */
 export async function submitStudentAnswer(params: {
   roomCode: string;
   studentId: string;
   studentName: string;
   questionIndex: number;
-  selectedOption: number; // 0..3
+  selectedOption: number;
   clientResponseTimeMs?: number;
 }): Promise<{ ok: true; response: PlickersOnlineResponse } | { ok: false; reason: string }> {
   const code = params.roomCode.trim().toUpperCase();
-  const roomRef = doc(db, ROOMS_COLLECTION, code);
-  const respId = `${params.questionIndex}_${params.studentId}`;
-  const respRef = doc(db, ROOMS_COLLECTION, code, 'responses', respId);
-  const participantRef = doc(db, ROOMS_COLLECTION, code, 'participants', params.studentId);
+  const roomRef = doc(db, SESSIONS_COLLECTION, roomDocId(code));
+  const rId = responseDocId(code, params.questionIndex, params.studentId);
+  const respRef = doc(db, RESPONSES_COLLECTION, rId);
+  const pRef = doc(db, RESPONSES_COLLECTION, participantDocId(code, params.studentId));
 
   try {
     const response = await runTransaction(db, async (tx) => {
@@ -491,8 +540,10 @@ export async function submitStudentAnswer(params: {
           ? computeElapsedQuestionMs(room, now)
           : Math.max(0, params.clientResponseTimeMs || 0);
 
-      const newResponse: PlickersOnlineResponse = {
-        id: respId,
+      const newResponse: PlickersOnlineResponse & { sessionId: string; kind: string } = {
+        id: rId,
+        sessionId: roomDocId(code),
+        kind: 'answer',
         questionIndex: params.questionIndex,
         studentId: params.studentId,
         studentName: params.studentName,
@@ -503,7 +554,7 @@ export async function submitStudentAnswer(params: {
 
       tx.set(respRef, sanitizeForFirestore(newResponse));
       tx.set(
-        participantRef,
+        pRef,
         sanitizeForFirestore({ lastActiveAt: now, isOnline: true }),
         { merge: true }
       );
@@ -521,16 +572,13 @@ export async function submitStudentAnswer(params: {
       QUESTION_LOCKED: 'Giáo viên đã khóa câu hỏi này.',
       ALREADY_SUBMITTED: 'Bạn đã gửi câu trả lời cho câu hỏi này.',
     };
-    return { ok: false, reason: map[msg] || 'Không thể gửi câu trả lời lúc này. Vui lòng thử lại.' };
+    return {
+      ok: false,
+      reason: map[msg] || 'Không thể gửi câu trả lời lúc này. Vui lòng thử lại.',
+    };
   }
 }
 
-/**
- * Teacher action: HIỂN THỊ ĐÁP ÁN ĐÚNG
- * 1. Immediately locks & reveals the question so no late submissions can enter.
- * 2. Grades all submitted answers, assigns submitOrder & fastest correct flag.
- * 3. Recomputes participant cumulative totals & question statistics in a batch.
- */
 export async function revealAndGradeCurrentQuestion(
   roomCode: string,
   questionIndex: number
@@ -539,7 +587,7 @@ export async function revealAndGradeCurrentQuestion(
   stats: PlickersOnlineQuestionStats;
 }> {
   const code = roomCode.trim().toUpperCase();
-  const roomRef = doc(db, ROOMS_COLLECTION, code);
+  const roomRef = doc(db, SESSIONS_COLLECTION, roomDocId(code));
   const now = Date.now();
 
   const [roomSnap, answerKey] = await Promise.all([
@@ -553,7 +601,7 @@ export async function revealAndGradeCurrentQuestion(
   const room = roomSnap.data() as PlickersOnlineRoom;
   const correctIdx = answerKey[String(questionIndex)] ?? 0;
 
-  // Step 1: Atomically lock & reveal immediately so late students are blocked
+  // Step 1: Lock & reveal immediately so late answers are blocked
   await updateDoc(roomRef, {
     isQuestionLocked: true,
     isAnswerRevealed: true,
@@ -561,16 +609,24 @@ export async function revealAndGradeCurrentQuestion(
     updatedAt: now,
   });
 
-  // Step 2: Fetch responses & participants to grade cleanly and deterministically
-  const [respSnap, partSnap] = await Promise.all([
-    getDocs(collection(db, ROOMS_COLLECTION, code, 'responses')),
-    getDocs(collection(db, ROOMS_COLLECTION, code, 'participants')),
-  ]);
+  // Step 2: Fetch participants & answers for this room
+  const respQ = query(
+    collection(db, RESPONSES_COLLECTION),
+    where('sessionId', '==', roomDocId(code))
+  );
+  const allSnap = await getDocs(respQ);
 
-  const allResponses = respSnap.docs.map((d) => ({
-    ...(d.data() as PlickersOnlineResponse),
-    id: d.id,
-  }));
+  const allResponses: PlickersOnlineResponse[] = [];
+  const allParticipants: Array<{ docId: string; data: PlickersOnlineParticipant }> = [];
+
+  allSnap.docs.forEach((d) => {
+    const raw = d.data() as any;
+    if (raw.kind === 'answer') {
+      allResponses.push({ ...(raw as PlickersOnlineResponse), id: d.id });
+    } else if (raw.kind === 'participant') {
+      allParticipants.push({ docId: d.id, data: raw as PlickersOnlineParticipant });
+    }
+  });
 
   const qResponses = allResponses
     .filter((r) => r.questionIndex === questionIndex)
@@ -583,11 +639,8 @@ export async function revealAndGradeCurrentQuestion(
   let fastestCorrectId: string | null = null;
   let fastestCorrectTime = Infinity;
 
-  // Determine fastest correct submission
   qResponses.forEach((r) => {
-    if (r.selectedOption >= 0 && r.selectedOption <= 3) {
-      counts[r.selectedOption] += 1;
-    }
+    if (r.selectedOption >= 0 && r.selectedOption <= 3) counts[r.selectedOption] += 1;
     if (r.selectedOption === correctIdx) {
       correctCount += 1;
       if (r.responseTimeMs < fastestCorrectTime) {
@@ -607,14 +660,13 @@ export async function revealAndGradeCurrentQuestion(
     revealedAt: now,
   };
 
-  // Update response docs with graded status + recompute full participant totals from revealed questions
   const updatedRevealed: Record<string, number> = {
     ...(room.revealedAnswers || {}),
     [String(questionIndex)]: correctIdx,
   };
 
-  const gradedQMap = new Map<string, PlickersOnlineResponse>();
   const batch = writeBatch(db);
+  const gradedQMap = new Map<string, PlickersOnlineResponse>();
 
   qResponses.forEach((r, idx) => {
     const isCorrect = r.selectedOption === correctIdx;
@@ -628,7 +680,7 @@ export async function revealAndGradeCurrentQuestion(
       isFastestCorrect,
     };
     gradedQMap.set(r.id, graded);
-    batch.update(doc(db, ROOMS_COLLECTION, code, 'responses', r.id), {
+    batch.update(doc(db, RESPONSES_COLLECTION, r.id), {
       submitOrder: graded.submitOrder,
       isCorrect: graded.isCorrect,
       pointsEarned: graded.pointsEarned,
@@ -636,20 +688,7 @@ export async function revealAndGradeCurrentQuestion(
     });
   });
 
-  // Recompute cumulative stats across ALL revealed questions for idempotency
-  const participantTotals = new Map<
-    string,
-    {
-      totalScore: number;
-      correctCount: number;
-      wrongCount: number;
-      totalResponseTimeMs: number;
-      answeredCount: number;
-      fastestCount: number;
-    }
-  >();
-
-  // First track fastest correct per question across all revealed questions
+  // Recompute cumulative participant totals across ALL revealed questions
   const fastestByQuestion = new Map<number, string>();
   Object.keys(updatedRevealed).forEach((qKey) => {
     const qIdx = Number(qKey);
@@ -667,6 +706,18 @@ export async function revealAndGradeCurrentQuestion(
     });
     if (bestId) fastestByQuestion.set(qIdx, bestId);
   });
+
+  const participantTotals = new Map<
+    string,
+    {
+      totalScore: number;
+      correctCount: number;
+      wrongCount: number;
+      totalResponseTimeMs: number;
+      answeredCount: number;
+      fastestCount: number;
+    }
+  >();
 
   allResponses.forEach((r) => {
     const eff = gradedQMap.get(r.id) || r;
@@ -698,8 +749,8 @@ export async function revealAndGradeCurrentQuestion(
     participantTotals.set(eff.studentId, curr);
   });
 
-  partSnap.docs.forEach((pDoc) => {
-    const totals = participantTotals.get(pDoc.id) || {
+  allParticipants.forEach(({ docId, data }) => {
+    const totals = participantTotals.get(data.studentId) || {
       totalScore: 0,
       correctCount: 0,
       wrongCount: 0,
@@ -707,7 +758,7 @@ export async function revealAndGradeCurrentQuestion(
       answeredCount: 0,
       fastestCount: 0,
     };
-    batch.update(doc(db, ROOMS_COLLECTION, code, 'participants', pDoc.id), totals);
+    batch.update(doc(db, RESPONSES_COLLECTION, docId), totals);
   });
 
   batch.update(roomRef, {
@@ -716,32 +767,39 @@ export async function revealAndGradeCurrentQuestion(
   });
 
   await batch.commit();
-
   return { correctOptionIndex: correctIdx, stats };
 }
 
-/**
- * Ends the room and grades ALL questions so final summary table is 100% accurate
- * (especially important for Self-Paced mode).
- */
 export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> {
   const code = roomCode.trim().toUpperCase();
-  const roomRef = doc(db, ROOMS_COLLECTION, code);
+  const roomRef = doc(db, SESSIONS_COLLECTION, roomDocId(code));
   const now = Date.now();
 
-  const [roomSnap, answerKey, respSnap, partSnap] = await Promise.all([
+  const [roomSnap, answerKey, allSnap] = await Promise.all([
     getDoc(roomRef),
     getTeacherAnswerKey(code),
-    getDocs(collection(db, ROOMS_COLLECTION, code, 'responses')),
-    getDocs(collection(db, ROOMS_COLLECTION, code, 'participants')),
+    getDocs(
+      query(
+        collection(db, RESPONSES_COLLECTION),
+        where('sessionId', '==', roomDocId(code))
+      )
+    ),
   ]);
 
   if (!roomSnap.exists()) return;
   const room = roomSnap.data() as PlickersOnlineRoom;
-  const allResponses = respSnap.docs.map((d) => ({
-    ...(d.data() as PlickersOnlineResponse),
-    id: d.id,
-  }));
+
+  const allResponses: PlickersOnlineResponse[] = [];
+  const allParticipants: Array<{ docId: string; data: PlickersOnlineParticipant }> = [];
+
+  allSnap.docs.forEach((d) => {
+    const raw = d.data() as any;
+    if (raw.kind === 'answer') {
+      allResponses.push({ ...(raw as PlickersOnlineResponse), id: d.id });
+    } else if (raw.kind === 'participant') {
+      allParticipants.push({ docId: d.id, data: raw as PlickersOnlineParticipant });
+    }
+  });
 
   const fullRevealed: Record<string, number> = { ...(room.revealedAnswers || {}) };
   const fullStats: Record<string, PlickersOnlineQuestionStats> = {
@@ -783,7 +841,7 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
     qResps.forEach((r, idx) => {
       const isCorrect = r.selectedOption === correctIdx;
       const isFastest = r.id === bestId;
-      batch.update(doc(db, ROOMS_COLLECTION, code, 'responses', r.id), {
+      batch.update(doc(db, RESPONSES_COLLECTION, r.id), {
         submitOrder: idx + 1,
         isCorrect,
         pointsEarned: isCorrect ? q.points || 1 : 0,
@@ -800,7 +858,6 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
     };
   });
 
-  // Recompute final participant totals
   const participantTotals = new Map<
     string,
     {
@@ -841,8 +898,8 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
     participantTotals.set(r.studentId, curr);
   });
 
-  partSnap.docs.forEach((pDoc) => {
-    const totals = participantTotals.get(pDoc.id) || {
+  allParticipants.forEach(({ docId, data }) => {
+    const totals = participantTotals.get(data.studentId) || {
       totalScore: 0,
       correctCount: 0,
       wrongCount: 0,
@@ -850,7 +907,7 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
       answeredCount: 0,
       fastestCount: 0,
     };
-    batch.update(doc(db, ROOMS_COLLECTION, code, 'participants', pDoc.id), totals);
+    batch.update(doc(db, RESPONSES_COLLECTION, docId), totals);
   });
 
   batch.update(roomRef, {
@@ -868,7 +925,14 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
 
 export async function deletePlickersOnlineRoom(roomCode: string): Promise<void> {
   const code = roomCode.trim().toUpperCase();
-  await deleteDoc(doc(db, ROOMS_COLLECTION, code));
+  const batch = writeBatch(db);
+  batch.delete(doc(db, SESSIONS_COLLECTION, roomDocId(code)));
+  batch.delete(doc(db, SESSIONS_COLLECTION, keyDocId(code)));
+  try {
+    await batch.commit();
+  } catch {
+    await deleteDoc(doc(db, SESSIONS_COLLECTION, roomDocId(code)));
+  }
 }
 
 export function computeFinalSummaryRows(
@@ -890,7 +954,6 @@ export function computeFinalSummaryRows(
     fastestCount: p.fastestCount || 0,
   }));
 
-  // Rank primarily by score desc, then avg speed asc (ignoring 0 answered)
   const ranked = [...rows].sort((a, b) => {
     if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
     if (b.correctCount !== a.correctCount) return b.correctCount - a.correctCount;

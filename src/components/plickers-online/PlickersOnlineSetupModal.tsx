@@ -27,6 +27,7 @@ interface PlickersOnlineSetupModalProps {
   classes: SchoolClass[];
   teacherId: string;
   teacherName: string;
+  initialExamId?: string;
   onClose: () => void;
   onRoomCreated: (room: PlickersOnlineRoom) => void;
 }
@@ -39,14 +40,23 @@ export const PlickersOnlineSetupModal: React.FC<PlickersOnlineSetupModalProps> =
   classes,
   teacherId,
   teacherName,
+  initialExamId,
   onClose,
   onRoomCreated,
 }) => {
   const usableExams = useMemo(() => exams.filter((e) => !e.isHidden), [exams]);
 
   const [selectedExamId, setSelectedExamId] = useState<string>(
-    usableExams[0]?.id || ''
+    initialExamId || usableExams[0]?.id || ''
   );
+
+  React.useEffect(() => {
+    if (isOpen && initialExamId) {
+      setSelectedExamId(initialExamId);
+    } else if (isOpen && !selectedExamId && usableExams[0]?.id) {
+      setSelectedExamId(usableExams[0].id);
+    }
+  }, [isOpen, initialExamId]);
   const [selectedClassId, setSelectedClassId] = useState<string>(
     classes[0]?.id || 'all_students'
   );
