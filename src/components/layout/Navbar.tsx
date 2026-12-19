@@ -32,12 +32,13 @@ import {
   Presentation,
   QrCode,
   Music,
-  MonitorPlay
+  MonitorPlay,
+  Lock
 } from 'lucide-react';
 import { UserRole } from '../../types';
 import { LoginModal } from '../auth/LoginModal';
 import { ShareDeployModal } from '../common/ShareDeployModal';
-import { getCauHinhVanNghe, getLocalVanNgheConfig } from '../../services/vanngheService';
+import { getCauHinhVanNghe, getLocalVanNgheConfig, subscribeVanNgheConfig } from '../../services/vanngheService';
 import {
   getGradingUtilityConfig,
   getLocalGradingUtilityConfig,
@@ -82,23 +83,18 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
       })
       .catch(() => {});
 
+    const unsubVanNghe = subscribeVanNgheConfig((cfg) => {
+      if (mounted) setVanNgheConfig(cfg);
+    });
+
     const unsubGrading = subscribeGradingUtility((cfg) => {
       if (mounted) setGradingEnabled(cfg.enabled);
     });
 
-    const handleConfigUpdate = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (detail && typeof detail === 'object') {
-        setVanNgheConfig(detail);
-      } else {
-        setVanNgheConfig(getLocalVanNgheConfig());
-      }
-    };
-    window.addEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     return () => {
       mounted = false;
+      unsubVanNghe();
       unsubGrading();
-      window.removeEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     };
   }, []);
 
@@ -580,7 +576,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
             <span>Trang chủ</span>
           </button>
 
-          {profile?.role !== 'student' && (
+          {(activeRole === 'teacher' || activeRole === 'admin') && (
             <>
               <div className="text-[11px] font-bold text-indigo-600 uppercase tracking-wider px-2 pt-2 border-t border-slate-100">
                 Khu vực Giáo viên
@@ -746,12 +742,20 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
           </button>
           <button
             onClick={() => { onTabChange('student-history'); setMobileMenuOpen(false); }}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold ${
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold ${
               currentTab === 'student-history' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
             }`}
           >
-            <Award className="w-4 h-4 text-emerald-500" />
-            <span>Kết quả & Lịch sử</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Award className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span className="truncate">Kết quả &amp; Lịch sử</span>
+            </div>
+            {!gradingEnabled && activeRole === 'student' && (
+              <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400 inline-flex items-center gap-0.5 shrink-0">
+                <Lock className="w-2.5 h-2.5" />
+                TẮT
+              </span>
+            )}
           </button>
 
           {activeRole === 'admin' && (

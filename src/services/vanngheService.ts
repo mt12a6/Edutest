@@ -228,11 +228,30 @@ function saveLocalCauHinh(config: CauHinhVanNghe) {
 /**
  * Lấy cấu hình hội thi văn nghệ
  */
+const CONFIG_COLLECTION = 'examAssignments';
+const CONFIG_DOC_ID = 'cfg_vannghe_config';
+const CONFIG_DOC_KIND = 'system_vannghe_config';
+
 export async function getCauHinhVanNghe(): Promise<CauHinhVanNghe> {
   try {
-    const snap = await getDoc(doc(db, 'vannghe_cauhinh', 'cauhinh_chung'));
+    const snap = await getDoc(doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID));
     if (snap.exists()) {
-      const data = snap.data() as CauHinhVanNghe;
+      const raw = snap.data() as any;
+      const data: CauHinhVanNghe = {
+        ...DEFAULT_CAUHINH,
+        ...(raw.config || raw),
+        id: 'cauhinh_chung',
+      };
+      saveLocalCauHinh(data);
+      return data;
+    }
+  } catch (e) {
+    console.warn('getCauHinhVanNghe examAssignments note:', e);
+  }
+  try {
+    const legacySnap = await getDoc(doc(db, 'vannghe_cauhinh', 'cauhinh_chung'));
+    if (legacySnap.exists()) {
+      const data = legacySnap.data() as CauHinhVanNghe;
       saveLocalCauHinh(data);
       return data;
     }
@@ -251,7 +270,7 @@ export function isVanNgheModuleEnabled(): boolean {
 }
 
 /**
- * Cập nhật cấu hình hội thi
+ * Cập nhật cấu hình hội thi (đồng bộ qua examAssignments để học sinh trên mọi thiết bị đều nhận được)
  */
 export async function updateCauHinhVanNghe(config: Partial<CauHinhVanNghe>): Promise<void> {
   const current = getLocalCauHinh();
@@ -265,10 +284,67 @@ export async function updateCauHinhVanNghe(config: Partial<CauHinhVanNghe>): Pro
     window.dispatchEvent(new CustomEvent('edutest:vannghe_config_updated', { detail: updated }));
   }
   try {
+    await setDoc(
+      doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID),
+      sanitizeForFirestore({
+        kind: CONFIG_DOC_KIND,
+        updatedAt: Date.now(),
+        config: updated,
+      }),
+      { merge: true }
+    );
+  } catch (e) {
+    console.warn('updateCauHinhVanNghe examAssignments note:', e);
+  }
+  try {
     await setDoc(doc(db, 'vannghe_cauhinh', 'cauhinh_chung'), sanitizeForFirestore(updated), { merge: true });
   } catch (e) {
-    console.warn('updateCauHinhVanNghe note:', e);
+    console.warn('updateCauHinhVanNghe legacy note:', e);
   }
+}
+
+export function subscribeVanNgheConfig(onChange: (cfg: CauHinhVanNghe) => void): () => void {
+  const onEvent = (e: Event) => {
+    const detail = (e as CustomEvent)?.detail;
+    if (detail && typeof detail === 'object') {
+      onChange({ ...DEFAULT_CAUHINH, ...detail, id: 'cauhinh_chung' });
+    } else {
+      onChange(getLocalCauHinh());
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('edutest:vannghe_config_updated', onEvent);
+  }
+
+  let unsubFirestore = () => {};
+  try {
+    unsubFirestore = onSnapshot(
+      doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID),
+      (snap) => {
+        if (snap.exists()) {
+          const raw = snap.data() as any;
+          const data: CauHinhVanNghe = {
+            ...DEFAULT_CAUHINH,
+            ...(raw.config || raw),
+            id: 'cauhinh_chung',
+          };
+          saveLocalCauHinh(data);
+          onChange(data);
+        }
+      },
+      (err) => {
+        console.warn('subscribeVanNgheConfig note:', err);
+      }
+    );
+  } catch {}
+
+  return () => {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('edutest:vannghe_config_updated', onEvent);
+    }
+    unsubFirestore();
+  };
 }
 
 /**

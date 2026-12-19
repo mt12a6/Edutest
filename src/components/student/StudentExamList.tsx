@@ -16,7 +16,7 @@ import {
 import { Exam, ExamAttempt, ExamResult, Question } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { getStudentAttempts, getStudentResults, getExamQuestions } from '../../services/db';
-import { getLocalGradingUtilityConfig, subscribeGradingUtility } from '../../services/gradingUtilityService';
+import { getGradingUtilityConfig, getLocalGradingUtilityConfig, subscribeGradingUtility } from '../../services/gradingUtilityService';
 
 interface StudentExamListProps {
   exams: Exam[];
@@ -44,10 +44,19 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
 
   useEffect(() => {
+    let mounted = true;
+    getGradingUtilityConfig()
+      .then((cfg) => {
+        if (mounted) setGradingEnabled(cfg.enabled);
+      })
+      .catch(() => {});
     const unsubscribe = subscribeGradingUtility((state) => {
-      setGradingEnabled(state.enabled);
+      if (mounted) setGradingEnabled(state.enabled);
     });
-    return unsubscribe;
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -317,12 +326,20 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
 
                       {status.type === 'completed' && (
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1 ${
-                          status.result.hasEssayGraded || (status.result.essayScore !== undefined && status.result.essayScore > 0)
+                          !gradingEnabled
+                            ? 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                            : status.result.hasEssayGraded || (status.result.essayScore !== undefined && status.result.essayScore > 0)
                             ? 'bg-purple-100 text-purple-900 border border-purple-300'
                             : 'bg-emerald-100 text-emerald-800'
                         }`}>
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          {exam.showScoreAfterExam !== false 
+                          {!gradingEnabled ? (
+                            <Lock className="w-3 h-3 text-slate-500 dark:text-slate-400" />
+                          ) : (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                          )}
+                          {!gradingEnabled
+                            ? 'Đã nộp (Chấm thi tạm tắt)'
+                            : exam.showScoreAfterExam !== false 
                             ? (status.result.hasEssayGraded || (status.result.essayScore !== undefined && status.result.essayScore > 0)
                                 ? `Điểm: ${status.result.score}/10 (+${status.result.essayScore}đ TL)`
                                 : `Điểm: ${status.result.score}/10`)

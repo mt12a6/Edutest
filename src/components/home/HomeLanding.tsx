@@ -87,7 +87,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   onRefreshExams,
   onDirectStartExam
 }) => {
-  const { user, profile, isTeacher, isAdmin } = useAuth();
+  const { user, profile, activeRole } = useAuth();
 
   // Free trial / exam code input state
   const [examCodeInput, setExamCodeInput] = useState<string>('');
@@ -146,13 +146,8 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
     return () => window.removeEventListener('edutest:homepage_settings_updated', handleSettingsUpdated);
   }, []);
 
-  // Check if current user is an authorized teacher or admin
-  const isPrivilegedStaff = Boolean(
-    isAdmin || 
-    isTeacher || 
-    profile?.role === 'admin' || 
-    profile?.role === 'teacher'
-  );
+  // Check if current active view role is an authorized teacher or admin
+  const isPrivilegedStaff = activeRole === 'admin' || activeRole === 'teacher';
 
   // Determine if user can edit or delete a specific exam
   const canManageExam = (exam: Exam) => {

@@ -62,6 +62,11 @@ import {
   getLocalGradingUtilityConfig,
   subscribeGradingUtility,
 } from './services/gradingUtilityService';
+import {
+  getCauHinhVanNghe,
+  getLocalVanNgheConfig,
+  subscribeVanNgheConfig,
+} from './services/vanngheService';
 
 
 function MainApp() {
@@ -78,6 +83,9 @@ function MainApp() {
   const [gradingEnabled, setGradingEnabled] = useState<boolean>(
     () => getLocalGradingUtilityConfig().enabled
   );
+  const [vanNgheEnabled, setVanNgheEnabled] = useState<boolean>(
+    () => getLocalVanNgheConfig().isEnabled !== false
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -86,12 +94,21 @@ function MainApp() {
         if (mounted) setGradingEnabled(cfg.enabled);
       })
       .catch(() => {});
+    getCauHinhVanNghe()
+      .then((cfg) => {
+        if (mounted) setVanNgheEnabled(cfg.isEnabled !== false);
+      })
+      .catch(() => {});
     const unsub = subscribeGradingUtility((cfg) => {
       if (mounted) setGradingEnabled(cfg.enabled);
+    });
+    const unsubVanNghe = subscribeVanNgheConfig((cfg) => {
+      if (mounted) setVanNgheEnabled(cfg.isEnabled !== false);
     });
     return () => {
       mounted = false;
       unsub();
+      unsubVanNghe();
     };
   }, []);
 
@@ -447,20 +464,46 @@ function MainApp() {
           
           {/* Active Result View Screen */}
           {viewingResultSession ? (
-            <ExamResultView
-              exam={viewingResultSession.exam}
-              result={viewingResultSession.result}
-              questions={viewingResultSession.questions}
-              attempt={viewingResultSession.attempt}
-              onBackToDashboard={() => {
-                setViewingResultSession(null);
-                navigateTo('/', 'home');
-              }}
-              onRetakeExam={(exam, questions) => {
-                setViewingResultSession(null);
-                setLobbyExam({ exam, questions });
-              }}
-            />
+            !gradingEnabled && activeRole === 'student' ? (
+              <div className="max-w-lg mx-auto my-12 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-center space-y-3 shadow-xs">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center mx-auto">
+                  <Lock className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+                </div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Tiện ích chấm thi hiện đang tạm tắt
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Bài làm của bạn đã được ghi nhận. Kết quả chấm điểm và đáp án chi tiết sẽ hiển thị khi giáo viên mở lại tiện ích.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingResultSession(null);
+                      navigateTo('/', 'home');
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600/90 hover:bg-emerald-600 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border dark:border-emerald-500/30 text-white transition-colors cursor-pointer"
+                  >
+                    Về trang chủ
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <ExamResultView
+                exam={viewingResultSession.exam}
+                result={viewingResultSession.result}
+                questions={viewingResultSession.questions}
+                attempt={viewingResultSession.attempt}
+                onBackToDashboard={() => {
+                  setViewingResultSession(null);
+                  navigateTo('/', 'home');
+                }}
+                onRetakeExam={(exam, questions) => {
+                  setViewingResultSession(null);
+                  setLobbyExam({ exam, questions });
+                }}
+              />
+            )
 
           ) : notFoundRoute ? (
             <NotFoundView
@@ -679,7 +722,30 @@ function MainApp() {
           ) : currentTab === 'admin-backup' ? (
             <BackupRestoreManager />
           ) : currentTab === 'vannghe-scoring' ? (
-            <VanNgheScoringManager />
+            !vanNgheEnabled && activeRole === 'student' ? (
+              <div className="max-w-lg mx-auto my-12 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-center space-y-3 shadow-xs">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center mx-auto">
+                  <Lock className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+                </div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Mục chấm điểm văn nghệ hiện đang tạm ẩn
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Ban tổ chức đã tạm ẩn khu vực chấm điểm văn nghệ 20/11. Vui lòng quay lại sau.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/', 'home')}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600/90 hover:bg-emerald-600 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border dark:border-emerald-500/30 text-white transition-colors cursor-pointer"
+                  >
+                    Về trang chủ
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <VanNgheScoringManager />
+            )
           ) : currentTab === 'omr-grading' ? (
             !gradingEnabled && activeRole === 'student' ? (
               <div className="max-w-lg mx-auto my-12 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-center space-y-3 shadow-xs">

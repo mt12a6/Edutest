@@ -23,7 +23,7 @@ import {
   MonitorPlay,
   Lock
 } from 'lucide-react';
-import { getCauHinhVanNghe, getLocalVanNgheConfig } from '../../services/vanngheService';
+import { getCauHinhVanNghe, getLocalVanNgheConfig, subscribeVanNgheConfig } from '../../services/vanngheService';
 import {
   getGradingUtilityConfig,
   getLocalGradingUtilityConfig,
@@ -62,23 +62,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
       })
       .catch(() => {});
 
+    const unsubVanNghe = subscribeVanNgheConfig((cfg) => {
+      if (mounted) setVanNgheConfig(cfg);
+    });
+
     const unsubGrading = subscribeGradingUtility((cfg) => {
       if (mounted) setGradingEnabled(cfg.enabled);
     });
 
-    const handleConfigUpdate = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      if (detail && typeof detail === 'object') {
-        setVanNgheConfig(detail);
-      } else {
-        setVanNgheConfig(getLocalVanNgheConfig());
-      }
-    };
-    window.addEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     return () => {
       mounted = false;
+      unsubVanNghe();
       unsubGrading();
-      window.removeEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     };
   }, []);
 
@@ -359,8 +354,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
             onClick={() => onTabChange('student-history')}
             className={navItemClass('student-history')}
           >
-            <Award className="w-4 h-4 text-emerald-500" />
-            <span>Kết quả & Lịch sử làm bài</span>
+            <Award className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span className="flex-1 flex items-center justify-between gap-2 min-w-0">
+              <span className="truncate">Kết quả &amp; Lịch sử làm bài</span>
+              {!gradingEnabled && !isTeacher && (
+                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400 inline-flex items-center gap-0.5 shrink-0">
+                  <Lock className="w-2.5 h-2.5" />
+                  TẮT
+                </span>
+              )}
+            </span>
           </button>
         </div>
 

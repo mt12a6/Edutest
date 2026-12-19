@@ -14,7 +14,7 @@ import {
 import { Exam, ExamResult, Question } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { getStudentResults, getExamQuestions, getStudentAttempts } from '../../services/db';
-import { getLocalGradingUtilityConfig, subscribeGradingUtility } from '../../services/gradingUtilityService';
+import { getGradingUtilityConfig, getLocalGradingUtilityConfig, subscribeGradingUtility } from '../../services/gradingUtilityService';
 
 interface StudentHistoryProps {
   exams: Exam[];
@@ -29,10 +29,19 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
   const [gradingEnabled, setGradingEnabled] = useState<boolean>(() => getLocalGradingUtilityConfig().enabled);
 
   useEffect(() => {
+    let mounted = true;
+    getGradingUtilityConfig()
+      .then((cfg) => {
+        if (mounted) setGradingEnabled(cfg.enabled);
+      })
+      .catch(() => {});
     const unsubscribe = subscribeGradingUtility((state) => {
-      setGradingEnabled(state.enabled);
+      if (mounted) setGradingEnabled(state.enabled);
     });
-    return unsubscribe;
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -145,8 +154,17 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
             <span className="text-xs font-semibold text-slate-500">Điểm trung bình</span>
             <TrendingUp className="w-4 h-4 text-emerald-500" />
           </div>
-          <p className="text-2xl font-black text-emerald-600">{avg} <span className="text-xs font-normal text-slate-400">/ 10</span></p>
-          <p className="text-[11px] text-slate-500 mt-1">Hiệu suất học tập</p>
+          {gradingEnabled ? (
+            <>
+              <p className="text-2xl font-black text-emerald-600">{avg} <span className="text-xs font-normal text-slate-400">/ 10</span></p>
+              <p className="text-[11px] text-slate-500 mt-1">Hiệu suất học tập</p>
+            </>
+          ) : (
+            <>
+              <p className="text-2xl font-black text-slate-400">—</p>
+              <p className="text-[11px] text-amber-600 dark:text-amber-300 mt-1 font-medium">Tạm khóa chấm thi</p>
+            </>
+          )}
         </div>
 
         <div className="p-5 bg-white rounded-2xl border border-slate-200 shadow-xs">
@@ -154,8 +172,17 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
             <span className="text-xs font-semibold text-slate-500">Tỷ lệ đạt chuẩn</span>
             <CheckCircle2 className="w-4 h-4 text-teal-500" />
           </div>
-          <p className="text-2xl font-black text-slate-900">{passRate}%</p>
-          <p className="text-[11px] text-emerald-600 mt-1 font-semibold">{passCount} bài thi đạt yêu cầu</p>
+          {gradingEnabled ? (
+            <>
+              <p className="text-2xl font-black text-slate-900">{passRate}%</p>
+              <p className="text-[11px] text-emerald-600 mt-1 font-semibold">{passCount} bài thi đạt yêu cầu</p>
+            </>
+          ) : (
+            <>
+              <p className="text-2xl font-black text-slate-400">—</p>
+              <p className="text-[11px] text-amber-600 dark:text-amber-300 mt-1 font-medium">Tạm khóa chấm thi</p>
+            </>
+          )}
         </div>
       </div>
 
@@ -179,7 +206,7 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
                 results.map((res) => {
                   const exam = exams.find(e => e.id === res.examId);
                   const isPassed = res.score >= 5;
-                  const canShowScore = exam?.showScoreAfterExam !== false;
+                  const canShowScore = gradingEnabled && exam?.showScoreAfterExam !== false;
                   return (
                     <tr key={res.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-3.5 px-4 font-semibold text-slate-900">
