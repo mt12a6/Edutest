@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import { splitAnswerSheetAndExam } from './src/utils/examSheetSplitter';
+import { createMultimodalApiRouter } from './server/multimodalRouter';
 
 dotenv.config();
 
@@ -19,6 +20,9 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // In-memory rate limiting map for wrong code attempts: key -> { count: number, lockedUntil: number }
 const accessAttemptsMap = new Map<string, { count: number; lockedUntil: number }>();
+
+// Independent Multimodal Student Recognition API (non-biometric)
+app.use('/api/ai-classroom', createMultimodalApiRouter());
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {

@@ -10,6 +10,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Upload,
+  ScanFace,
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import { useAuth } from '../../context/AuthContext';
@@ -47,6 +48,8 @@ import {
 import { SeatMapManager } from './SeatMapManager';
 import { HandGestureScanner } from './HandGestureScanner';
 import { AIClassroomDashboard } from './AIClassroomDashboard';
+import { MultimodalLivePanel } from './multimodal/MultimodalLivePanel';
+import { DatasetPrivacyPanel } from './multimodal/DatasetPrivacyPanel';
 
 interface AIClassroomHubProps {
   exams: Exam[];
@@ -59,7 +62,7 @@ export const AIClassroomHub: React.FC<AIClassroomHubProps> = ({ exams, classes }
   const teacherId = user?.uid || profile?.id || 'teacher';
   const teacherName = profile?.displayName || profile?.email || user?.email || 'Giáo viên';
 
-  const [subTab, setSubTab] = useState<'live' | 'seats' | 'logs'>('live');
+  const [subTab, setSubTab] = useState<'live' | 'multimodal' | 'seats' | 'dataset' | 'logs'>('live');
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
   const [selectedExamId, setSelectedExamId] = useState<string>(
     exams.find((e) => !e.isHidden)?.id || exams[0]?.id || ''
@@ -365,6 +368,30 @@ export const AIClassroomHub: React.FC<AIClassroomHubProps> = ({ exams, classes }
           </button>
           <button
             type="button"
+            onClick={() => setSubTab('multimodal')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              subTab === 'multimodal'
+                ? 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <ScanFace className="w-3.5 h-3.5" />
+            <span>Đa phương thức</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('dataset')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              subTab === 'dataset'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Dataset &amp; Riêng tư</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab('logs')}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
               subTab === 'logs'
@@ -448,6 +475,39 @@ export const AIClassroomHub: React.FC<AIClassroomHubProps> = ({ exams, classes }
             setActiveStudent(seat);
             setSubTab('live');
           }}
+        />
+      )}
+
+      {subTab === 'multimodal' && (
+        <MultimodalLivePanel
+          session={session}
+          currentQuestion={currentQuestion || null}
+          seats={seats}
+          className={selectedClass?.name || ''}
+          teacherId={teacherId}
+          teacherName={teacherName}
+          onOpenQuestion={async () => {
+            if (!session) return;
+            const next = { ...session, status: 'open' as const, questionOpenedAt: Date.now() };
+            setSession(next);
+            await setSessionStatus(session.id, 'open');
+          }}
+          onCloseQuestion={async () => {
+            if (!session) return;
+            const next = { ...session, status: 'closed' as const, questionClosedAt: Date.now() };
+            setSession(next);
+            await setSessionStatus(session.id, 'closed');
+          }}
+        />
+      )}
+
+      {subTab === 'dataset' && (
+        <DatasetPrivacyPanel
+          classId={selectedClass?.id || ''}
+          sessionId={session?.id}
+          teacherId={teacherId}
+          teacherName={teacherName}
+          role={activeRole === 'admin' ? 'admin' : 'teacher'}
         />
       )}
 

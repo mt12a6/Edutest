@@ -1,0 +1,21 @@
+{
+  "id": "gestures_v1_0_0",
+  "schemaVersion": 2,
+  "kind": "aic_mm_dataset_ver",
+  "version": "gestures-v1.0.0",
+  "name": "AI Classroom Anonymous Hand Gesture Dataset",
+  "total_samples": 12,
+  "class_distribution": {
+    "A": 2,
+    "B": 2,
+    "C": 2,
+    "D": 2,
+    "REJECT_0": 1,
+    "REJECT_5": 1,
+    "REJECT_NOISE": 2
+  },
+  "contains_images": false,
+  "contains_biometrics": false,
+  "created_at": "2026-12-19",
+  "notes": "Normalized 21-point hand landmark vectors only (zero raw images, zero video, zero student PII)."
+}
