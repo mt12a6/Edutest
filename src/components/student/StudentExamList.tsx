@@ -10,11 +10,13 @@ import {
   ArrowRight,
   Sparkles,
   Calendar,
-  Pin
+  Pin,
+  Lock
 } from 'lucide-react';
 import { Exam, ExamAttempt, ExamResult, Question } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { getStudentAttempts, getStudentResults, getExamQuestions } from '../../services/db';
+import { getLocalGradingUtilityConfig, subscribeGradingUtility } from '../../services/gradingUtilityService';
 
 interface StudentExamListProps {
   exams: Exam[];
@@ -35,10 +37,18 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadingExamId, setLoadingExamId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [gradingEnabled, setGradingEnabled] = useState<boolean>(() => getLocalGradingUtilityConfig().enabled);
 
   // Filters
   const [selectedGrade, setSelectedGrade] = useState<string>('all');
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
+
+  useEffect(() => {
+    const unsubscribe = subscribeGradingUtility((state) => {
+      setGradingEnabled(state.enabled);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (!profile) return;
@@ -144,11 +154,15 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
 
 
   const handleActionClick = async (exam: Exam) => {
+    const status = getExamStatus(exam.id);
+    if (status.type === 'completed' && !gradingEnabled) {
+      setErrorMessage('Tiện ích chấm thi hiện đang tạm tắt.');
+      return;
+    }
     setLoadingExamId(exam.id);
     setErrorMessage(null);
     try {
       const qList = await getExamQuestions(exam.id);
-      const status = getExamStatus(exam.id);
 
       if (status.type === 'completed' && status.result) {
         const matchedAttempt = attempts.find(a => a.id === status.result.attemptId);
@@ -190,8 +204,22 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
         </div>
       </div>
 
+      {!gradingEnabled && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 dark:bg-amber-950/40 dark:border-amber-500/30 flex items-start gap-3">
+          <Lock className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+              Tiện ích chấm thi hiện đang tạm tắt
+            </p>
+            <p className="text-[11px] text-amber-800/80 dark:text-slate-300 mt-0.5">
+              Bạn vẫn có thể làm bài thi bình thường. Chức năng xem lại bài chấm và đáp án đang tạm khóa cho đến khi giáo viên mở lại.
+            </p>
+          </div>
+        </div>
+      )}
+
       {errorMessage && (
-        <div className="p-4 bg-rose-50 border-2 border-rose-300 text-rose-800 rounded-2xl text-xs font-bold">
+        <div className="p-4 bg-rose-50 border-2 border-rose-300 text-rose-800 dark:bg-rose-950/60 dark:border-rose-500/40 dark:text-rose-200 rounded-2xl text-xs font-bold">
           {errorMessage}
         </div>
       )}
@@ -335,14 +363,24 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
                   {/* Card Bottom Button */}
                   <div className="p-3 bg-slate-50 border-t border-slate-100">
                     {status.type === 'completed' ? (
-                      <button
-                        onClick={() => handleActionClick(exam)}
-                        disabled={isLoadingThis}
-                        className="w-full py-2 px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                      >
-                        <Eye className="w-3.5 h-3.5 text-indigo-600" />
-                        <span>{isLoadingThis ? 'Đang mở...' : exam.showAnswersAfterExam !== false ? 'Xem lại bài làm & Lời giải' : 'Xem lại bài làm đã nộp'}</span>
-                      </button>
+                      gradingEnabled ? (
+                        <button
+                          onClick={() => handleActionClick(exam)}
+                          disabled={isLoadingThis}
+                          className="w-full py-2 px-3 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 dark:bg-slate-800 dark:border-slate-700 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>{isLoadingThis ? 'Đang mở...' : exam.showAnswersAfterExam !== false ? 'Xem lại bài làm & Lời giải' : 'Xem lại bài làm đã nộp'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          disabled
+                          className="w-full py-2 px-3 rounded-xl bg-slate-100 border border-slate-200 dark:bg-slate-800/70 dark:border-slate-700 text-slate-500 dark:text-slate-400 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-not-allowed"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Tiện ích chấm thi tạm tắt</span>
+                        </button>
+                      )
                     ) : status.type === 'in_progress' ? (
                       <button
                         onClick={() => handleActionClick(exam)}

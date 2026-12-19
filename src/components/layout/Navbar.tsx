@@ -38,6 +38,11 @@ import { UserRole } from '../../types';
 import { LoginModal } from '../auth/LoginModal';
 import { ShareDeployModal } from '../common/ShareDeployModal';
 import { getCauHinhVanNghe, getLocalVanNgheConfig } from '../../services/vanngheService';
+import {
+  getGradingUtilityConfig,
+  getLocalGradingUtilityConfig,
+  subscribeGradingUtility,
+} from '../../services/gradingUtilityService';
 
 interface NavbarProps {
   currentTab: string;
@@ -51,6 +56,9 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
   const [showShareModal, setShowShareModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [vanNgheConfig, setVanNgheConfig] = useState(() => getLocalVanNgheConfig());
+  const [gradingEnabled, setGradingEnabled] = useState<boolean>(
+    () => getLocalGradingUtilityConfig().enabled
+  );
   const vanNgheEnabled = vanNgheConfig.isEnabled !== false;
   const vanNgheMenuLabel = vanNgheConfig.menuLabel || 'Chấm Thi Văn Nghệ 20/11';
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -68,6 +76,16 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
       })
       .catch(() => {});
 
+    getGradingUtilityConfig()
+      .then((cfg) => {
+        if (mounted) setGradingEnabled(cfg.enabled);
+      })
+      .catch(() => {});
+
+    const unsubGrading = subscribeGradingUtility((cfg) => {
+      if (mounted) setGradingEnabled(cfg.enabled);
+    });
+
     const handleConfigUpdate = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
       if (detail && typeof detail === 'object') {
@@ -79,6 +97,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
     window.addEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     return () => {
       mounted = false;
+      unsubGrading();
       window.removeEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     };
   }, []);
@@ -607,15 +626,25 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
               </button>
               <button
                 onClick={() => { onTabChange('omr-grading'); setMobileMenuOpen(false); }}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold ${
-                  currentTab === 'omr-grading' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold border ${
+                  currentTab === 'omr-grading'
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                    : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
                 <div className="flex items-center gap-2.5">
-                  <Camera className="w-4 h-4 text-emerald-500" />
+                  <Camera className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
                   <span>Phiếu &amp; Chấm OMR (Camera)</span>
                 </div>
-                <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700">A4</span>
+                {gradingEnabled ? (
+                  <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                    A4
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                    TẮT
+                  </span>
+                )}
               </button>
 
               <div className="text-[11px] font-bold text-amber-600 uppercase tracking-wider px-2 pt-2 border-t border-slate-100 flex items-center justify-between">
@@ -692,17 +721,19 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
           </div>
           <button
             onClick={() => { onTabChange('plickers-online'); setMobileMenuOpen(false); }}
-            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold ${
-              currentTab === 'plickers-online' ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-800 hover:bg-blue-100'
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold border ${
+              currentTab === 'plickers-online'
+                ? 'bg-blue-600/15 text-blue-700 border-blue-300 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30'
+                : 'bg-blue-50/70 text-blue-800 border-blue-200/70 hover:bg-blue-100 dark:bg-slate-800/70 dark:text-blue-300 dark:border-slate-700 dark:hover:bg-blue-500/15'
             }`}
           >
             <div className="flex items-center gap-2.5">
-              <MonitorPlay className={`w-4 h-4 ${currentTab === 'plickers-online' ? 'text-white' : 'text-blue-600'}`} />
+              <MonitorPlay className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               <span>Plickers Online (Máy tính)</span>
             </div>
-            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-              currentTab === 'plickers-online' ? 'bg-white/20 text-white' : 'bg-blue-600 text-white'
-            }`}>PC</span>
+            <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-200">
+              PC
+            </span>
           </button>
           <button
             onClick={() => { onTabChange('student-exams'); setMobileMenuOpen(false); }}

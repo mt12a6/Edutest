@@ -57,6 +57,11 @@ import {
 } from './services/db';
 
 import { AlertTriangle, Lock, ShieldAlert } from 'lucide-react';
+import {
+  getGradingUtilityConfig,
+  getLocalGradingUtilityConfig,
+  subscribeGradingUtility,
+} from './services/gradingUtilityService';
 
 
 function MainApp() {
@@ -70,6 +75,25 @@ function MainApp() {
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [isDataLoading, setIsDataLoading] = useState<boolean>(true);
+  const [gradingEnabled, setGradingEnabled] = useState<boolean>(
+    () => getLocalGradingUtilityConfig().enabled
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    getGradingUtilityConfig()
+      .then((cfg) => {
+        if (mounted) setGradingEnabled(cfg.enabled);
+      })
+      .catch(() => {});
+    const unsub = subscribeGradingUtility((cfg) => {
+      if (mounted) setGradingEnabled(cfg.enabled);
+    });
+    return () => {
+      mounted = false;
+      unsub();
+    };
+  }, []);
 
   // Modals and Active Workflows
   const [showWordUpload, setShowWordUpload] = useState<boolean>(false);
@@ -657,13 +681,36 @@ function MainApp() {
           ) : currentTab === 'vannghe-scoring' ? (
             <VanNgheScoringManager />
           ) : currentTab === 'omr-grading' ? (
-            <OMRModuleManager
-              exams={exams}
-              classes={classes}
-              initialExam={omrInitialTarget?.exam || null}
-              initialSubTab={omrInitialTarget?.subTab || 'scan'}
-              onGradedSuccess={reloadData}
-            />
+            !gradingEnabled && activeRole === 'student' ? (
+              <div className="max-w-lg mx-auto my-12 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-center space-y-3 shadow-xs">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center mx-auto">
+                  <Lock className="w-5 h-5 text-slate-500 dark:text-slate-400" />
+                </div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Tiện ích chấm thi hiện đang tạm tắt
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Giáo viên đã tạm khóa khu vực Chấm thi (OMR &amp; Tự luận). Vui lòng quay lại khi tiện ích được mở.
+                </p>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/', 'home')}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600/90 hover:bg-emerald-600 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border dark:border-emerald-500/30 text-white transition-colors cursor-pointer"
+                  >
+                    Về trang chủ
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <OMRModuleManager
+                exams={exams}
+                classes={classes}
+                initialExam={omrInitialTarget?.exam || null}
+                initialSubTab={omrInitialTarget?.subTab || 'scan'}
+                onGradedSuccess={reloadData}
+              />
+            )
           ) : (
             <HomeLanding
               exams={exams}

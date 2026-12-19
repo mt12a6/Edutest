@@ -8,11 +8,13 @@ import {
   Search, 
   BookOpen, 
   TrendingUp,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Lock
 } from 'lucide-react';
 import { Exam, ExamResult, Question } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { getStudentResults, getExamQuestions, getStudentAttempts } from '../../services/db';
+import { getLocalGradingUtilityConfig, subscribeGradingUtility } from '../../services/gradingUtilityService';
 
 interface StudentHistoryProps {
   exams: Exam[];
@@ -24,6 +26,14 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
   const [results, setResults] = useState<ExamResult[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [gradingEnabled, setGradingEnabled] = useState<boolean>(() => getLocalGradingUtilityConfig().enabled);
+
+  useEffect(() => {
+    const unsubscribe = subscribeGradingUtility((state) => {
+      setGradingEnabled(state.enabled);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (!profile) return;
@@ -67,6 +77,11 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const handleReview = async (res: ExamResult) => {
+    if (!gradingEnabled) {
+      setToastMessage('Tiện ích chấm thi hiện đang tạm tắt.');
+      setTimeout(() => setToastMessage(null), 3000);
+      return;
+    }
     const exam = exams.find(e => e.id === res.examId);
     if (!exam) {
       setToastMessage('Không tìm thấy thông tin đề thi này trong hệ thống.');
@@ -94,8 +109,22 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
         </p>
       </div>
 
+      {!gradingEnabled && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 dark:bg-amber-950/40 dark:border-amber-500/30 flex items-start gap-3">
+          <Lock className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
+              Tiện ích chấm thi hiện đang tạm tắt
+            </p>
+            <p className="text-[11px] text-amber-800/80 dark:text-slate-300 mt-0.5">
+              Giáo viên đang tạm khóa tiện ích chấm thi. Chức năng xem lại chi tiết bài chấm sẽ mở lại khi tiện ích được bật.
+            </p>
+          </div>
+        </div>
+      )}
+
       {toastMessage && (
-        <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs font-semibold animate-in fade-in">
+        <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 dark:bg-amber-950/50 dark:border-amber-500/30 dark:text-amber-200 rounded-xl text-xs font-semibold animate-in fade-in">
           {toastMessage}
         </div>
       )}
@@ -202,13 +231,23 @@ export const StudentHistory: React.FC<StudentHistoryProps> = ({ exams, onViewRes
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={() => handleReview(res)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-indigo-600" />
-                          <span>Xem lại</span>
-                        </button>
+                        {gradingEnabled ? (
+                          <button
+                            onClick={() => handleReview(res)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[11px] cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                            <span>Xem lại</span>
+                          </button>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 font-semibold text-[11px] border border-slate-200 dark:border-slate-700 cursor-not-allowed"
+                            title="Tiện ích chấm thi hiện đang tạm tắt"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Tạm tắt</span>
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

@@ -49,7 +49,9 @@ import {
   FileCode,
   Layers,
   Building2,
-  MonitorPlay
+  MonitorPlay,
+  ChevronDown,
+  Lock
 } from 'lucide-react';
 import { Exam, Question, SchoolClass, Subject, ExamDisplayMode, HomepageSettings, DEFAULT_HOMEPAGE_SETTINGS } from '../../types';
 import { 
@@ -95,6 +97,12 @@ import { PlickersOnlineTeacherControl } from '../plickers-online/PlickersOnlineT
 import { TexExamUploadModal } from './TexExamUploadModal';
 import { WordExportModal } from './WordExportModal';
 import { PowerPointExportModal } from './PowerPointExportModal';
+import {
+  getGradingUtilityConfig,
+  getLocalGradingUtilityConfig,
+  setGradingUtilityEnabled,
+  subscribeGradingUtility,
+} from '../../services/gradingUtilityService';
 
 interface ExamManagerProps {
   exams: Exam[];
@@ -113,54 +121,54 @@ export const getSubjectMeta = (subjectName?: string) => {
   const s = (subjectName || '').toLowerCase();
   if (s.includes('toán')) {
     return {
-      icon: <Calculator className="w-4 h-4 text-teal-600" />,
-      boxClass: 'bg-teal-50 border-teal-200/90 text-teal-700',
-      badgeClass: 'bg-teal-50 text-teal-700 border-teal-200',
-      hoverBorder: 'hover:border-teal-300',
+      icon: <Calculator className="w-4 h-4 text-teal-600 dark:text-teal-300" />,
+      boxClass: 'bg-teal-50 border-teal-200/90 text-teal-700 dark:bg-teal-500/10 dark:border-teal-500/25 dark:text-teal-300',
+      badgeClass: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-500/10 dark:text-teal-300 dark:border-teal-500/25',
+      hoverBorder: 'hover:border-teal-300 dark:hover:border-teal-500/40',
       name: 'Toán học'
     };
   }
   if (s.includes('tin')) {
     return {
-      icon: <Laptop className="w-4 h-4 text-blue-600" />,
-      boxClass: 'bg-blue-50 border-blue-200/90 text-blue-700',
-      badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
-      hoverBorder: 'hover:border-blue-300',
+      icon: <Laptop className="w-4 h-4 text-blue-600 dark:text-blue-300" />,
+      boxClass: 'bg-blue-50 border-blue-200/90 text-blue-700 dark:bg-blue-500/10 dark:border-blue-500/25 dark:text-blue-300',
+      badgeClass: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/25',
+      hoverBorder: 'hover:border-blue-300 dark:hover:border-blue-500/40',
       name: 'Tin học'
     };
   }
   if (s.includes('lí') || s.includes('vật lý') || s.includes('vật lí')) {
     return {
-      icon: <Atom className="w-4 h-4 text-indigo-600" />,
-      boxClass: 'bg-indigo-50 border-indigo-200/90 text-indigo-700',
-      badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-      hoverBorder: 'hover:border-indigo-300',
+      icon: <Atom className="w-4 h-4 text-indigo-600 dark:text-indigo-300" />,
+      boxClass: 'bg-indigo-50 border-indigo-200/90 text-indigo-700 dark:bg-indigo-500/10 dark:border-indigo-500/25 dark:text-indigo-300',
+      badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-500/25',
+      hoverBorder: 'hover:border-indigo-300 dark:hover:border-indigo-500/40',
       name: 'Vật lý'
     };
   }
   if (s.includes('hóa')) {
     return {
-      icon: <FlaskConical className="w-4 h-4 text-purple-600" />,
-      boxClass: 'bg-purple-50 border-purple-200/90 text-purple-700',
-      badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
-      hoverBorder: 'hover:border-purple-300',
+      icon: <FlaskConical className="w-4 h-4 text-purple-600 dark:text-purple-300" />,
+      boxClass: 'bg-purple-50 border-purple-200/90 text-purple-700 dark:bg-purple-500/10 dark:border-purple-500/25 dark:text-purple-300',
+      badgeClass: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/10 dark:text-purple-300 dark:border-purple-500/25',
+      hoverBorder: 'hover:border-purple-300 dark:hover:border-purple-500/40',
       name: 'Hóa học'
     };
   }
   if (s.includes('anh') || s.includes('ngoại ngữ')) {
     return {
-      icon: <Languages className="w-4 h-4 text-emerald-600" />,
-      boxClass: 'bg-emerald-50 border-emerald-200/90 text-emerald-700',
-      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      hoverBorder: 'hover:border-emerald-300',
+      icon: <Languages className="w-4 h-4 text-emerald-600 dark:text-emerald-300" />,
+      boxClass: 'bg-emerald-50 border-emerald-200/90 text-emerald-700 dark:bg-emerald-500/10 dark:border-emerald-500/25 dark:text-emerald-300',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
+      hoverBorder: 'hover:border-emerald-300 dark:hover:border-emerald-500/40',
       name: 'Tiếng Anh'
     };
   }
   return {
-    icon: <BookOpen className="w-4 h-4 text-slate-600" />,
-    boxClass: 'bg-slate-50 border-slate-200 text-slate-700',
-    badgeClass: 'bg-slate-50 text-slate-700 border-slate-200',
-    hoverBorder: 'hover:border-slate-300',
+    icon: <BookOpen className="w-4 h-4 text-slate-600 dark:text-slate-300" />,
+    boxClass: 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-800/80 dark:border-slate-700 dark:text-slate-300',
+    badgeClass: 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+    hoverBorder: 'hover:border-slate-300 dark:hover:border-slate-600',
     name: subjectName || 'Chung'
   };
 };
@@ -257,26 +265,49 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
 
   // Menu Dropdown ID state (to ensure only 1 menu is open at a time)
   const [activeMenuExamId, setActiveMenuExamId] = useState<string | null>(null);
+  const [activeGradingMenuExamId, setActiveGradingMenuExamId] = useState<string | null>(null);
+  const [gradingEnabled, setGradingEnabled] = useState<boolean>(
+    () => getLocalGradingUtilityConfig().enabled
+  );
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     getHomepageSettings().then(setHomepageSettings).catch(() => {});
+    getGradingUtilityConfig()
+      .then((cfg) => setGradingEnabled(cfg.enabled))
+      .catch(() => {});
+    return subscribeGradingUtility((cfg) => setGradingEnabled(cfg.enabled));
   }, []);
+
+  const handleToggleGradingUtility = async () => {
+    const next = !gradingEnabled;
+    setGradingEnabled(next);
+    await setGradingUtilityEnabled(
+      next,
+      profile?.displayName || profile?.email || user?.email || 'teacher'
+    );
+    showSuccess(
+      next
+        ? 'Đã BẬT tiện ích Chấm thi (hiển thị bình thường trên trang học sinh).'
+        : 'Đã TẮT tiện ích Chấm thi (đã khóa/ẩn trên trang học sinh).'
+    );
+  };
 
   // Close active dropdown menu when clicking outside
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setActiveMenuExamId(null);
+        setActiveGradingMenuExamId(null);
       }
     };
-    if (activeMenuExamId) {
+    if (activeMenuExamId || activeGradingMenuExamId) {
       document.addEventListener('mousedown', handleOutsideClick);
     }
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
     };
-  }, [activeMenuExamId]);
+  }, [activeMenuExamId, activeGradingMenuExamId]);
 
   const handleOpenSecurityModal = (exam: Exam) => {
     setActiveMenuExamId(null);
@@ -624,9 +655,10 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            setActiveGradingMenuExamId(null);
             setActiveMenuExamId(isMenuOpen ? null : exam.id);
           }}
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           title="Tùy chọn khác (In đề, Xuất Word, PPTX, QR Plickers, OMR, Bảo mật...)"
           aria-label="Tùy chọn khác"
         >
@@ -634,9 +666,9 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
         </button>
 
         {isMenuOpen && (
-          <div className="absolute right-0 top-full mt-1 w-64 bg-white rounded-2xl shadow-xl border border-slate-200 py-2 z-40 animate-in fade-in zoom-in-95 duration-100 text-xs divide-y divide-slate-100">
+          <div className="absolute right-0 top-full mt-1 w-64 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 py-2 z-40 animate-in fade-in zoom-in-95 duration-100 text-xs divide-y divide-slate-100 dark:divide-slate-800">
             {/* Nhóm 0: Chấm tự luận, Xem bài làm & Xem điểm thi trực tiếp (Ưu tiên cao nhất) */}
-            <div className="py-1 bg-slate-50/70 rounded-t-xl">
+            <div className="py-1 bg-slate-50/70 dark:bg-slate-800/40 rounded-t-xl">
               <button
                 type="button"
                 onClick={() => { setActiveMenuExamId(null); onViewResults(exam, 'students'); }}
@@ -923,38 +955,38 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
   return (
     <div className="space-y-5 animate-in fade-in duration-200" ref={menuContainerRef}>
       
-      {/* Toast Alert */}
+      {/* Toast Alert (Soft Dark Mode friendly) */}
       {actionSuccess && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2 shadow-xs animate-in slide-in-from-top-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          <span className="font-medium">{actionSuccess}</span>
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 dark:bg-emerald-950/70 dark:border-emerald-500/30 dark:text-emerald-200 rounded-xl text-xs flex items-center gap-2.5 shadow-xs animate-in slide-in-from-top-2">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span className="font-medium leading-relaxed">{actionSuccess}</span>
         </div>
       )}
 
       {actionError && (
-        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2 shadow-xs animate-in slide-in-from-top-2">
-          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          <span className="font-medium">{actionError}</span>
+        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 dark:bg-rose-950/70 dark:border-rose-500/30 dark:text-rose-200 rounded-xl text-xs flex items-center gap-2.5 shadow-xs animate-in slide-in-from-top-2">
+          <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+          <span className="font-medium leading-relaxed">{actionError}</span>
         </div>
       )}
 
-      {/* Post-creation 3-in-1 Quick Workflow Banner (Đề thi -> Tạo phiếu OMR -> Chấm OMR) */}
+      {/* Post-creation 3-in-1 Quick Workflow Banner (Soft Dark Mode) */}
       {(() => {
         const recentExam =
           recentlyCreatedTexExam ||
           (recentlyCreatedExamId ? exams.find((e) => e.id === recentlyCreatedExamId) || null : null);
         if (!recentExam) return null;
         return (
-          <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-emerald-50 via-sky-50 to-indigo-50 border border-emerald-200 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-5 h-5" />
+          <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50 via-sky-50 to-indigo-50 dark:from-emerald-950/70 dark:via-slate-900/90 dark:to-slate-900/90 border border-emerald-200 dark:border-emerald-500/30 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600/90 dark:bg-emerald-500/15 dark:border dark:border-emerald-500/30 text-white dark:text-emerald-300 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-4 h-4" />
               </div>
-              <div className="space-y-0.5">
-                <h4 className="text-sm font-extrabold text-slate-900">
+              <div className="space-y-0.5 min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-emerald-200 break-words leading-snug">
                   Đã tạo đề thi &ldquo;{recentExam.title}&rdquo; ({recentExam.questionCount || 0} câu)
                 </h4>
-                <p className="text-xs text-slate-600">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
                   Bạn có thể tạo phiếu chấm trắc nghiệm A4 và mở camera chấm thi OMR ngay cho đề này:
                 </p>
               </div>
@@ -964,7 +996,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setOmrScannerSession({ exam: recentExam, tab: 'print' })}
-                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-200 dark:border dark:border-sky-500/30 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Tạo phiếu OMR (A4)</span>
@@ -972,7 +1004,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setOmrScannerSession({ exam: recentExam, tab: 'scan' })}
-                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-200 dark:border dark:border-emerald-500/30 text-white text-xs font-semibold flex items-center gap-1.5 shadow-2xs cursor-pointer transition-colors"
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span>Chấm thi OMR ngay</span>
@@ -983,7 +1015,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                   setRecentlyCreatedTexExam(null);
                   if (onDismissRecentlyCreatedExam) onDismissRecentlyCreatedExam();
                 }}
-                className="p-2 rounded-xl text-slate-500 hover:bg-white/70 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-white/70 dark:hover:bg-slate-800/80 cursor-pointer transition-colors"
                 title="Đóng thông báo"
               >
                 <X className="w-4 h-4" />
@@ -994,8 +1026,8 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
       })()}
 
       {/* 1. Header Toolbar (Gọn gàng, chuẩn SaaS) */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
+        <div className="min-w-0">
           <h2 className="text-lg sm:text-xl font-black text-slate-900 leading-tight">
             Quản lý Ngân hàng Đề thi &amp; Kỳ thi
           </h2>
@@ -1005,6 +1037,42 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {/* Dedicated Chấm thi Utility Toggle Switch */}
+          <div
+            className={`inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl border text-xs transition-colors ${
+              gradingEnabled
+                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-800 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-200'
+                : 'bg-slate-100 border-slate-200 text-slate-600 dark:bg-slate-800/80 dark:border-slate-700 dark:text-slate-300'
+            }`}
+            title="Bật/tắt tiện ích Chấm thi (OMR & Tự luận) đồng bộ với giao diện Học sinh"
+          >
+            <span className="font-semibold inline-flex items-center gap-1 whitespace-nowrap">
+              {gradingEnabled ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              )}
+              <span>Chấm thi</span>
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={gradingEnabled}
+              aria-label="Bật hoặc tắt tiện ích Chấm thi"
+              onClick={handleToggleGradingUtility}
+              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                gradingEnabled
+                  ? 'bg-emerald-600/90 border-emerald-500/50 dark:bg-emerald-500/45 dark:border-emerald-400/50'
+                  : 'bg-slate-300 border-slate-300 dark:bg-slate-700 dark:border-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 rounded-full bg-white dark:bg-slate-100 shadow-xs transition-transform ${
+                  gradingEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => setShowPinConfigModal(true)}
@@ -1253,252 +1321,289 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
             const meta = getSubjectMeta(exam.subjectName);
             const routePath = `/bai-thi/${exam.slug || exam.id}`;
 
+            const isGradingMenuOpen = activeGradingMenuExamId === exam.id;
+
             return (
               <div
                 key={exam.id}
-                className={`group bg-white hover:bg-slate-50/70 rounded-2xl border transition-all px-4 py-3.5 shadow-2xs hover:shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 ${
+                className={`group bg-white hover:bg-slate-50/70 dark:hover:bg-slate-800/40 rounded-2xl border transition-all px-4 py-3.5 shadow-2xs hover:shadow-xs space-y-2.5 ${
                   exam.isHidden
-                    ? 'opacity-60 border-dashed border-slate-300'
-                    : `border-slate-200/90 ${meta.hoverBorder}`
+                    ? 'opacity-60 border-dashed border-slate-300 dark:border-slate-700'
+                    : `border-slate-200/90 dark:border-slate-800 ${meta.hoverBorder}`
                 }`}
               >
-                {/* Left: Subject Icon + Title + Structured Metadata */}
-                <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
+                {/* Row 1: Compact Icon + Full Exam Title + Status Badges */}
+                <div className="flex items-start gap-3">
                   <div
-                    className={`w-10 h-10 rounded-xl ${meta.boxClass} flex items-center justify-center shrink-0 border shadow-2xs group-hover:scale-105 transition-transform`}
+                    className={`w-9 h-9 rounded-lg ${meta.boxClass} flex items-center justify-center shrink-0 border mt-0.5`}
                   >
                     {meta.icon}
                   </div>
 
-                  <div className="min-w-0 flex-1 space-y-1">
-                    {/* Row 1: Title + Clean Status Controls */}
-                    <div className="flex items-center gap-2.5 flex-wrap">
-                      <h3
-                        onClick={() => setPreviewExam(exam)}
-                        className="text-sm sm:text-[15px] font-bold text-slate-900 truncate hover:text-teal-700 cursor-pointer transition-colors max-w-full sm:max-w-lg"
-                        title={exam.title}
+                  <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <h3
+                      onClick={() => setPreviewExam(exam)}
+                      className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-slate-100 hover:text-teal-700 dark:hover:text-emerald-300 cursor-pointer transition-colors break-words leading-snug flex-1 min-w-0"
+                      title={exam.title}
+                    >
+                      {exam.title}
+                    </h3>
+
+                    <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePublish(exam)}
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                          exam.isPublished
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                        title={
+                          exam.isPublished
+                            ? 'Đang mở thi. Bấm để đóng.'
+                            : 'Đang đóng/nháp. Bấm để mở.'
+                        }
                       >
-                        {exam.title}
-                      </h3>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePublish(exam)}
-                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
-                            exam.isPublished
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                              : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            exam.isPublished ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-slate-400'
                           }`}
-                          title={
-                            exam.isPublished
-                              ? 'Đang mở thi. Bấm để đóng.'
-                              : 'Đang đóng/nháp. Bấm để mở.'
-                          }
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              exam.isPublished ? 'bg-emerald-500' : 'bg-slate-400'
-                            }`}
-                          />
-                          <span>{exam.isPublished ? 'Đang mở' : 'Bản nháp'}</span>
-                        </button>
+                        />
+                        <span>{exam.isPublished ? 'Đang mở' : 'Bản nháp'}</span>
+                      </button>
 
-                        <button
-                          type="button"
-                          onClick={() => handleToggleShowScore(exam)}
-                          className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
-                            exam.showScoreAfterExam !== false
-                              ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100'
-                              : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
-                          }`}
-                          title={
-                            exam.showScoreAfterExam !== false
-                              ? 'Xem điểm trực tiếp đang BẬT. Học sinh xem điểm ngay sau khi nộp bài. Bấm để tắt.'
-                              : 'Xem điểm trực tiếp đang TẮT (bảo mật điểm). Bấm để bật.'
-                          }
-                        >
-                          {exam.showScoreAfterExam !== false ? (
-                            <Eye className="w-3 h-3 text-emerald-600" />
-                          ) : (
-                            <EyeOff className="w-3 h-3 text-amber-600" />
-                          )}
-                          <span>
-                            {exam.showScoreAfterExam !== false ? 'Xem điểm' : 'Bảo mật'}
-                          </span>
-                        </button>
-
-                        {exam.examCode && (
-                          <span className="text-[11px] font-mono font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded-md whitespace-nowrap">
-                            Mã {exam.examCode}
-                          </span>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleShowScore(exam)}
+                        className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                          exam.showScoreAfterExam !== false
+                            ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25'
+                            : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25'
+                        }`}
+                        title={
+                          exam.showScoreAfterExam !== false
+                            ? 'Xem điểm trực tiếp đang BẬT. Học sinh xem điểm ngay sau khi nộp bài. Bấm để tắt.'
+                            : 'Xem điểm trực tiếp đang TẮT (bảo mật điểm). Bấm để bật.'
+                        }
+                      >
+                        {exam.showScoreAfterExam !== false ? (
+                          <Eye className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <EyeOff className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                         )}
+                        <span>
+                          {exam.showScoreAfterExam !== false ? 'Xem điểm' : 'Bảo mật'}
+                        </span>
+                      </button>
 
-                        {isShuffled && (
-                          <span
-                            className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                            title="Đề thi có bật trộn câu hỏi / đáp án"
-                          >
-                            <Shuffle className="w-3 h-3 text-indigo-600" />
-                            <span>Trộn đề</span>
-                          </span>
-                        )}
-
-                        {exam.isPinned && (
-                          <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 whitespace-nowrap">
-                            <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
-                            <span>Ghim</span>
-                          </span>
-                        )}
-
-                        {exam.isTrial && (
-                          <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 whitespace-nowrap">
-                            <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
-                            <span>Thi thử</span>
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Row 2: Clean Metadata + Compact Quick Link Controls */}
-                    <div className="flex items-center gap-2 text-xs text-slate-500 flex-wrap tabular-nums">
-                      <span className="font-semibold text-slate-700">{meta.name}</span>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="font-medium text-slate-600">Khối {exam.grade || '?'}</span>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-slate-400" />
-                        <span>{exam.durationMinutes} phút</span>
-                      </span>
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <BookOpen className="w-3 h-3 text-slate-400" />
-                        <span>{exam.questionCount || 0} câu</span>
-                      </span>
-                      {exam.classIds && exam.classIds.length > 0 && (
-                        <>
-                          <span aria-hidden="true" className="text-slate-300">
-                            ·
-                          </span>
-                          <span className="text-slate-500 truncate max-w-[140px]">
-                            Lớp {exam.classIds.join(', ')}
-                          </span>
-                        </>
+                      {exam.examCode && (
+                        <span className="text-[11px] font-mono font-semibold text-rose-700 bg-rose-50 border border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/25 px-1.5 py-0.5 rounded-md whitespace-nowrap">
+                          Mã {exam.examCode}
+                        </span>
                       )}
 
-                      <span aria-hidden="true" className="text-slate-300">
-                        ·
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewExam(exam)}
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer whitespace-nowrap"
-                          title={`Xem đề thi (${routePath})`}
+                      {isShuffled && (
+                        <span
+                          className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-500/25 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                          title="Đề thi có bật trộn câu hỏi / đáp án"
                         >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>Mở bài thi</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            const url = getDynamicRouteUrl('bai-thi', exam.slug || exam.id);
-                            const ok = await copyToClipboard(url);
-                            if (ok) {
-                              showSuccess(`Đã sao chép liên kết: ${routePath}`);
-                            }
-                          }}
-                          className="p-1 rounded-md text-slate-500 hover:text-teal-700 hover:bg-teal-50 border border-transparent hover:border-teal-200 cursor-pointer transition-colors"
-                          title={`Sao chép liên kết bài thi (${routePath})`}
-                          aria-label="Sao chép liên kết bài thi"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
-                      </span>
+                          <Shuffle className="w-3 h-3 text-indigo-600 dark:text-indigo-400" />
+                          <span>Trộn đề</span>
+                        </span>
+                      )}
+
+                      {exam.isPinned && (
+                        <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 whitespace-nowrap">
+                          <Pin className="w-3 h-3 text-amber-500 fill-amber-500" />
+                          <span>Ghim</span>
+                        </span>
+                      )}
+
+                      {exam.isTrial && (
+                        <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25 px-1.5 py-0.5 rounded-md inline-flex items-center gap-1 whitespace-nowrap">
+                          <Star className="w-3 h-3 text-amber-500 fill-amber-500" />
+                          <span>Thi thử</span>
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Right: Single-line Action Bar */}
-                <div className="flex items-center gap-1.5 justify-end shrink-0 pt-2.5 xl:pt-0 border-t xl:border-t-0 border-slate-100 flex-wrap sm:flex-nowrap">
-                  <button
-                    type="button"
-                    onClick={() => setOmrScannerSession({ exam, tab: 'print' })}
-                    className="h-9 px-2.5 rounded-xl text-xs font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0 whitespace-nowrap"
-                    title="Tạo & In phiếu trả lời trắc nghiệm OMR khổ A4 theo đúng đề thi này"
-                  >
-                    <Printer className="w-3.5 h-3.5 text-sky-600" />
-                    <span>Phiếu OMR</span>
-                  </button>
+                {/* Row 2: Left Metadata + Right Compact Action Buttons with Dropdown */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-2.5 pl-0 sm:pl-12">
+                  {/* Left: Concise Metadata */}
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 flex-wrap tabular-nums min-w-0">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">{meta.name}</span>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <span className="font-medium text-slate-600 dark:text-slate-300">Khối {exam.grade || '?'}</span>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-slate-400" />
+                      <span>{exam.durationMinutes} phút</span>
+                    </span>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <BookOpen className="w-3 h-3 text-slate-400" />
+                      <span>{exam.questionCount || 0} câu</span>
+                    </span>
+                    {exam.classIds && exam.classIds.length > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
+                          Lớp {exam.classIds.join(', ')}
+                        </span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewExam(exam)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-emerald-300 hover:underline cursor-pointer whitespace-nowrap"
+                        title={`Xem đề thi (${routePath})`}
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Mở bài thi</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          const url = getDynamicRouteUrl('bai-thi', exam.slug || exam.id);
+                          const ok = await copyToClipboard(url);
+                          if (ok) {
+                            showSuccess(`Đã sao chép liên kết: ${routePath}`);
+                          }
+                        }}
+                        className="p-1 rounded-md text-slate-400 hover:text-teal-700 dark:hover:text-emerald-300 hover:bg-teal-50 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                        title={`Sao chép liên kết bài thi (${routePath})`}
+                        aria-label="Sao chép liên kết bài thi"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                    </span>
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setOmrScannerSession({ exam, tab: 'scan' })}
-                    className="h-9 px-2.5 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0 whitespace-nowrap"
-                    title="Mở camera chấm trực tiếp phiếu trắc nghiệm OMR cho đề thi này"
-                  >
-                    <Camera className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Chấm OMR</span>
-                  </button>
+                  {/* Right: Compact Action Controls */}
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                    {/* Grouped Secondary Dropdown: Thao tác / Chấm & OMR */}
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveMenuExamId(null);
+                          setActiveGradingMenuExamId(isGradingMenuOpen ? null : exam.id);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                          gradingEnabled
+                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border-emerald-500/30'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-400 dark:border-slate-700'
+                        }`}
+                        title="Mở nhóm tiện ích Chấm & OMR"
+                      >
+                        {gradingEnabled ? (
+                          <Camera className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3 h-3" />
+                        )}
+                        <span>Chấm &amp; OMR</span>
+                        <ChevronDown className="w-3 h-3" />
+                      </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onViewResults(exam, 'essay_grading')}
-                    className="h-9 px-2.5 rounded-xl text-xs font-bold bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0 whitespace-nowrap"
-                    title="Mở giao diện chấm bài tự luận học sinh & AI chấm tự động"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-                    <span>Chấm tự luận</span>
-                  </button>
+                      {isGradingMenuOpen && (
+                        <div className="absolute right-0 top-full mt-1 w-56 bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 z-40 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveGradingMenuExamId(null);
+                              setOmrScannerSession({ exam, tab: 'print' });
+                            }}
+                            className="w-full px-3 py-2 text-left font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-500/10 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Tạo &amp; In phiếu OMR (A4)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveGradingMenuExamId(null);
+                              setOmrScannerSession({ exam, tab: 'scan' });
+                            }}
+                            className="w-full px-3 py-2 text-left font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Chấm OMR bằng Camera</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveGradingMenuExamId(null);
+                              onViewResults(exam, 'essay_grading');
+                            }}
+                            className="w-full px-3 py-2 text-left font-medium text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-500/10 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Chấm tự luận (AI &amp; GV)</span>
+                          </button>
+                          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveGradingMenuExamId(null);
+                              setPlickersOnlineSetupExam(exam);
+                            }}
+                            className="w-full px-3 py-2 text-left font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/10 flex items-center gap-2 cursor-pointer"
+                          >
+                            <MonitorPlay className="w-3.5 h-3.5" />
+                            <span>Plickers Online (Phòng máy)</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onViewResults(exam, 'students')}
-                    className="h-9 px-2.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0 whitespace-nowrap"
-                    title="Xem chi tiết toàn bộ bài làm của học sinh (gồm cả trắc nghiệm và tự luận)"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Xem bài làm</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onViewResults(exam, 'by_class')}
-                    className="h-9 px-3 rounded-xl text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white transition-all inline-flex items-center gap-1.5 cursor-pointer active:scale-95 shadow-2xs shrink-0 whitespace-nowrap"
-                    title="Xem chi tiết điểm số, xếp hạng và thống kê"
-                  >
-                    <BarChart3 className="w-3.5 h-3.5" />
-                    <span>Thống kê</span>
-                  </button>
-
-                  {onEditExam && (
                     <button
                       type="button"
-                      onClick={() => onEditExam(exam)}
-                      className="h-9 w-9 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 transition-colors cursor-pointer flex items-center justify-center shrink-0"
-                      title="Chỉnh sửa nội dung đề thi & câu hỏi"
+                      onClick={() => onViewResults(exam, 'students')}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 dark:text-indigo-300 dark:border-indigo-500/30 transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title="Xem chi tiết toàn bộ bài làm của học sinh"
                     >
-                      <Edit3 className="w-4 h-4" />
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Bài làm</span>
                     </button>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => setShareExamTarget(exam)}
-                    className="h-9 w-9 rounded-xl text-slate-500 hover:text-teal-600 hover:bg-teal-50 border border-slate-200 hover:border-teal-200 transition-colors cursor-pointer flex items-center justify-center shrink-0"
-                    title="Chia sẻ đường dẫn & mã QR làm bài thi"
-                  >
-                    <Share2 className="w-4 h-4" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onViewResults(exam, 'by_class')}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 dark:bg-teal-500/20 dark:hover:bg-teal-500/30 dark:text-teal-200 dark:border dark:border-teal-500/30 text-white transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      title="Xem chi tiết điểm số, xếp hạng và thống kê"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Thống kê</span>
+                    </button>
 
-                  {renderRowDropdownMenu(exam)}
+                    {onEditExam && (
+                      <button
+                        type="button"
+                        onClick={() => onEditExam(exam)}
+                        className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+                        title="Chỉnh sửa nội dung đề thi & câu hỏi"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShareExamTarget(exam)}
+                      className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-teal-600 dark:hover:text-teal-300 hover:bg-teal-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center justify-center shrink-0"
+                      title="Chia sẻ đường dẫn & mã QR làm bài thi"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                    </button>
+
+                    {renderRowDropdownMenu(exam)}
+                  </div>
                 </div>
               </div>
             );
@@ -1549,10 +1654,10 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                           >
                             {meta.icon}
                           </div>
-                          <div className="min-w-0 max-w-sm sm:max-w-md">
+                          <div className="min-w-0 max-w-md lg:max-w-lg">
                             <span
                               onClick={() => setPreviewExam(exam)}
-                              className="font-bold text-xs sm:text-sm text-slate-900 hover:text-teal-700 cursor-pointer line-clamp-1"
+                              className="font-bold text-xs sm:text-sm text-slate-900 dark:text-slate-100 hover:text-teal-700 dark:hover:text-emerald-300 cursor-pointer line-clamp-2 leading-snug"
                               title={exam.title}
                             >
                               {exam.title}
@@ -1651,43 +1756,43 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                           <button
                             type="button"
                             onClick={() => setOmrScannerSession({ exam, tab: 'print' })}
-                            className="px-2 py-1.5 rounded-lg text-xs font-bold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 transition-all inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap"
+                            className="px-2 py-1.5 rounded-lg text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 dark:border-sky-500/30 transition-all inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap"
                             title="Tạo & In phiếu trả lời OMR A4 cho đề này"
                           >
-                            <Printer className="w-3.5 h-3.5 text-sky-600" />
+                            <Printer className="w-3.5 h-3.5" />
                             <span className="hidden lg:inline">Phiếu OMR</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => setOmrScannerSession({ exam, tab: 'scan' })}
-                            className="px-2 py-1.5 rounded-lg text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-all inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap"
+                            className="px-2 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border-emerald-500/30 transition-all inline-flex items-center gap-1 shadow-2xs cursor-pointer whitespace-nowrap"
                             title="Chấm phiếu OMR bằng Camera"
                           >
-                            <Camera className="w-3.5 h-3.5 text-emerald-600" />
+                            <Camera className="w-3.5 h-3.5" />
                             <span className="hidden lg:inline">Chấm OMR</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onViewResults(exam, 'students')}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 dark:text-indigo-300 dark:border-indigo-500/30 transition-all inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
                             title="Xem bài làm đầy đủ của học sinh (gồm cả trắc nghiệm và tự luận)"
                           >
-                            <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                            <FileText className="w-3.5 h-3.5" />
                             <span className="hidden md:inline">Bài làm</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onViewResults(exam, 'essay_grading')}
-                            className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 transition-all inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 dark:bg-purple-500/15 dark:hover:bg-purple-500/25 dark:text-purple-300 dark:border-purple-500/30 transition-all inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
                             title="Chấm bài tự luận học sinh & AI chấm tự động"
                           >
-                            <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+                            <Sparkles className="w-3.5 h-3.5" />
                             <span className="hidden md:inline">Chấm tự luận</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => onViewResults(exam, 'by_class')}
-                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white transition-all inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-teal-600 hover:bg-teal-700 dark:bg-emerald-600/85 dark:hover:bg-emerald-600 text-white transition-all inline-flex items-center gap-1 shadow-2xs whitespace-nowrap"
                             title="Xem chi tiết thống kê và phổ điểm"
                           >
                             <BarChart3 className="w-3.5 h-3.5" />
@@ -1841,40 +1946,40 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                 </div>
 
                 {/* Balanced Footer Actions */}
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setOmrScannerSession({ exam, tab: 'print' })}
-                      className="h-8 px-2 rounded-lg text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="h-8 px-2 rounded-lg text-sky-800 bg-sky-50 hover:bg-sky-100 border border-sky-200 dark:bg-sky-500/15 dark:hover:bg-sky-500/25 dark:text-sky-300 dark:border-sky-500/30 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       title="Tạo & In phiếu trả lời OMR A4"
                     >
-                      <Printer className="w-3.5 h-3.5 text-sky-600" />
+                      <Printer className="w-3.5 h-3.5" />
                       <span>OMR</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setOmrScannerSession({ exam, tab: 'scan' })}
-                      className="h-8 px-2 rounded-lg text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="h-8 px-2 rounded-lg text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 dark:text-emerald-300 dark:border-emerald-500/30 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       title="Chấm thi OMR bằng Camera"
                     >
-                      <Camera className="w-3.5 h-3.5 text-emerald-600" />
+                      <Camera className="w-3.5 h-3.5" />
                       <span>Chấm</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => onViewResults(exam, 'essay_grading')}
-                      className="h-8 px-2 rounded-lg text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="h-8 px-2 rounded-lg text-purple-700 bg-purple-50 hover:bg-purple-100 border border-purple-200 dark:bg-purple-500/15 dark:hover:bg-purple-500/25 dark:text-purple-300 dark:border-purple-500/30 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       title="Chấm bài tự luận học sinh & AI chấm tự động"
                     >
-                      <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+                      <Sparkles className="w-3.5 h-3.5" />
                       <span>Tự luận</span>
                     </button>
                     {onEditExam && (
                       <button
                         type="button"
                         onClick={() => onEditExam(exam)}
-                        className="h-8 w-8 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 border border-slate-200 flex items-center justify-center shrink-0"
+                        className="h-8 w-8 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 border border-slate-200 dark:border-slate-700 dark:text-slate-400 dark:hover:text-indigo-300 dark:hover:bg-indigo-500/15 flex items-center justify-center shrink-0"
                         title="Sửa đề thi"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -1883,7 +1988,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                     <button
                       type="button"
                       onClick={() => setShareExamTarget(exam)}
-                      className="h-8 w-8 rounded-lg text-slate-500 hover:text-teal-600 hover:bg-teal-50 border border-slate-200 flex items-center justify-center shrink-0"
+                      className="h-8 w-8 rounded-lg text-slate-500 hover:text-teal-600 hover:bg-teal-50 border border-slate-200 dark:border-slate-700 dark:text-slate-400 dark:hover:text-emerald-300 dark:hover:bg-emerald-500/15 flex items-center justify-center shrink-0"
                       title="Chia sẻ link & mã QR"
                     >
                       <Share2 className="w-3.5 h-3.5" />
@@ -1893,7 +1998,7 @@ export const ExamManager: React.FC<ExamManagerProps> = ({
                   <button
                     type="button"
                     onClick={() => onViewResults(exam, 'students')}
-                    className="h-8 px-3 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-all inline-flex items-center gap-1.5 shadow-2xs shrink-0 whitespace-nowrap cursor-pointer"
+                    className="h-8 px-3 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-500/85 dark:hover:bg-indigo-500 text-white transition-all inline-flex items-center gap-1.5 shadow-2xs shrink-0 whitespace-nowrap cursor-pointer"
                     title="Xem chi tiết bài làm & điểm thi"
                   >
                     <FileText className="w-3.5 h-3.5" />

@@ -20,9 +20,16 @@ import {
   QrCode,
   CheckCircle2,
   Music,
-  MonitorPlay
+  MonitorPlay,
+  Lock
 } from 'lucide-react';
 import { getCauHinhVanNghe, getLocalVanNgheConfig } from '../../services/vanngheService';
+import {
+  getGradingUtilityConfig,
+  getLocalGradingUtilityConfig,
+  setGradingUtilityEnabled,
+  subscribeGradingUtility,
+} from '../../services/gradingUtilityService';
 
 
 interface SidebarProps {
@@ -34,6 +41,9 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpenWordUpload }) => {
   const { user, profile, activeRole } = useAuth();
   const [vanNgheConfig, setVanNgheConfig] = React.useState(() => getLocalVanNgheConfig());
+  const [gradingEnabled, setGradingEnabled] = React.useState<boolean>(
+    () => getLocalGradingUtilityConfig().enabled
+  );
   const vanNgheEnabled = vanNgheConfig.isEnabled !== false;
   const vanNgheMenuLabel = vanNgheConfig.menuLabel || 'Chấm Thi Văn Nghệ 20/11';
   const vanNgheBadgeLabel = vanNgheConfig.badgeLabel || '20/11';
@@ -46,6 +56,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
       })
       .catch(() => {});
 
+    getGradingUtilityConfig()
+      .then((cfg) => {
+        if (mounted) setGradingEnabled(cfg.enabled);
+      })
+      .catch(() => {});
+
+    const unsubGrading = subscribeGradingUtility((cfg) => {
+      if (mounted) setGradingEnabled(cfg.enabled);
+    });
+
     const handleConfigUpdate = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
       if (detail && typeof detail === 'object') {
@@ -57,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
     window.addEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     return () => {
       mounted = false;
+      unsubGrading();
       window.removeEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
     };
   }, []);
@@ -64,11 +85,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
   const isTeacher = activeRole === 'teacher' || activeRole === 'admin';
   const isAdmin = activeRole === 'admin';
 
+  const handleToggleGrading = async () => {
+    const next = !gradingEnabled;
+    setGradingEnabled(next);
+    await setGradingUtilityEnabled(next, profile?.displayName || profile?.email || user?.email || 'teacher');
+  };
+
   const navItemClass = (tab: string) => `
-    flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer
+    w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer border
     ${currentTab === tab 
-      ? 'bg-slate-900 text-white shadow-sm font-semibold' 
-      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'}
+      ? 'bg-slate-900 text-white border-slate-900 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs font-semibold' 
+      : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'}
   `;
 
   return (
@@ -133,13 +160,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
                   onTabChange('upload-word');
                 }
               }}
-              className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 transition-colors cursor-pointer border border-emerald-200/60"
+              className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/20 transition-colors cursor-pointer border border-emerald-200/60 dark:border-emerald-500/30"
             >
               <span className="flex items-center gap-2.5">
-                <FileUp className="w-4 h-4 text-emerald-600" />
+                <FileUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Nhập đề từ Word</span>
               </span>
-              <span className="text-[10px] bg-emerald-600 text-white px-1.5 py-0.5 rounded font-bold">
+              <span className="text-[10px] bg-emerald-600/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200 px-1.5 py-0.5 rounded font-bold">
                 .docx
               </span>
             </button>
@@ -148,7 +175,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
               onClick={() => onTabChange('teacher-results')}
               className={navItemClass('teacher-results')}
             >
-              <BarChart3 className="w-4 h-4 text-indigo-500" />
+              <BarChart3 className="w-4 h-4 text-indigo-500 dark:text-indigo-400" />
               <span>Thống kê (Khối, Lớp, Môn)</span>
             </button>
 
@@ -156,12 +183,51 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
               onClick={() => onTabChange('omr-grading')}
               className={navItemClass('omr-grading')}
             >
-              <Camera className="w-4 h-4 text-emerald-500" />
-              <span className="flex-1 flex items-center justify-between">
-                <span>Phiếu &amp; Chấm OMR</span>
-                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">A4</span>
+              <Camera className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+              <span className="flex-1 flex items-center justify-between gap-2 min-w-0">
+                <span className="truncate">Phiếu &amp; Chấm OMR</span>
+                {gradingEnabled ? (
+                  <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
+                    A4
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400 inline-flex items-center gap-0.5 shrink-0">
+                    <Lock className="w-2.5 h-2.5" />
+                    TẮT
+                  </span>
+                )}
               </span>
             </button>
+
+            {/* Dedicated Toggle Switch for Chấm thi utility */}
+            <div className="mt-2 px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-tight">
+                  Tiện ích Chấm thi
+                </p>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  {gradingEnabled ? 'Đang bật cho học sinh' : 'Đang tạm tắt với HS'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={gradingEnabled}
+                aria-label="Bật hoặc tắt tiện ích Chấm thi"
+                onClick={handleToggleGrading}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                  gradingEnabled
+                    ? 'bg-emerald-600/90 border-emerald-500/50 dark:bg-emerald-500/40 dark:border-emerald-400/50'
+                    : 'bg-slate-300 border-slate-300 dark:bg-slate-700 dark:border-slate-600'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white dark:bg-slate-100 shadow-xs transition-transform ${
+                    gradingEnabled ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
         )}
 
@@ -177,16 +243,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
               onClick={() => onTabChange('plickers-online')}
               className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer border ${
                 currentTab === 'plickers-online'
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                  : 'bg-blue-50 text-blue-800 hover:bg-blue-100 border-blue-200'
+                  ? 'bg-blue-600/15 text-blue-700 border-blue-300 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 shadow-xs'
+                  : 'bg-blue-50/70 text-blue-800 hover:bg-blue-100/80 border-blue-200/80 dark:bg-slate-900/50 dark:text-blue-300 dark:border-slate-700/80 dark:hover:bg-blue-500/15'
               }`}
             >
               <span className="flex items-center gap-2.5">
-                <MonitorPlay className={`w-4 h-4 ${currentTab === 'plickers-online' ? 'text-white' : 'text-blue-600'}`} />
+                <MonitorPlay className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 <span>Plickers Online</span>
               </span>
               <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-                currentTab === 'plickers-online' ? 'bg-white/20 text-white' : 'bg-blue-600 text-white'
+                currentTab === 'plickers-online'
+                  ? 'bg-blue-500/20 text-blue-700 dark:text-blue-200'
+                  : 'bg-blue-600/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
               }`}>PC</span>
             </button>
 
@@ -264,16 +332,18 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
             onClick={() => onTabChange('plickers-online')}
             className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer border ${
               currentTab === 'plickers-online'
-                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                : 'bg-blue-50 text-blue-800 hover:bg-blue-100 border-blue-200'
+                ? 'bg-blue-600/15 text-blue-700 border-blue-300 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 shadow-xs'
+                : 'bg-blue-50/70 text-blue-800 hover:bg-blue-100/80 border-blue-200/80 dark:bg-slate-900/50 dark:text-blue-300 dark:border-slate-700/80 dark:hover:bg-blue-500/15'
             }`}
           >
             <span className="flex items-center gap-2.5">
-              <MonitorPlay className={`w-4 h-4 ${currentTab === 'plickers-online' ? 'text-white' : 'text-blue-600'}`} />
+              <MonitorPlay className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               <span>Plickers Online</span>
             </span>
             <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-              currentTab === 'plickers-online' ? 'bg-white/20 text-white' : 'bg-blue-600 text-white'
+              currentTab === 'plickers-online'
+                ? 'bg-blue-500/20 text-blue-700 dark:text-blue-200'
+                : 'bg-blue-600/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
             }`}>LIVE</span>
           </button>
 
