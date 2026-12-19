@@ -347,6 +347,10 @@ export interface PlickersStudent {
   className?: string;
   cardId: number; // Linked QR card ID (1..100)
   status: 'active' | 'disabled';
+  seatLabel?: string; // Optional classroom seat label (e.g., A1, B3)
+  seatRow?: number; // Optional 1-based row from front board
+  seatCol?: number; // Optional 1-based column
+  qrToken?: string; // Optional non-biometric QR badge token
   createdAt?: string;
   updatedAt?: string;
 }

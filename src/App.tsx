@@ -42,6 +42,7 @@ import { NotFoundView } from './components/common/NotFoundView';
 import { VanNgheScoringManager } from './components/vannghe/VanNgheScoringManager';
 import { OMRModuleManager } from './components/omr/OMRModuleManager';
 import { PlickersOnlineHub } from './components/plickers-online/PlickersOnlineHub';
+import { AIClassroomHub } from './components/ai-classroom/AIClassroomHub';
 import { 
   getExams, 
   getClasses, 
@@ -274,6 +275,7 @@ function MainApp() {
       'home', 'teacher-exams', 'teacher-submissions', 'teacher-results', 'teacher-live', 
       'omr-grading',
       'plickers-live', 'plickers-present', 'plickers-cards', 'plickers-test', 'plickers-online',
+      'ai-classroom',
       'student-exams', 'student-history', 
       'admin-users', 'admin-classes', 'admin-students', 'admin-logs', 'admin-backup',
       'vannghe-scoring'
@@ -777,6 +779,11 @@ function MainApp() {
                 onGradedSuccess={reloadData}
               />
             )
+          ) : currentTab === 'ai-classroom' ? (
+            <AIClassroomHub
+              exams={exams}
+              classes={classes}
+            />
           ) : (
             <HomeLanding
               exams={exams}

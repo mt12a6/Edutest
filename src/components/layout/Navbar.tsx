@@ -33,7 +33,8 @@ import {
   QrCode,
   Music,
   MonitorPlay,
-  Lock
+  Lock,
+  Hand
 } from 'lucide-react';
 import { UserRole } from '../../types';
 import { LoginModal } from '../auth/LoginModal';
@@ -647,6 +648,22 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
                 <span>Khảo thí Thẻ Plickers</span>
                 <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-amber-100 text-amber-800">QR 4D</span>
               </div>
+              <button
+                onClick={() => { onTabChange('ai-classroom'); setMobileMenuOpen(false); }}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold border ${
+                  currentTab === 'ai-classroom'
+                    ? 'bg-emerald-600/15 text-emerald-700 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30'
+                    : 'border-transparent text-slate-700 dark:text-slate-300 hover:bg-emerald-50/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Hand className="w-4 h-4 text-emerald-500 dark:text-emerald-400" />
+                  <span>AI Classroom (Cử chỉ tay)</span>
+                </div>
+                <span className="text-[9px] font-extrabold px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                  AI
+                </span>
+              </button>
               <button
                 onClick={() => { onTabChange('plickers-live'); setMobileMenuOpen(false); }}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold ${

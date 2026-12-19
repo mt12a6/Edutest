@@ -21,7 +21,8 @@ import {
   CheckCircle2,
   Music,
   MonitorPlay,
-  Lock
+  Lock,
+  Hand
 } from 'lucide-react';
 import { getCauHinhVanNghe, getLocalVanNgheConfig, subscribeVanNgheConfig } from '../../services/vanngheService';
 import {
@@ -251,6 +252,25 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
                   ? 'bg-blue-500/20 text-blue-700 dark:text-blue-200'
                   : 'bg-blue-600/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
               }`}>PC</span>
+            </button>
+
+            <button 
+              onClick={() => onTabChange('ai-classroom')}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer border ${
+                currentTab === 'ai-classroom'
+                  ? 'bg-emerald-600/15 text-emerald-700 border-emerald-300 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs'
+                  : 'bg-emerald-50/60 text-emerald-800 hover:bg-emerald-100/70 border-emerald-200/70 dark:bg-slate-900/50 dark:text-emerald-300 dark:border-slate-700/80 dark:hover:bg-emerald-500/15'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Hand className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>AI Classroom (Cử chỉ)</span>
+              </span>
+              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                currentTab === 'ai-classroom'
+                  ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-200'
+                  : 'bg-emerald-600/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+              }`}>AI</span>
             </button>
 
             <button 
