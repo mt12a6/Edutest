@@ -40,6 +40,8 @@ export interface GiamKhaoInfo {
 export interface CauHinhVanNghe {
   id: string;
   tenHoiThi: string;          // Ví dụ: HỘI THI VĂN NGHỆ CHÀO MỪNG NGÀY NHÀ GIÁO VIỆT NAM 20/11
+  menuLabel?: string;         // Nhãn hiển thị trên thanh điều hướng
+  badgeLabel?: string;        // Nhãn phụ ngắn (VD: 20/11)
   namHoc: string;             // 2024 - 2025
   isEnabled: boolean;         // Bật/tắt hiển thị module trên thanh điều hướng
   thuKy: string;

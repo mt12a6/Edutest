@@ -19,9 +19,10 @@ import {
   Presentation,
   QrCode,
   CheckCircle2,
-  Music
+  Music,
+  MonitorPlay
 } from 'lucide-react';
-import { getCauHinhVanNghe, isVanNgheModuleEnabled } from '../../services/vanngheService';
+import { getCauHinhVanNghe, getLocalVanNgheConfig } from '../../services/vanngheService';
 
 
 interface SidebarProps {
@@ -32,22 +33,25 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpenWordUpload }) => {
   const { user, profile, activeRole } = useAuth();
-  const [vanNgheEnabled, setVanNgheEnabled] = React.useState<boolean>(() => isVanNgheModuleEnabled());
+  const [vanNgheConfig, setVanNgheConfig] = React.useState(() => getLocalVanNgheConfig());
+  const vanNgheEnabled = vanNgheConfig.isEnabled !== false;
+  const vanNgheMenuLabel = vanNgheConfig.menuLabel || 'Chấm Thi Văn Nghệ 20/11';
+  const vanNgheBadgeLabel = vanNgheConfig.badgeLabel || '20/11';
 
   React.useEffect(() => {
     let mounted = true;
     getCauHinhVanNghe()
       .then((cfg) => {
-        if (mounted) setVanNgheEnabled(cfg.isEnabled !== false);
+        if (mounted) setVanNgheConfig(cfg);
       })
       .catch(() => {});
 
     const handleConfigUpdate = (e: Event) => {
       const detail = (e as CustomEvent)?.detail;
-      if (detail && typeof detail.isEnabled === 'boolean') {
-        setVanNgheEnabled(detail.isEnabled !== false);
+      if (detail && typeof detail === 'object') {
+        setVanNgheConfig(detail);
       } else {
-        setVanNgheEnabled(isVanNgheModuleEnabled());
+        setVanNgheConfig(getLocalVanNgheConfig());
       }
     };
     window.addEventListener('edutest:vannghe_config_updated', handleConfigUpdate);
@@ -170,6 +174,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
             </div>
 
             <button 
+              onClick={() => onTabChange('plickers-online')}
+              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer border ${
+                currentTab === 'plickers-online'
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                  : 'bg-blue-50 text-blue-800 hover:bg-blue-100 border-blue-200'
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <MonitorPlay className={`w-4 h-4 ${currentTab === 'plickers-online' ? 'text-white' : 'text-blue-600'}`} />
+                <span>Plickers Online</span>
+              </span>
+              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                currentTab === 'plickers-online' ? 'bg-white/20 text-white' : 'bg-blue-600 text-white'
+              }`}>PC</span>
+            </button>
+
+            <button 
               onClick={() => onTabChange('plickers-live')}
               className={navItemClass('plickers-live')}
             >
@@ -212,19 +233,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
         )}
 
         {/* Van Nghe 20/11 Scoring Module */}
-        {vanNgheEnabled && (
+        {(vanNgheEnabled || isTeacher) && (
           <div className="space-y-1 pt-2 border-t border-slate-200">
             <div className="px-3.5 mb-2 text-[11px] font-bold text-rose-600 uppercase tracking-wider flex items-center justify-between">
               <span>Hội Thi Văn Nghệ</span>
-              <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">20/11</span>
+              <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+                vanNgheEnabled ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'
+              }`}>
+                {vanNgheEnabled ? vanNgheBadgeLabel : 'ĐANG ẨN'}
+              </span>
             </div>
 
             <button 
               onClick={() => onTabChange('vannghe-scoring')}
               className={navItemClass('vannghe-scoring')}
             >
-              <Music className="w-4 h-4 text-rose-500" />
-              <span>Chấm Thi Văn Nghệ 20/11</span>
+              <Music className="w-4 h-4 text-rose-500 shrink-0" />
+              <span className="truncate">{vanNgheMenuLabel}</span>
             </button>
           </div>
         )}
@@ -234,6 +259,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
           <div className="px-3.5 mb-2 text-[11px] font-bold text-emerald-600 uppercase tracking-wider">
             {isTeacher ? 'Góc nhìn Thí sinh' : 'Các lớp đang thi & Lịch sử'}
           </div>
+
+          <button 
+            onClick={() => onTabChange('plickers-online')}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer border ${
+              currentTab === 'plickers-online'
+                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                : 'bg-blue-50 text-blue-800 hover:bg-blue-100 border-blue-200'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <MonitorPlay className={`w-4 h-4 ${currentTab === 'plickers-online' ? 'text-white' : 'text-blue-600'}`} />
+              <span>Plickers Online</span>
+            </span>
+            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
+              currentTab === 'plickers-online' ? 'bg-white/20 text-white' : 'bg-blue-600 text-white'
+            }`}>LIVE</span>
+          </button>
 
           <button 
             onClick={() => onTabChange('student-exams')}
@@ -299,18 +341,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
               <span>Nhật ký bảo mật</span>
             </button>
 
-            {!vanNgheEnabled && (
-              <button 
-                onClick={() => onTabChange('vannghe-scoring')}
-                className={navItemClass('vannghe-scoring')}
-              >
-                <Music className="w-4 h-4 text-rose-500" />
-                <span className="flex-1 flex items-center justify-between">
-                  <span>Văn Nghệ 20/11</span>
-                  <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">ĐANG ẨN</span>
-                </span>
-              </button>
-            )}
           </div>
         )}
 

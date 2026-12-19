@@ -139,5 +139,22 @@ service cloud.firestore {
     match /omrSheetImages/{imageId} {
       allow read, write: if true;
     }
+
+    // Plickers Online (Computer Lab Real-Time Quiz Mode)
+    match /plickersOnlineRooms/{roomId} {
+      allow read, write: if true;
+
+      match /participants/{studentId} {
+        allow read, write: if true;
+      }
+
+      match /responses/{responseId} {
+        allow read, write: if true;
+      }
+
+      match /teacherKey/{keyId} {
+        allow read, write: if true;
+      }
+    }
   }
 }

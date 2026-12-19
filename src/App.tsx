@@ -41,6 +41,7 @@ import { FolderView } from './components/folder/FolderView';
 import { NotFoundView } from './components/common/NotFoundView';
 import { VanNgheScoringManager } from './components/vannghe/VanNgheScoringManager';
 import { OMRModuleManager } from './components/omr/OMRModuleManager';
+import { PlickersOnlineHub } from './components/plickers-online/PlickersOnlineHub';
 import { 
   getExams, 
   getClasses, 
@@ -231,7 +232,7 @@ function MainApp() {
     const validTabs = [
       'home', 'teacher-exams', 'teacher-submissions', 'teacher-results', 'teacher-live', 
       'omr-grading',
-      'plickers-live', 'plickers-present', 'plickers-cards', 'plickers-test',
+      'plickers-live', 'plickers-present', 'plickers-cards', 'plickers-test', 'plickers-online',
       'student-exams', 'student-history', 
       'admin-users', 'admin-classes', 'admin-students', 'admin-logs', 'admin-backup',
       'vannghe-scoring'
@@ -598,6 +599,11 @@ function MainApp() {
               initialClassId={activePlickersClassId || classes[0]?.id}
               onClose={() => navigateTo('/teacher-exams', 'teacher-exams')}
               onOpenScanner={() => navigateTo('/plickers-live', 'plickers-live')}
+            />
+          ) : currentTab === 'plickers-online' ? (
+            <PlickersOnlineHub
+              exams={exams}
+              classes={classes}
             />
           ) : currentTab === 'plickers-cards' ? (
             <div className="bg-white p-6 sm:p-8 rounded-3xl border border-slate-200 text-center space-y-4 max-w-xl mx-auto my-8 shadow-xs">

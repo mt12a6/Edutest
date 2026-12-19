@@ -30,6 +30,8 @@ const STORAGE_CAUHINH_KEY = 'edutest_vannghe_cauhinh_v1';
 export const DEFAULT_CAUHINH: CauHinhVanNghe = {
   id: 'cauhinh_chung',
   tenHoiThi: 'HỘI THI VĂN NGHỆ CHÀO MỪNG NGÀY NHÀ GIÁO VIỆT NAM 20/11',
+  menuLabel: 'Chấm Thi Văn Nghệ 20/11',
+  badgeLabel: '20/11',
   namHoc: '2026 - 2027',
   isEnabled: true,
   truongBan: 'Thầy Hiệu trưởng',
@@ -237,6 +239,10 @@ export async function getCauHinhVanNghe(): Promise<CauHinhVanNghe> {
   } catch (e) {
     console.warn('getCauHinhVanNghe note:', e);
   }
+  return getLocalCauHinh();
+}
+
+export function getLocalVanNgheConfig(): CauHinhVanNghe {
   return getLocalCauHinh();
 }
 

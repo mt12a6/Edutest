@@ -438,10 +438,11 @@ export const VanNgheScoringManager: React.FC = () => {
 
           <button
             onClick={() => setShowConfigModal(true)}
-            className="p-2 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 cursor-pointer"
-            title="Cấu hình hội thi"
+            className="px-3.5 py-2 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            title="Chỉnh sửa & ẩn/hiện mục Văn nghệ 20/11"
           >
             <Settings className="w-4 h-4" />
+            <span>{cauhinh.isEnabled === false ? 'Đang ẩn · Cài đặt' : 'Cài đặt / Ẩn-Hiện'}</span>
           </button>
         </div>
       </div>
@@ -1094,6 +1095,28 @@ export const VanNgheScoringManager: React.FC = () => {
                   onChange={(e) => setCauhinh({ ...cauhinh, tenHoiThi: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold"
                 />
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Tên trên thanh Menu</label>
+                  <input
+                    type="text"
+                    value={cauhinh.menuLabel ?? ''}
+                    onChange={(e) => setCauhinh({ ...cauhinh, menuLabel: e.target.value })}
+                    placeholder="Chấm Thi Văn Nghệ 20/11"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Nhãn phụ</label>
+                  <input
+                    type="text"
+                    value={cauhinh.badgeLabel ?? ''}
+                    onChange={(e) => setCauhinh({ ...cauhinh, badgeLabel: e.target.value })}
+                    placeholder="20/11"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

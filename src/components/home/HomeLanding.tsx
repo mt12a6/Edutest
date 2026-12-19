@@ -23,7 +23,9 @@ import {
   Lock,
   FileUp,
   Library,
-  Building2
+  Building2,
+  MonitorPlay,
+  Music
 } from 'lucide-react';
 
 import { useAuth } from '../../context/AuthContext';
@@ -49,6 +51,7 @@ import { SecureExamStudentSelectModal } from '../common/SecureExamStudentSelectM
 import { ExamCard } from './ExamCard';
 import { PinnedExamsConfigModal } from './PinnedExamsConfigModal';
 import { FeaturedStudyPostsSection } from './FeaturedStudyPostsSection';
+import { VanNgheQuickSettingsModal } from '../vannghe/VanNgheQuickSettingsModal';
 
 interface HomeLandingProps {
   exams: Exam[];
@@ -97,6 +100,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   const [secureExamForRoster, setSecureExamForRoster] = useState<Exam | null>(null);
   const [pinActionSuccess, setPinActionSuccess] = useState<string | null>(null);
   const [showPinConfigModal, setShowPinConfigModal] = useState(false);
+  const [showVanNgheSettingsModal, setShowVanNgheSettingsModal] = useState(false);
 
   // Homepage Settings from Firestore (siteSettings/homepage)
   const [homepageSettings, setHomepageSettings] = useState<HomepageSettings>(DEFAULT_HOMEPAGE_SETTINGS);
@@ -558,44 +562,64 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
               )}
             </form>
 
-            {isPrivilegedStaff && (
-              <div className="flex flex-wrap items-center gap-2 justify-end w-full">
-                <button
-                  type="button"
-                  onClick={onOpenWordUpload}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <FileUp className="w-3.5 h-3.5" />
-                  <span>Nhập đề (Link / Word / PDF)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab('omr-grading')}
-                  className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Library className="w-3.5 h-3.5" />
-                  <span>Thư viện phiếu OMR 2026</span>
-                </button>
-                {onOpenSchoolSettings && (
+            <div className="flex flex-wrap items-center gap-2 justify-end w-full">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('plickers-online')}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <MonitorPlay className="w-3.5 h-3.5" />
+                <span>Plickers Online (Máy tính)</span>
+              </button>
+
+              {isPrivilegedStaff && (
+                <>
                   <button
                     type="button"
-                    onClick={onOpenSchoolSettings}
+                    onClick={onOpenWordUpload}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileUp className="w-3.5 h-3.5" />
+                    <span>Nhập đề (Link / Word / PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('omr-grading')}
+                    className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Library className="w-3.5 h-3.5" />
+                    <span>Thư viện phiếu OMR 2026</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowVanNgheSettingsModal(true)}
+                    className="px-2.5 py-1.5 bg-rose-600/90 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+                    title="Ẩn/hiện và chỉnh sửa mục Văn nghệ 20/11"
+                  >
+                    <Music className="w-3.5 h-3.5" />
+                    <span>Văn nghệ 20/11</span>
+                  </button>
+                  {onOpenSchoolSettings && (
+                    <button
+                      type="button"
+                      onClick={onOpenSchoolSettings}
+                      className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
+                    >
+                      <Building2 className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Trường &amp; Điểm</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowPinConfigModal(true)}
                     className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
                   >
-                    <Building2 className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Trường &amp; Điểm</span>
+                    <Settings2 className="w-3.5 h-3.5 text-teal-300" />
+                    <span>Cấu hình ghim</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowPinConfigModal(true)}
-                  className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
-                >
-                  <Settings2 className="w-3.5 h-3.5 text-teal-300" />
-                  <span>Cấu hình ghim</span>
-                </button>
-              </div>
-            )}
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -654,7 +678,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       {/* ================================================================= */}
       {/* 2B. BÀI VIẾT NỔI BẬT: ĐỀ CƯƠNG ÔN TẬP CK1 TIN HỌC (6 - 9) */}
       {/* ================================================================= */}
-      <FeaturedStudyPostsSection />
+      <FeaturedStudyPostsSection canManage={isPrivilegedStaff} />
 
       {/* ================================================================= */}
       {/* 3. KHU VỰC ĐỀ THI ĐƯỢC GHIM: "ĐỀ THI NỔI BẬT" */}
@@ -1119,6 +1143,20 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
           onClose={() => setSecureExamForRoster(null)}
           exam={secureExamForRoster}
           onSelectStudent={handleStudentSelectedFromRoster}
+        />
+      )}
+
+      {/* Van Nghe 20/11 Quick Settings Modal */}
+      {isPrivilegedStaff && (
+        <VanNgheQuickSettingsModal
+          isOpen={showVanNgheSettingsModal}
+          onClose={() => setShowVanNgheSettingsModal(false)}
+          onSaved={(cfg) => {
+            setPinActionSuccess(
+              `Đã cập nhật Văn nghệ 20/11 (${cfg.isEnabled !== false ? 'Đang hiện' : 'Đang ẩn'}).`
+            );
+            setTimeout(() => setPinActionSuccess(null), 3000);
+          }}
         />
       )}
 
