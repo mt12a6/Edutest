@@ -128,27 +128,30 @@ export function buildPublicQuestionsAndKey(questions: Question[]): {
 
   source.forEach((q, idx) => {
     const points = typeof q.points === 'number' && q.points > 0 ? q.points : 1;
-    publicQuestions.push({
+    const item: PlickersOnlineQuestion = {
       id: q.id || `q_${idx + 1}`,
       questionNumber: q.questionNumber || idx + 1,
       prompt: q.prompt || `Câu hỏi ${idx + 1}`,
-      imageUrl: q.imageUrl || undefined,
       options: [
         q.options?.A ?? 'Đáp án A',
         q.options?.B ?? 'Đáp án B',
         q.options?.C ?? 'Đáp án C',
         q.options?.D ?? 'Đáp án D',
       ],
-      optionImages: q.optionImages
-        ? [
-            q.optionImages.A || '',
-            q.optionImages.B || '',
-            q.optionImages.C || '',
-            q.optionImages.D || '',
-          ]
-        : undefined,
       points,
-    });
+    };
+    if (q.imageUrl) {
+      item.imageUrl = q.imageUrl;
+    }
+    if (q.optionImages) {
+      item.optionImages = [
+        q.optionImages.A || '',
+        q.optionImages.B || '',
+        q.optionImages.C || '',
+        q.optionImages.D || '',
+      ];
+    }
+    publicQuestions.push(item);
     answerKey[String(idx)] = optionLetterToIndex(q.correctOption);
   });
 

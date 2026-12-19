@@ -49,7 +49,15 @@ export function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
   for (const key of Object.keys(obj)) {
     const val = obj[key];
     if (val !== undefined && val !== null) {
-      if (typeof val === 'object' && !Array.isArray(val) && !(val instanceof Date)) {
+      if (Array.isArray(val)) {
+        clean[key] = val
+          .filter((item) => item !== undefined)
+          .map((item) =>
+            item !== null && typeof item === 'object' && !Array.isArray(item) && !(item instanceof Date)
+              ? sanitizeForFirestore(item)
+              : item
+          );
+      } else if (typeof val === 'object' && !(val instanceof Date)) {
         clean[key] = sanitizeForFirestore(val);
       } else {
         clean[key] = val;
