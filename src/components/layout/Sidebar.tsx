@@ -90,16 +90,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
   const navItemClass = (tab: string) => `
     w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer border
     ${currentTab === tab 
-      ? 'bg-slate-900 text-white border-slate-900 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 shadow-xs font-semibold' 
-      : 'border-transparent text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'}
+      ? 'bg-teal-50 text-teal-800 border-teal-300/90 dark:bg-emerald-500/15 dark:text-emerald-200 dark:border-emerald-500/35 shadow-2xs font-bold' 
+      : 'border-transparent text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-50 hover:bg-amber-50/60 dark:hover:bg-slate-800/80'}
   `;
 
   return (
-    <aside className="w-64 shrink-0 hidden md:block">
+    <aside className="w-60 shrink-0 hidden md:block">
       <div className="sticky top-20 space-y-5">
         {/* Navigation Groups */}
         <div className="space-y-1">
-          <div className="px-3.5 mb-2 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+          <div className="px-3.5 mb-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
             Điều hướng chung
           </div>
           <button 
@@ -315,13 +315,15 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
           </div>
         )}
 
-        {/* Van Nghe 20/11 Scoring Module */}
-        {(vanNgheEnabled || isTeacher) && (
-          <div className="space-y-1 pt-2 border-t border-slate-200">
-            <div className="px-3.5 mb-2 text-[11px] font-bold text-rose-600 uppercase tracking-wider flex items-center justify-between">
+        {/* Van Nghe 20/11 Scoring Module (Teachers & Admins only) */}
+        {isTeacher && (
+          <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="px-3.5 mb-2 text-[11px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider flex items-center justify-between">
               <span>Hội Thi Văn Nghệ</span>
               <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-                vanNgheEnabled ? 'bg-rose-100 text-rose-700' : 'bg-slate-200 text-slate-700'
+                vanNgheEnabled
+                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                  : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
               }`}>
                 {vanNgheEnabled ? vanNgheBadgeLabel : 'ĐANG ẨN'}
               </span>
@@ -331,42 +333,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
               onClick={() => onTabChange('vannghe-scoring')}
               className={navItemClass('vannghe-scoring')}
             >
-              <Music className="w-4 h-4 text-rose-500 shrink-0" />
+              <Music className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0" />
               <span className="truncate">{vanNgheMenuLabel}</span>
             </button>
           </div>
         )}
 
         {/* Student / Candidate Navigation */}
-        <div className="space-y-1 pt-2 border-t border-slate-200">
-          <div className="px-3.5 mb-2 text-[11px] font-bold text-emerald-600 uppercase tracking-wider">
-            {isTeacher ? 'Góc nhìn Thí sinh' : 'Các lớp đang thi & Lịch sử'}
+        <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="px-3.5 mb-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
+            {isTeacher ? 'Góc nhìn Thí sinh' : 'Học tập & Kỳ thi'}
           </div>
-
-          <button 
-            onClick={() => onTabChange('plickers-online')}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer border ${
-              currentTab === 'plickers-online'
-                ? 'bg-blue-600/15 text-blue-700 border-blue-300 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30 shadow-xs'
-                : 'bg-blue-50/70 text-blue-800 hover:bg-blue-100/80 border-blue-200/80 dark:bg-slate-900/50 dark:text-blue-300 dark:border-slate-700/80 dark:hover:bg-blue-500/15'
-            }`}
-          >
-            <span className="flex items-center gap-2.5">
-              <MonitorPlay className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <span>Plickers Online</span>
-            </span>
-            <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-              currentTab === 'plickers-online'
-                ? 'bg-blue-500/20 text-blue-700 dark:text-blue-200'
-                : 'bg-blue-600/15 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
-            }`}>LIVE</span>
-          </button>
 
           <button 
             onClick={() => onTabChange('student-exams')}
             className={navItemClass('student-exams')}
           >
-            <Clock className="w-4 h-4 text-emerald-500" />
+            <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>Các lớp đang thi</span>
           </button>
 
@@ -374,11 +357,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onTabChange, onOpe
             onClick={() => onTabChange('student-history')}
             className={navItemClass('student-history')}
           >
-            <Award className="w-4 h-4 text-emerald-500 shrink-0" />
+            <Award className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="flex-1 flex items-center justify-between gap-2 min-w-0">
               <span className="truncate">Kết quả &amp; Lịch sử làm bài</span>
               {!gradingEnabled && !isTeacher && (
-                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400 inline-flex items-center gap-0.5 shrink-0">
+                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 inline-flex items-center gap-0.5 shrink-0">
                   <Lock className="w-2.5 h-2.5" />
                   TẮT
                 </span>

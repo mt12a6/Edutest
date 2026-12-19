@@ -16,7 +16,8 @@ import {
   Calendar,
   Eye,
   EyeOff,
-  CheckCircle2
+  CheckCircle2,
+  Edit3
 } from 'lucide-react';
 import { Exam, Subject, HomepageSettings, DEFAULT_HOMEPAGE_SETTINGS } from '../../types';
 import { saveHomepageSettings } from '../../services/db';
@@ -29,6 +30,7 @@ interface PinnedExamsConfigModalProps {
   subjects: Subject[];
   currentSettings: HomepageSettings;
   onSaved: (newSettings: HomepageSettings) => void;
+  onEditExam?: (exam: Exam) => void;
 }
 
 export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
@@ -37,7 +39,8 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
   exams,
   subjects,
   currentSettings,
-  onSaved
+  onSaved,
+  onEditExam
 }) => {
   const { user, profile } = useAuth();
   const [settings, setSettings] = useState<HomepageSettings>({
@@ -212,26 +215,26 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-xs animate-in fade-in duration-150">
       <div 
-        className="w-full max-w-3xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-slate-800"
+        className="w-full max-w-3xl max-h-[92vh] bg-white dark:bg-[#151e30] rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 flex flex-col overflow-hidden text-slate-800 dark:text-slate-100"
         role="dialog"
         aria-modal="true"
       >
         {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-amber-50/40 dark:bg-slate-900/60">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 border border-teal-200 flex items-center justify-center">
-              <Pin className="w-4 h-4 fill-teal-600" />
+            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-200 dark:border-amber-500/35 flex items-center justify-center">
+              <Pin className="w-4 h-4 fill-current" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <h3 className="text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
                 <span>Cấu hình Đề thi Ghim nổi bật</span>
-                <span className="text-[10px] font-semibold text-teal-800 bg-teal-100/70 px-2 py-0.5 rounded-full">
+                <span className="text-[10px] font-semibold text-teal-800 dark:text-teal-200 bg-teal-100/80 dark:bg-teal-500/20 px-2 py-0.5 rounded-full">
                   Trang chủ
                 </span>
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 Điều chỉnh số lượng đề ghim, môn học hiển thị và thứ tự ưu tiên cho học sinh
               </p>
             </div>
@@ -239,21 +242,21 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 transition-colors"
+            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex items-center gap-1 px-5 pt-3 border-b border-slate-100 bg-white">
+        <div className="flex items-center gap-1 px-5 pt-3 border-b border-slate-100 dark:border-slate-800 bg-white dark:bg-[#151e30] overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveTab('rules')}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 shrink-0 cursor-pointer ${
               activeTab === 'rules'
-                ? 'border-teal-600 text-teal-700 bg-teal-50/40'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
+                ? 'border-teal-600 text-teal-700 dark:text-teal-300 bg-teal-50/50 dark:bg-teal-500/15'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
             <Settings2 className="w-3.5 h-3.5" />
@@ -263,15 +266,15 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('select')}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 shrink-0 cursor-pointer ${
               activeTab === 'select'
-                ? 'border-teal-600 text-teal-700 bg-teal-50/40'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
+                ? 'border-teal-600 text-teal-700 dark:text-teal-300 bg-teal-50/50 dark:bg-teal-500/15'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
             <BookOpen className="w-3.5 h-3.5" />
             <span>Chọn đề ghim</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 text-slate-700 font-bold">
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold">
               {settings.pinnedExamIds?.length || 0}/{settings.maxPinnedExams}
             </span>
           </button>
@@ -279,16 +282,16 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('order')}
-            className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 ${
+            className={`px-3 py-2 text-xs font-semibold rounded-t-lg transition-colors border-b-2 flex items-center gap-1.5 shrink-0 cursor-pointer ${
               activeTab === 'order'
-                ? 'border-teal-600 text-teal-700 bg-teal-50/40'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
+                ? 'border-teal-600 text-teal-700 dark:text-teal-300 bg-teal-50/50 dark:bg-teal-500/15'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
             <span>Sắp xếp thứ tự</span>
             {orderedSelectedExams.length > 0 && (
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-teal-100 text-teal-800 font-bold">
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-teal-100 dark:bg-teal-500/25 text-teal-800 dark:text-teal-200 font-bold">
                 {orderedSelectedExams.length}
               </span>
             )}
@@ -298,8 +301,8 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {errorMsg && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+            <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/40 rounded-xl text-xs text-rose-700 dark:text-rose-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
@@ -308,31 +311,31 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
           {activeTab === 'rules' && (
             <div className="space-y-5 animate-in fade-in duration-100">
               {/* Toggle Enable Pinned Section */}
-              <div className="flex items-center justify-between p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+              <div className="flex items-center justify-between p-3.5 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-700 gap-3">
                 <div className="space-y-0.5">
-                  <span className="text-sm font-bold text-slate-900 block">
+                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100 block">
                     Bật khu vực &quot;Đề thi nổi bật&quot; trên trang chủ
                   </span>
-                  <span className="text-xs text-slate-500">
+                  <span className="text-xs text-slate-600 dark:text-slate-400">
                     Khi tắt, hệ thống sẽ ẩn hoàn toàn khu vực ghim đề và chỉ hiển thị danh mục bên dưới.
                   </span>
                 </div>
-                <label className="relative inline-flex items-center cursor-pointer">
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
                   <input
                     type="checkbox"
                     checked={settings.pinnedEnabled}
                     onChange={(e) => setSettings(prev => ({ ...prev, pinnedEnabled: e.target.checked }))}
                     className="sr-only peer"
                   />
-                  <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-teal-600"></div>
+                  <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-teal-600"></div>
                 </label>
               </div>
 
               {/* A. Max Pinned Exams */}
               <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-800 flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                   <span>A. Số lượng đề thi ghim tối đa</span>
-                  <span className="text-teal-700 font-semibold">{settings.maxPinnedExams} đề</span>
+                  <span className="text-teal-700 dark:text-teal-300 font-semibold">{settings.maxPinnedExams} đề</span>
                 </label>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
                   {[3, 4, 6, 8, 10].map(num => (
@@ -340,10 +343,10 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       key={`max-exam-${num}`}
                       type="button"
                       onClick={() => setSettings(prev => ({ ...prev, maxPinnedExams: num }))}
-                      className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border ${
+                      className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
                         settings.maxPinnedExams === num
                           ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       {num} đề
@@ -361,21 +364,21 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                           setSettings(prev => ({ ...prev, maxPinnedExams: val }));
                         }
                       }}
-                      className="w-full py-1.5 px-2 text-center text-xs font-bold bg-white border border-slate-200 rounded-xl focus:border-teal-500 focus:outline-none"
+                      className="w-full py-1.5 px-2 text-center text-xs font-bold bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-teal-500 focus:outline-none"
                       placeholder="Khác..."
                     />
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Số lượng đề thi hiển thị ở khu vực nổi bật sẽ không vượt quá con số này.
                 </p>
               </div>
 
               {/* B. Max Pinned Subjects */}
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <label className="text-xs font-bold text-slate-800 flex items-center justify-between">
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                   <span>B. Số lượng môn học được ghim tối đa</span>
-                  <span className="text-teal-700 font-semibold">{settings.maxPinnedSubjects} môn</span>
+                  <span className="text-teal-700 dark:text-teal-300 font-semibold">{settings.maxPinnedSubjects} môn</span>
                 </label>
                 <div className="grid grid-cols-4 gap-2">
                   {[1, 2, 3, 4].map(num => (
@@ -383,10 +386,10 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       key={`max-subj-${num}`}
                       type="button"
                       onClick={() => setSettings(prev => ({ ...prev, maxPinnedSubjects: num }))}
-                      className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border ${
+                      className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
                         settings.maxPinnedSubjects === num
                           ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                       }`}
                     >
                       {num} môn
@@ -395,10 +398,51 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                 </div>
               </div>
 
-              {/* C. Select Pinned Subjects */}
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <label className="text-xs font-bold text-slate-800 block">
-                  C. Chọn môn học được phép ghim (Đang chọn: {settings.pinnedSubjectIds.length}/{settings.maxPinnedSubjects} môn)
+              {/* Layout Mode Toggle: 2 Columns by Subject vs Catalog */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                  Bố cục hiển thị khu vực &quot;Đề thi nổi bật&quot;
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSettings(prev => ({ ...prev, pinnedLayoutMode: 'two_columns' }))}
+                    className={`p-3 rounded-xl text-left border-2 transition-all cursor-pointer ${
+                      settings.pinnedLayoutMode !== 'catalog'
+                        ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-500/15'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <p className="text-xs font-black text-slate-900 dark:text-slate-50">
+                      Chia 2 cột — mỗi bên 1 môn
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                      Giao diện thẻ nổi bật giống khu vực Tài liệu mới (CK1 Tin học).
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettings(prev => ({ ...prev, pinnedLayoutMode: 'catalog' }))}
+                    className={`p-3 rounded-xl text-left border-2 transition-all cursor-pointer ${
+                      settings.pinnedLayoutMode === 'catalog'
+                        ? 'border-teal-500 bg-teal-50/70 dark:bg-teal-500/15'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <p className="text-xs font-black text-slate-900 dark:text-slate-50">
+                      Theo chế độ Danh mục đề thi
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                      Đồng bộ Danh sách / Bảng / Lưới với danh mục bên dưới.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* C. Select Pinned Subjects & Per-Subject Count Limits */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                  C. Chọn môn học &amp; số lượng đề từng môn (Đang chọn: {settings.pinnedSubjectIds.length}/{settings.maxPinnedSubjects} môn)
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {availableSubjects.map(subjName => {
@@ -408,14 +452,14 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                         key={`subj-filter-${subjName}`}
                         type="button"
                         onClick={() => handleToggleSubject(subjName)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all border flex items-center gap-1.5 ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all border flex items-center gap-1.5 cursor-pointer ${
                           isChecked
-                            ? 'bg-teal-50 text-teal-800 border-teal-300 font-bold'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-teal-50 dark:bg-teal-500/20 text-teal-800 dark:text-teal-200 border-teal-300 dark:border-teal-400/50 font-bold'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                       >
                         <div className={`w-3.5 h-3.5 rounded flex items-center justify-center border text-[9px] ${
-                          isChecked ? 'bg-teal-600 text-white border-teal-600' : 'border-slate-300'
+                          isChecked ? 'bg-teal-600 text-white border-teal-600' : 'border-slate-300 dark:border-slate-600'
                         }`}>
                           {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
                         </div>
@@ -424,21 +468,77 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                     );
                   })}
                   {availableSubjects.length === 0 && (
-                    <span className="text-xs text-slate-400">Chưa có môn học nào trong hệ thống.</span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">Chưa có môn học nào trong hệ thống.</span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500">
-                  Nếu để trống không chọn môn nào, hệ thống sẽ cho phép ghim đề thuộc mọi môn học.
+
+                {/* Per-subject column & quantity editor */}
+                {settings.pinnedSubjectIds.length > 0 && (
+                  <div className="space-y-2 pt-2">
+                    <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                      Tùy chỉnh số lượng đề cho từng cột môn học:
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {settings.pinnedSubjectIds.map((subjName, idx) => {
+                        const currentLimit = settings.pinnedSubjectLimits?.[subjName] ?? 2;
+                        return (
+                          <div
+                            key={`subj-limit-${subjName}`}
+                            className="p-2.5 rounded-xl bg-amber-50/60 dark:bg-slate-900/70 border border-amber-200/90 dark:border-slate-700 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300 block">
+                                {idx === 0 ? 'Cột trái' : idx === 1 ? 'Cột phải' : `Cột ${idx + 1}`}
+                              </span>
+                              <span className="text-xs font-black text-slate-900 dark:text-slate-100 truncate block">
+                                {subjName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                value={currentLimit}
+                                onChange={(e) => {
+                                  const val = parseInt(e.target.value, 10);
+                                  if (!isNaN(val) && val > 0) {
+                                    setSettings(prev => {
+                                      const nextLimits = { ...(prev.pinnedSubjectLimits || {}), [subjName]: val };
+                                      const totalFromLimits = Object.entries(nextLimits)
+                                        .filter(([k]) => prev.pinnedSubjectIds.includes(k))
+                                        .reduce((sum, [, v]) => sum + v, 0);
+                                      return {
+                                        ...prev,
+                                        pinnedSubjectLimits: nextLimits,
+                                        maxPinnedExams: Math.max(prev.maxPinnedExams, totalFromLimits)
+                                      };
+                                    });
+                                  }
+                                }}
+                                className="w-14 py-1 px-2 text-center text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg text-slate-900 dark:text-slate-100"
+                              />
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">đề</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Nếu để trống không chọn môn nào, hệ thống sẽ cho phép ghim đề thuộc mọi môn học. Thứ tự chọn môn cũng là thứ tự Cột trái → Cột phải.
                 </p>
               </div>
 
               {/* E. Advanced Visibility & Integrity Rules */}
-              <div className="space-y-3 pt-3 border-t border-slate-100">
-                <label className="text-xs font-bold text-slate-800 block">
-                  E. Các quy tắc hiển thị và bảo mật dữ liệu
+              <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <label className="text-xs font-bold text-slate-800 dark:text-slate-200 block">
+                  D. Các quy tắc hiển thị và bảo mật dữ liệu
                 </label>
                 
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2.5 text-xs">
                   <label className="flex items-center gap-2.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -446,7 +546,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       onChange={(e) => setSettings(prev => ({ ...prev, excludePinnedFromList: e.target.checked }))}
                       className="rounded text-teal-600 focus:ring-teal-500 w-4 h-4"
                     />
-                    <span className="font-medium text-slate-700">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
                       <strong>Tự động loại đề ghim khỏi danh mục bên dưới</strong> (Không hiển thị trùng lặp đề)
                     </span>
                   </label>
@@ -458,7 +558,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       onChange={(e) => setSettings(prev => ({ ...prev, publishedOnly: e.target.checked }))}
                       className="rounded text-teal-600 focus:ring-teal-500 w-4 h-4"
                     />
-                    <span className="font-medium text-slate-700">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
                       Chỉ hiển thị các đề đã xuất bản (Ẩn đề bản nháp khỏi học sinh)
                     </span>
                   </label>
@@ -470,7 +570,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       onChange={(e) => setSettings(prev => ({ ...prev, hideExpired: e.target.checked }))}
                       className="rounded text-teal-600 focus:ring-teal-500 w-4 h-4"
                     />
-                    <span className="font-medium text-slate-700">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
                       Tự động ẩn đề đã hết hạn nộp bài khỏi khu vực nổi bật
                     </span>
                   </label>
@@ -491,7 +591,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Tìm tên đề hoặc mã đề..."
-                    className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-teal-500 focus:outline-none"
+                    className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:border-teal-500 focus:outline-none"
                   />
                 </div>
 
@@ -499,7 +599,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                   <select
                     value={gradeFilter}
                     onChange={(e) => setGradeFilter(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none"
+                    className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none"
                   >
                     <option value="all">Tất cả khối</option>
                     <option value="6">Khối 6</option>
@@ -514,7 +614,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                   <select
                     value={subjectFilter}
                     onChange={(e) => setSubjectFilter(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none"
+                    className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none"
                   >
                     <option value="all">Tất cả môn</option>
                     {availableSubjects.map(s => (
@@ -525,13 +625,13 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
               </div>
 
               {/* Status indicator */}
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500 px-1">
-                <span>Đã chọn: <strong className="text-teal-700">{settings.pinnedExamIds?.length || 0}</strong> / {settings.maxPinnedExams} đề</span>
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-400 px-1">
+                <span>Đã chọn: <strong className="text-teal-700 dark:text-teal-300">{settings.pinnedExamIds?.length || 0}</strong> / {settings.maxPinnedExams} đề</span>
                 <span>Tìm thấy: {filteredExams.length} đề thi phù hợp</span>
               </div>
 
               {/* Exam items list */}
-              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-[380px] overflow-y-auto bg-slate-50/40">
+              <div className="border border-slate-200 dark:border-slate-700 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 max-h-[380px] overflow-y-auto bg-slate-50/40 dark:bg-slate-900/40">
                 {filteredExams.map(exam => {
                   const isSelected = (settings.pinnedExamIds || []).includes(exam.id);
                   return (
@@ -539,20 +639,22 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       key={`exam-row-${exam.id}`}
                       onClick={() => handleToggleExam(exam)}
                       className={`p-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                        isSelected ? 'bg-teal-50/70 hover:bg-teal-50' : 'bg-white hover:bg-slate-50'
+                        isSelected
+                          ? 'bg-teal-50/70 dark:bg-teal-500/15 hover:bg-teal-50 dark:hover:bg-teal-500/20'
+                          : 'bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800/70'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <div className={`w-4 h-4 rounded flex items-center justify-center border text-[10px] shrink-0 ${
-                          isSelected ? 'bg-teal-600 text-white border-teal-600' : 'border-slate-300 bg-white'
+                          isSelected ? 'bg-teal-600 text-white border-teal-600' : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
                         }`}>
                           {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
                         </div>
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 truncate">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                             {exam.title}
                           </p>
-                          <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap">
                             <span>Khối {exam.grade || '?'}</span>
                             <span>•</span>
                             <span>{exam.subjectName || 'Chung'}</span>
@@ -564,16 +666,30 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         {exam.isSecure && (
-                          <span className="text-[10px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded">
+                          <span className="text-[10px] font-semibold text-rose-700 dark:text-rose-200 bg-rose-50 dark:bg-rose-500/20 border border-rose-200 dark:border-rose-400/35 px-1.5 py-0.5 rounded">
                             Bảo mật
                           </span>
                         )}
                         {!exam.isPublished && (
-                          <span className="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                          <span className="text-[10px] font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-400/35 px-1.5 py-0.5 rounded">
                             Nháp
                           </span>
+                        )}
+                        {onEditExam && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onClose();
+                              onEditExam(exam);
+                            }}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer"
+                            title="Chỉnh sửa thông tin hiển thị đề thi"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
                         )}
                       </div>
                     </div>
@@ -581,7 +697,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                 })}
 
                 {filteredExams.length === 0 && (
-                  <div className="p-8 text-center text-slate-400 text-xs">
+                  <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs">
                     Không tìm thấy đề thi nào phù hợp với bộ lọc hiện tại.
                   </div>
                 )}
@@ -592,40 +708,53 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
           {/* TAB 3: ORDER PRIORITY */}
           {activeTab === 'order' && (
             <div className="space-y-3 animate-in fade-in duration-100">
-              <div className="p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl text-xs text-amber-900 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-amber-600 shrink-0" />
+              <div className="p-3 bg-amber-50/70 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/35 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+                <Layers className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span>
                   Sử dụng các nút <strong>Lên</strong> và <strong>Xuống</strong> để sắp xếp thứ tự ưu tiên hiển thị đề thi từ trên xuống dưới trên trang chủ.
                 </span>
               </div>
 
               {orderedSelectedExams.length > 0 ? (
-                <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white overflow-hidden">
+                <div className="border border-slate-200 dark:border-slate-700 rounded-xl divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
                   {orderedSelectedExams.map((exam, idx) => (
                     <div
                       key={`order-${exam.id}`}
-                      className="p-3 flex items-center justify-between gap-3 bg-white hover:bg-slate-50 transition-colors"
+                      className="p-3 flex items-center justify-between gap-3 bg-white dark:bg-[#111827] hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
+                        <span className="w-6 h-6 rounded-full bg-teal-50 dark:bg-teal-500/20 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-500/35 font-bold text-xs flex items-center justify-center shrink-0">
                           {idx + 1}
                         </span>
                         <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 truncate">
+                          <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                             {exam.title}
                           </p>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                             Khối {exam.grade} • {exam.subjectName} • {exam.durationMinutes} phút
                           </p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        {onEditExam && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onClose();
+                              onEditExam(exam);
+                            }}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors cursor-pointer"
+                            title="Chỉnh sửa thông tin đề thi"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={idx === 0}
                           onClick={() => handleMoveUp(idx)}
-                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
                           title="Di chuyển lên"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
@@ -634,7 +763,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                           type="button"
                           disabled={idx === orderedSelectedExams.length - 1}
                           onClick={() => handleMoveDown(idx)}
-                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
                           title="Di chuyển xuống"
                         >
                           <ArrowDown className="w-3.5 h-3.5" />
@@ -644,7 +773,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                   ))}
                 </div>
               ) : (
-                <div className="p-8 text-center text-slate-400 text-xs border border-dashed border-slate-200 rounded-xl">
+                <div className="p-8 text-center text-slate-500 dark:text-slate-400 text-xs border border-dashed border-slate-300 dark:border-slate-700 rounded-xl">
                   Chưa có đề thi nào được chọn để ghim. Hãy chuyển sang tab &quot;Chọn đề ghim&quot; để chọn đề trước.
                 </div>
               )}
@@ -653,11 +782,11 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-100 flex items-center justify-between bg-slate-50">
+        <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900/60">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-200/60 transition-colors"
+            className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-xl hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             Hủy bỏ
           </button>
@@ -667,7 +796,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
               type="button"
               onClick={handleSave}
               disabled={isSaving}
-              className="px-5 py-2 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-xs transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className="px-5 py-2 text-xs font-bold bg-teal-600 hover:bg-teal-700 dark:bg-teal-600 dark:hover:bg-teal-500 text-white rounded-xl shadow-xs transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
               {isSaving ? (
                 <span>Đang lưu...</span>

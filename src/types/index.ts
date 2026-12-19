@@ -307,6 +307,8 @@ export interface HomepageSettings {
   publishedOnly: boolean; // only show published exams
   hideExpired: boolean; // hide expired exams
   excludePinnedFromList: boolean; // automatically exclude pinned exams from catalog below
+  pinnedLayoutMode?: 'two_columns' | 'catalog'; // two columns by subject (styled like Featured Study Posts) or match catalog displayMode
+  pinnedSubjectLimits?: Record<string, number>; // optional per-subject max exam count, e.g. { "Toán": 2, "Tin học": 2 }
   pinnedStartTime?: string; // optional start time for pinning
   pinnedEndTime?: string; // optional end time for pinning
   visibilityMode?: 'all' | 'students_and_teachers' | 'teachers_only';
@@ -324,6 +326,8 @@ export const DEFAULT_HOMEPAGE_SETTINGS: HomepageSettings = {
   publishedOnly: true,
   hideExpired: true,
   excludePinnedFromList: true,
+  pinnedLayoutMode: 'two_columns',
+  pinnedSubjectLimits: {},
   visibilityMode: 'all',
   updatedAt: new Date().toISOString()
 };

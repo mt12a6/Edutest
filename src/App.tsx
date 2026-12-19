@@ -439,7 +439,7 @@ function MainApp() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-800 overflow-x-hidden">
+    <div className="min-h-screen bg-[#faf9f5] dark:bg-[#0b0f19] flex flex-col text-slate-800 dark:text-slate-100 overflow-x-hidden">
       
       {/* Navbar */}
       <Navbar
@@ -450,7 +450,7 @@ function MainApp() {
       />
 
       {/* Main Container */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex-1 flex gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex-1 flex gap-6 lg:gap-7">
         
         {/* Sidebar */}
         <Sidebar
@@ -724,16 +724,16 @@ function MainApp() {
           ) : currentTab === 'admin-backup' ? (
             <BackupRestoreManager />
           ) : currentTab === 'vannghe-scoring' ? (
-            !vanNgheEnabled && activeRole === 'student' ? (
+            activeRole === 'student' ? (
               <div className="max-w-lg mx-auto my-12 p-6 sm:p-8 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-center space-y-3 shadow-xs">
                 <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center mx-auto">
                   <Lock className="w-5 h-5 text-slate-500 dark:text-slate-400" />
                 </div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Mục chấm điểm văn nghệ hiện đang tạm ẩn
+                  Mục này chỉ dành cho Giáo viên &amp; Quản trị viên
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Ban tổ chức đã tạm ẩn khu vực chấm điểm văn nghệ 20/11. Vui lòng quay lại sau.
+                  Vui lòng quay lại trang chủ để xem bài thi và tài liệu học tập.
                 </p>
                 <div className="pt-1">
                   <button

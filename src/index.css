@@ -21,53 +21,53 @@ html.dark body {
   color: #f1f5f9;
 }
 
-html.dark .bg-slate-100 {
-  background-color: #0b0f19 !important;
+html.dark .bg-slate-100:not([class*="dark:bg-"]) {
+  background-color: #0f172a !important;
 }
 
-html.dark .bg-slate-50 {
+html.dark .bg-slate-50:not([class*="dark:bg-"]) {
   background-color: #111827 !important;
 }
 
-html.dark .bg-white {
-  background-color: #172033 !important;
+html.dark .bg-white:not([class*="dark:bg-"]) {
+  background-color: #151e30 !important;
   color: #f1f5f9;
 }
 
-html.dark .border-slate-200,
-html.dark .border-slate-100 {
-  border-color: #1f293d !important;
+html.dark .border-slate-200:not([class*="dark:border-"]),
+html.dark .border-slate-100:not([class*="dark:border-"]) {
+  border-color: #263248 !important;
 }
 
-html.dark .border-slate-300 {
+html.dark .border-slate-300:not([class*="dark:border-"]) {
   border-color: #334155 !important;
 }
 
-html.dark .text-slate-900,
-html.dark .text-slate-800 {
+html.dark .text-slate-900:not([class*="dark:text-"]),
+html.dark .text-slate-800:not([class*="dark:text-"]) {
   color: #f8fafc !important;
 }
 
-html.dark .text-slate-700,
-html.dark .text-slate-600 {
+html.dark .text-slate-700:not([class*="dark:text-"]),
+html.dark .text-slate-600:not([class*="dark:text-"]) {
   color: #cbd5e1 !important;
 }
 
-html.dark .text-slate-500 {
+html.dark .text-slate-500:not([class*="dark:text-"]) {
   color: #94a3b8 !important;
 }
 
-html.dark input, 
-html.dark select, 
-html.dark textarea {
-  background-color: #111827 !important;
+html.dark input:not([class*="dark:bg-"]):not([class*="bg-transparent"]),
+html.dark select:not([class*="dark:bg-"]):not([class*="bg-transparent"]),
+html.dark textarea:not([class*="dark:bg-"]):not([class*="bg-transparent"]) {
+  background-color: #0f172a !important;
   color: #f8fafc !important;
   border-color: #334155 !important;
 }
 
 html.dark input::placeholder,
 html.dark textarea::placeholder {
-  color: #64748b !important;
+  color: #94a3b8 !important;
 }
 
 /* Custom scrollbars */

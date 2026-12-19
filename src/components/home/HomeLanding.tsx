@@ -247,14 +247,28 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       return (a.subjectName || '').localeCompare(b.subjectName || '', 'vi');
     });
 
-    // 4. Cap to maxPinnedExams
-    const capped = candidates.slice(0, homepageSettings.maxPinnedExams || 4);
+    // 4. Apply optional per-subject exam limits (pinnedSubjectLimits)
+    const subjectLimits = homepageSettings.pinnedSubjectLimits || {};
+    const subjectCounts = new Map<string, number>();
+    const limitedBySubject = candidates.filter(e => {
+      const sName = e.subjectName || 'Khác';
+      const customLimit = subjectLimits[sName];
+      if (typeof customLimit === 'number' && customLimit > 0) {
+        const used = subjectCounts.get(sName) || 0;
+        if (used >= customLimit) return false;
+        subjectCounts.set(sName, used + 1);
+      }
+      return true;
+    });
+
+    // 5. Cap to maxPinnedExams
+    const capped = limitedBySubject.slice(0, homepageSettings.maxPinnedExams || 4);
     const idSet = new Set<string>(capped.map(e => e.id));
 
     return { pinnedExams: capped, pinnedExamIdSet: idSet };
   }, [visibleExams, homepageSettings, canManageExam]);
 
-  // Group pinned exams by Subject to display parallel 2 columns when 2 subjects are pinned (e.g. Toán and Tin học)
+  // Group pinned exams by Subject (preserving configured pinnedSubjectIds order for Left/Right columns)
   const pinnedBySubject = useMemo(() => {
     const map = new Map<string, Exam[]>();
     pinnedExams.forEach(e => {
@@ -262,11 +276,20 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       if (!map.has(subj)) map.set(subj, []);
       map.get(subj)!.push(e);
     });
-    return Array.from(map.entries()).map(([subjectName, examList]) => ({
-      subjectName,
-      exams: examList
-    }));
-  }, [pinnedExams]);
+    const orderIdx = new Map<string, number>();
+    (homepageSettings.pinnedSubjectIds || []).forEach((s, idx) => orderIdx.set(s, idx));
+    return Array.from(map.entries())
+      .map(([subjectName, examList]) => ({
+        subjectName,
+        exams: examList,
+        limit: homepageSettings.pinnedSubjectLimits?.[subjectName]
+      }))
+      .sort((a, b) => {
+        const ia = orderIdx.has(a.subjectName) ? orderIdx.get(a.subjectName)! : 999;
+        const ib = orderIdx.has(b.subjectName) ? orderIdx.get(b.subjectName)! : 999;
+        return ia - ib;
+      });
+  }, [pinnedExams, homepageSettings.pinnedSubjectIds, homepageSettings.pinnedSubjectLimits]);
 
   // =========================================================================
   // UNPINNED CATALOG EXAMS (Excluded pinned exams to avoid duplication)
@@ -492,43 +515,45 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   };
 
   return (
-    <div className="space-y-4 sm:space-y-5 pb-12 animate-in fade-in duration-200 overflow-x-hidden">
+    <div className="max-w-4xl xl:max-w-[920px] mx-auto space-y-5 pb-12 animate-in fade-in duration-200 overflow-x-hidden">
 
       {/* ================================================================= */}
-      {/* 2. BANNER CHÍNH (Nền xanh than #14243B & Teal #009F91, Tối giản, Chuyên nghiệp) */}
+      {/* 2. BANNER CHÍNH (Nền chuyển sắc Teal – Xanh biển có điểm nhấn nổi bật) */}
       {/* ================================================================= */}
-      <div className="relative overflow-hidden rounded-2xl bg-[#14243B] text-white p-4 sm:p-5 lg:p-5.5 shadow-md border border-slate-800">
-        {/* Subtle geometric light accent */}
-        <div className="absolute top-0 right-0 w-80 h-80 bg-teal-600/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#0e4f5c] via-[#0f6b6e] to-[#133b5c] dark:from-[#0d2b36] dark:via-[#113140] dark:to-[#0f1c2e] text-white p-4 sm:p-6 shadow-md border border-teal-600/40 dark:border-teal-500/35">
+        {/* Accent glow orbs */}
+        <div className="absolute -top-12 -right-12 w-72 h-72 bg-amber-300/20 dark:bg-teal-400/15 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute -bottom-14 -left-10 w-60 h-60 bg-cyan-300/20 dark:bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute top-0 inset-x-0 h-1 bg-gradient-to-r from-amber-300 via-teal-300 to-cyan-300 opacity-85" />
 
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           {/* Left: Branding & Core Message */}
           <div className="flex-1 min-w-0 space-y-1.5">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-[#009F91]/20 text-teal-300 border border-[#009F91]/30 shrink-0">
-                <Sparkles className="w-3.5 h-3.5 text-teal-400" />
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-400/20 text-amber-200 border border-amber-300/40 shrink-0 backdrop-blur-xs">
+                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
                 <span>EduTest PRO</span>
               </span>
-              <span className="text-xs text-slate-400 hidden sm:inline">
+              <span className="text-xs font-medium text-teal-100/90 hidden sm:inline">
                 Khảo thí Trực tuyến THCS &amp; THPT
               </span>
             </div>
 
-            <h1 className="text-lg sm:text-xl font-black tracking-tight text-white leading-snug">
+            <h1 className="text-lg sm:text-xl font-black tracking-tight text-white leading-snug drop-shadow-2xs">
               HỆ THỐNG THI TRỰC TUYẾN THÔNG MINH
             </h1>
 
-            <p className="text-xs sm:text-[13px] text-slate-300 leading-relaxed max-w-2xl">
+            <p className="text-xs sm:text-[13px] text-teal-50/90 leading-relaxed max-w-xl">
               Nền tảng kiểm tra, đánh giá và luyện tập dành cho giáo viên và học sinh.
             </p>
           </div>
 
-          {/* Right: Quick Exam Code Entry only (prevents squeezing left title) */}
-          <div className="w-full sm:w-80 shrink-0">
+          {/* Right: Quick Exam Code Entry */}
+          <div className="w-full lg:w-72 shrink-0">
             <form onSubmit={handleEnterExamCode} className="w-full">
-              <div className="flex items-center bg-slate-900/90 p-1 rounded-xl border border-slate-700 shadow-inner">
+              <div className="flex items-center bg-white/95 dark:bg-slate-900/90 p-1 rounded-xl border border-white/40 dark:border-slate-700 shadow-sm">
                 <div className="relative flex-1 flex items-center min-w-0">
-                  <KeyRound className="w-4 h-4 text-teal-400 absolute left-3 shrink-0" />
+                  <KeyRound className="w-4 h-4 text-teal-600 dark:text-teal-400 absolute left-3 shrink-0" />
                   <input
                     type="text"
                     value={examCodeInput}
@@ -537,21 +562,21 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                       if (codeError) setCodeError(null);
                     }}
                     placeholder="Nhập mã đề (VD: TOAN6)..."
-                    className="w-full pl-9 pr-2 py-1.5 text-xs font-semibold text-white placeholder-slate-400 bg-transparent border-none focus:outline-none uppercase"
+                    className="w-full pl-9 pr-2 py-1.5 text-xs font-semibold text-slate-900 dark:text-white placeholder-slate-400 bg-transparent border-none focus:outline-none uppercase"
                   />
                 </div>
                 <button
                   type="submit"
-                  className="px-3.5 py-1.5 min-h-[32px] bg-[#009F91] hover:bg-teal-600 text-white font-bold text-xs rounded-lg shadow-sm transition-all flex items-center gap-1.5 cursor-pointer shrink-0 active:scale-95"
+                  className="px-3.5 py-1.5 min-h-[32px] bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs rounded-lg shadow-xs transition-all flex items-center gap-1.5 cursor-pointer shrink-0 active:scale-95"
                 >
-                  <Play className="w-3 h-3 fill-white shrink-0" />
+                  <Play className="w-3 h-3 fill-current shrink-0" />
                   <span>Vào thi</span>
                 </button>
               </div>
 
               {codeError && (
-                <div className="mt-1.5 p-2 bg-rose-500/20 border border-rose-400/40 rounded-lg text-xs text-rose-200 flex items-center gap-1.5 animate-in fade-in">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <div className="mt-1.5 p-2 bg-rose-950/65 border border-rose-300/40 rounded-lg text-xs text-rose-100 flex items-center gap-1.5 animate-in fade-in">
+                  <AlertCircle className="w-3.5 h-3.5 text-rose-300 shrink-0" />
                   <span className="break-words [overflow-wrap:anywhere] flex-1">{codeError}</span>
                 </div>
               )}
@@ -559,105 +584,94 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
           </div>
         </div>
 
-        {/* Balanced Quick Action Buttons Row */}
-        <div className="relative z-10 flex flex-wrap items-center gap-2 pt-3 mt-3 border-t border-slate-800/80">
-          <button
-            type="button"
-            onClick={() => onNavigateTab('plickers-online')}
-            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
-          >
-            <MonitorPlay className="w-3.5 h-3.5" />
-            <span>Plickers Online (Máy tính)</span>
-          </button>
+        {/* Staff-only Quick Action Buttons Row (hidden completely from students) */}
+        {isPrivilegedStaff && (
+          <div className="relative z-10 flex flex-wrap items-center gap-2 pt-3 mt-3 border-t border-white/15">
+            <button
+              type="button"
+              onClick={onOpenWordUpload}
+              className="px-3 py-1.5 bg-blue-500 hover:bg-blue-400 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              <span>Nhập đề (Link / Word / PDF)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('omr-grading')}
+              className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Library className="w-3.5 h-3.5" />
+              <span>Thư viện phiếu OMR 2026</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVanNgheSettingsModal(true)}
+              className="px-2.5 py-1.5 bg-rose-500 hover:bg-rose-400 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+              title="Ẩn/hiện và chỉnh sửa mục Văn nghệ 20/11"
+            >
+              <Music className="w-3.5 h-3.5" />
+              <span>Văn nghệ 20/11</span>
+            </button>
+            {onOpenSchoolSettings && (
+              <button
+                type="button"
+                onClick={onOpenSchoolSettings}
+                className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 border border-white/25 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+              >
+                <Building2 className="w-3.5 h-3.5 text-amber-300" />
+                <span>Trường &amp; Điểm</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowPinConfigModal(true)}
+              className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 border border-white/25 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-teal-200" />
+              <span>Cấu hình ghim</span>
+            </button>
+          </div>
+        )}
 
-          {isPrivilegedStaff && (
-            <>
-              <button
-                type="button"
-                onClick={onOpenWordUpload}
-                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <FileUp className="w-3.5 h-3.5" />
-                <span>Nhập đề (Link / Word / PDF)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('omr-grading')}
-                className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
-              >
-                <Library className="w-3.5 h-3.5" />
-                <span>Thư viện phiếu OMR 2026</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowVanNgheSettingsModal(true)}
-                className="px-2.5 py-1.5 bg-rose-600/90 hover:bg-rose-500 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
-                title="Ẩn/hiện và chỉnh sửa mục Văn nghệ 20/11"
-              >
-                <Music className="w-3.5 h-3.5" />
-                <span>Văn nghệ 20/11</span>
-              </button>
-              {onOpenSchoolSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSchoolSettings}
-                  className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
-                >
-                  <Building2 className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Trường &amp; Điểm</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowPinConfigModal(true)}
-                className="px-2.5 py-1.5 bg-white/10 hover:bg-white/20 text-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shrink-0"
-              >
-                <Settings2 className="w-3.5 h-3.5 text-teal-300" />
-                <span>Cấu hình ghim</span>
-              </button>
-            </>
-          )}
-        </div>
-
-        {/* 4 Stats Cards integrated directly inside Banner with compact elegant layout */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 mt-3.5 border-t border-slate-800/80">
-          <div className="bg-white/5 rounded-xl p-2.5 sm:p-3 border border-white/5 flex items-center justify-between">
+        {/* 4 Stats Cards integrated directly inside Banner with frosted glass contrast */}
+        <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 mt-3.5 border-t border-white/15">
+          <div className="bg-white/12 backdrop-blur-xs rounded-xl p-2.5 sm:p-3 border border-white/20 flex items-center justify-between">
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Đề thi</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-100/85 block">Đề thi</span>
               <p className="text-base sm:text-lg font-black text-white">{totalExams}</p>
             </div>
-            <div className="w-7 h-7 rounded-lg bg-teal-500/10 flex items-center justify-center">
-              <BookOpen className="w-3.5 h-3.5 text-teal-400" />
+            <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center">
+              <BookOpen className="w-3.5 h-3.5 text-teal-200" />
             </div>
           </div>
 
-          <div className="bg-white/5 rounded-xl p-2.5 sm:p-3 border border-white/5 flex items-center justify-between">
+          <div className="bg-white/12 backdrop-blur-xs rounded-xl p-2.5 sm:p-3 border border-white/20 flex items-center justify-between">
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Lớp học</span>
-              <p className="text-base sm:text-lg font-black text-emerald-400">{totalClasses}</p>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-100/85 block">Lớp học</span>
+              <p className="text-base sm:text-lg font-black text-emerald-200">{totalClasses}</p>
             </div>
-            <div className="w-7 h-7 rounded-lg bg-emerald-500/10 flex items-center justify-center">
-              <GraduationCap className="w-3.5 h-3.5 text-emerald-400" />
+            <div className="w-7 h-7 rounded-lg bg-emerald-400/20 flex items-center justify-center">
+              <GraduationCap className="w-3.5 h-3.5 text-emerald-200" />
             </div>
           </div>
 
-          <div className="bg-white/5 rounded-xl p-2.5 sm:p-3 border border-white/5 flex items-center justify-between">
+          <div className="bg-white/12 backdrop-blur-xs rounded-xl p-2.5 sm:p-3 border border-white/20 flex items-center justify-between">
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Kỳ thi</span>
-              <p className="text-base sm:text-lg font-black text-amber-400">{activeExams}</p>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-100/85 block">Kỳ thi</span>
+              <p className="text-base sm:text-lg font-black text-amber-200">{activeExams}</p>
             </div>
-            <div className="w-7 h-7 rounded-lg bg-amber-500/10 flex items-center justify-center">
-              <Clock className="w-3.5 h-3.5 text-amber-400" />
+            <div className="w-7 h-7 rounded-lg bg-amber-400/20 flex items-center justify-center">
+              <Clock className="w-3.5 h-3.5 text-amber-200" />
             </div>
           </div>
 
-          <div className="bg-white/5 rounded-xl p-2.5 sm:p-3 border border-white/5 flex items-center justify-between">
+          <div className="bg-white/12 backdrop-blur-xs rounded-xl p-2.5 sm:p-3 border border-white/20 flex items-center justify-between">
             <div>
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Thí sinh</span>
-              <p className="text-base sm:text-lg font-black text-cyan-400">~{estimatedStudents}</p>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-teal-100/85 block">Thí sinh</span>
+              <p className="text-base sm:text-lg font-black text-cyan-200">~{estimatedStudents}</p>
             </div>
-            <div className="w-7 h-7 rounded-lg bg-cyan-500/10 flex items-center justify-center">
-              <Users className="w-3.5 h-3.5 text-cyan-400" />
+            <div className="w-7 h-7 rounded-lg bg-cyan-400/20 flex items-center justify-center">
+              <Users className="w-3.5 h-3.5 text-cyan-200" />
             </div>
           </div>
         </div>
@@ -665,8 +679,8 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
 
       {/* Pin Action Toast Notification */}
       {pinActionSuccess && (
-        <div className="p-3 bg-teal-50 border border-teal-200 text-teal-900 rounded-xl text-xs flex items-center gap-2 animate-in fade-in">
-          <Pin className="w-4 h-4 text-teal-600 shrink-0 fill-teal-600" />
+        <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 dark:bg-emerald-950/70 dark:border-emerald-500/30 dark:text-emerald-200 rounded-xl text-xs flex items-center gap-2 animate-in fade-in">
+          <Pin className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 fill-current" />
           <span className="font-bold">{pinActionSuccess}</span>
         </div>
       )}
@@ -678,24 +692,60 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
 
       {/* ================================================================= */}
       {/* 3. KHU VỰC ĐỀ THI ĐƯỢC GHIM: "ĐỀ THI NỔI BẬT" */}
+      {/* Hỗ trợ chia 2 cột theo từng môn với giao diện đồng bộ TÀI LIỆU MỚI */}
       {/* ================================================================= */}
-      {homepageSettings.pinnedEnabled && (
-        <section className="space-y-3">
+      {homepageSettings.pinnedEnabled && (pinnedExams.length > 0 || isPrivilegedStaff) && (() => {
+        const useTwoColumnsStyle = homepageSettings.pinnedLayoutMode !== 'catalog';
+        const columnThemes = ['teal', 'blue', 'indigo', 'emerald', 'amber', 'rose'] as const;
+        const headerBadgeColors = [
+          'bg-teal-600 text-white',
+          'bg-blue-600 text-white',
+          'bg-indigo-600 text-white',
+          'bg-emerald-600 text-white',
+          'bg-amber-500 text-slate-950',
+          'bg-rose-600 text-white'
+        ];
+        const headerCountColors = [
+          'bg-teal-50 text-teal-800 border-teal-200 dark:bg-teal-500/20 dark:text-teal-200 dark:border-teal-400/35',
+          'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-500/20 dark:text-blue-200 dark:border-blue-400/35',
+          'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-400/35',
+          'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/35',
+          'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/35',
+          'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/35'
+        ];
+        return (
+        <section
+          aria-label="Đề thi nổi bật"
+          className={
+            useTwoColumnsStyle
+              ? 'relative overflow-hidden rounded-2xl border-2 border-amber-300/90 dark:border-amber-500/35 bg-gradient-to-br from-amber-50/90 via-white to-teal-50/60 dark:from-[#1b2234] dark:via-[#151e30] dark:to-[#11262c] p-4 sm:p-5 shadow-sm space-y-4'
+              : 'bg-white dark:bg-[#151e30] p-4 sm:p-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-4'
+          }
+        >
           {/* Header Row */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-200 flex items-center justify-center">
-                <Pin className="w-3.5 h-3.5 fill-teal-600" />
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-amber-200/70 dark:border-slate-800">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-xs shrink-0">
+                <Pin className="w-4 h-4 fill-current" />
               </div>
-              <h2 className="text-base sm:text-lg font-black text-slate-900">
-                ĐỀ THI NỔI BẬT
-              </h2>
-              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">
-                Ưu tiên
-              </span>
-              <span className="text-xs text-slate-400 hidden sm:inline">
-                ({pinnedExams.length}/{homepageSettings.maxPinnedExams} đề)
-              </span>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-slate-50 tracking-tight">
+                    ĐỀ THI NỔI BẬT
+                  </h2>
+                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-teal-600 text-white shadow-2xs">
+                    Ưu tiên
+                  </span>
+                  <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
+                    ({pinnedExams.length}/{homepageSettings.maxPinnedExams} đề)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  {useTwoColumnsStyle
+                    ? 'Phân chia rõ theo từng môn học — bấm vào từng đề để vào thi ngay.'
+                    : 'Các đề thi trọng tâm được giáo viên chọn lọc và ghim ưu tiên lên đầu trang chủ.'}
+                </p>
+              </div>
             </div>
 
             {/* Teacher / Admin: Quick config trigger */}
@@ -703,44 +753,88 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
               <button
                 type="button"
                 onClick={() => setShowPinConfigModal(true)}
-                className="self-start sm:self-auto px-2.5 py-1 text-xs font-semibold text-slate-600 hover:text-teal-700 hover:bg-slate-100 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer border border-slate-200"
+                className="self-start sm:self-auto px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-100 bg-white hover:bg-amber-50 border border-amber-300 dark:bg-slate-800 dark:hover:bg-amber-500/15 dark:border-amber-500/40 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs shrink-0"
               >
-                <Settings2 className="w-3.5 h-3.5 text-teal-600" />
-                <span>Cấu hình đề ghim</span>
+                <Settings2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Cấu hình 2 cột &amp; đề ghim</span>
               </button>
             )}
           </div>
 
-          {/* Pinned Exams List */}
+          {/* Pinned Exams Content */}
           {pinnedExams.length > 0 ? (
-            pinnedBySubject.length === 2 ? (
-              /* Two Distinct Parallel Columns on Desktop (1 Column on Mobile) */
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {pinnedBySubject.map((group) => (
-                  <div 
-                    key={group.subjectName} 
-                    className="bg-slate-50/80 p-4 rounded-3xl border border-slate-200/90 space-y-3 shadow-2xs"
-                  >
-                    <div className="flex items-center justify-between px-1 border-b border-slate-200/70 pb-2.5">
-                      <div className="flex items-center gap-2">
-                        <div className="w-7 h-7 rounded-xl bg-teal-600 text-white font-black flex items-center justify-center text-xs shadow-xs">
-                          {group.subjectName[0]?.toUpperCase()}
+            useTwoColumnsStyle ? (
+              <div className={`grid grid-cols-1 ${pinnedBySubject.length >= 2 ? 'md:grid-cols-2' : ''} gap-4`}>
+                {pinnedBySubject.map((group, colIdx) => {
+                  const accent = columnThemes[colIdx % columnThemes.length];
+                  const badgeBg = headerBadgeColors[colIdx % headerBadgeColors.length];
+                  const countColor = headerCountColors[colIdx % headerCountColors.length];
+                  return (
+                    <div
+                      key={`pinned-col-${group.subjectName}`}
+                      className="space-y-3 rounded-xl bg-white/60 dark:bg-slate-900/40 border border-amber-200/80 dark:border-slate-700/80 p-3.5"
+                    >
+                      {/* Column Header */}
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-amber-200/70 dark:border-slate-700/80">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`w-7 h-7 rounded-lg font-black text-xs flex items-center justify-center shadow-2xs shrink-0 ${badgeBg}`}>
+                            {group.subjectName[0]?.toUpperCase() || 'M'}
+                          </span>
+                          <h3 className="text-sm font-black text-slate-900 dark:text-slate-50 uppercase tracking-tight truncate">
+                            Môn {group.subjectName}
+                          </h3>
                         </div>
-                        <h3 className="text-sm font-black text-slate-900 uppercase tracking-tight">
-                          Môn {group.subjectName}
-                        </h3>
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold border shrink-0 ${countColor}`}>
+                          {group.limit ? `${group.exams.length}/${group.limit} đề` : `${group.exams.length} đề`}
+                        </span>
                       </div>
-                      <span className="text-[11px] font-bold text-teal-800 bg-teal-100/80 px-2.5 py-0.5 rounded-full">
-                        {group.exams.length} đề thi nổi bật
-                      </span>
-                    </div>
 
-                    <div className="space-y-3">
-                      {group.exams.map(exam => (
+                      {/* Cards styled like FeaturedStudyPostsSection */}
+                      <div className={pinnedBySubject.length === 1 ? 'grid grid-cols-1 sm:grid-cols-2 gap-3' : 'space-y-3'}>
+                        {group.exams.map((exam) => (
+                          <ExamCard
+                            key={`pinned-featured-${exam.id}`}
+                            exam={exam}
+                            displayMode="grid"
+                            variant="featured"
+                            accentTheme={accent}
+                            isPinned={true}
+                            canManage={canManageExam(exam)}
+                            canPin={canPin(exam)}
+                            isLoadingThis={loadingExamId === exam.id}
+                            onTakeExam={handleTakeExam}
+                            onShareExam={setShareExamTarget}
+                            onTogglePin={handleTogglePin}
+                            onEditExam={onEditExam}
+                            onDeleteExam={setExamToDelete}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : displayMode === 'table' ? (
+              <div className="bg-white dark:bg-[#111827] rounded-xl border border-slate-200/90 dark:border-slate-800 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                        <th className="py-3 px-3.5">Tên đề thi</th>
+                        <th className="py-3 px-3">Môn học</th>
+                        <th className="py-3 px-3">Khối</th>
+                        <th className="py-3 px-3">Thời gian</th>
+                        <th className="py-3 px-3">Số câu</th>
+                        <th className="py-3 px-3">Trạng thái</th>
+                        <th className="py-3 px-3.5 text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {pinnedExams.map(exam => (
                         <ExamCard
-                          key={`pinned-${exam.id}`}
+                          key={`pinned-table-${exam.id}`}
                           exam={exam}
-                          displayMode="grid"
+                          displayMode="table"
                           isPinned={true}
                           canManage={canManageExam(exam)}
                           canPin={canPin(exam)}
@@ -752,15 +846,34 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                           onDeleteExam={setExamToDelete}
                         />
                       ))}
-                    </div>
-                  </div>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : displayMode === 'list' ? (
+              <div className="space-y-2.5">
+                {pinnedExams.map(exam => (
+                  <ExamCard
+                    key={`pinned-list-${exam.id}`}
+                    exam={exam}
+                    displayMode="list"
+                    isPinned={true}
+                    canManage={canManageExam(exam)}
+                    canPin={canPin(exam)}
+                    isLoadingThis={loadingExamId === exam.id}
+                    onTakeExam={handleTakeExam}
+                    onShareExam={setShareExamTarget}
+                    onTogglePin={handleTogglePin}
+                    onEditExam={onEditExam}
+                    onDeleteExam={setExamToDelete}
+                  />
                 ))}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {pinnedExams.map(exam => (
                   <ExamCard
-                    key={`pinned-${exam.id}`}
+                    key={`pinned-grid-${exam.id}`}
                     exam={exam}
                     displayMode="grid"
                     isPinned={true}
@@ -777,25 +890,24 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
               </div>
             )
           ) : (
-            isPrivilegedStaff ? (
-              <div className="p-6 text-center bg-white rounded-2xl border border-dashed border-slate-200 text-slate-500 space-y-2">
-                <Pin className="w-6 h-6 mx-auto text-slate-300" />
-                <p className="text-xs font-semibold text-slate-600">
-                  Chưa có đề thi nổi bật nào được chọn.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setShowPinConfigModal(true)}
-                  className="px-3.5 py-1.5 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-2xs transition-all cursor-pointer inline-flex items-center gap-1.5"
-                >
-                  <Settings2 className="w-3.5 h-3.5" />
-                  <span>Chọn đề ghim ngay</span>
-                </button>
-              </div>
-            ) : null
+            <div className="p-6 text-center bg-white/75 dark:bg-slate-900/60 rounded-xl border border-dashed border-amber-300 dark:border-amber-500/40 text-slate-600 dark:text-slate-300 space-y-2">
+              <Pin className="w-6 h-6 mx-auto text-amber-500" />
+              <p className="text-xs font-semibold">
+                Chưa có đề thi nổi bật nào được chọn.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowPinConfigModal(true)}
+                className="px-3.5 py-1.5 text-xs font-bold bg-teal-600 hover:bg-teal-700 text-white rounded-xl shadow-2xs transition-all cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
+                <span>Chọn đề ghim ngay</span>
+              </button>
+            </div>
           )}
         </section>
-      )}
+        );
+      })()}
 
       {/* ================================================================= */}
       {/* 4. KHU VỰC DANH MỤC ĐỀ THI VÀ KHẢO THÍ (PHÂN NHÓM KHỐI & MÔN) */}
@@ -803,31 +915,31 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       <section className="space-y-4 pt-2">
         
         {/* Catalog Control Toolbar: Search, Filters, Sorters, Display Modes */}
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
+        <div className="bg-white dark:bg-[#151e30] p-4 sm:p-5 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-2xs space-y-3">
           
           {/* Top row: Title + Display Mode Switcher */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+              <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-slate-50 flex items-center gap-2 flex-wrap">
                 <span>DANH MỤC ĐỀ THI VÀ KHẢO THÍ</span>
-                <span className="text-xs font-bold text-slate-400">
+                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
                   ({unpinnedExams.length} đề)
                 </span>
               </h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 Luyện tập tự do hoặc tham gia kỳ thi học kỳ theo khối lớp được phân công
               </p>
             </div>
 
             {/* 3 Display Mode Buttons */}
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start sm:self-auto border border-slate-200/60">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 rounded-xl self-start sm:self-auto border border-slate-200/70 dark:border-slate-700/80">
               <button
                 type="button"
                 onClick={() => handleSetDisplayMode('list')}
                 className={`p-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
                   displayMode === 'list'
-                    ? 'bg-white text-teal-700 shadow-2xs font-bold'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-teal-500/20 text-teal-700 dark:text-teal-200 shadow-2xs font-bold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
                 title="Chế độ 1: Danh sách một dòng (Mặc định)"
               >
@@ -840,8 +952,8 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                 onClick={() => handleSetDisplayMode('table')}
                 className={`p-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
                   displayMode === 'table'
-                    ? 'bg-white text-teal-700 shadow-2xs font-bold'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-teal-500/20 text-teal-700 dark:text-teal-200 shadow-2xs font-bold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
                 title="Chế độ 2: Dạng bảng"
               >
@@ -854,8 +966,8 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                 onClick={() => handleSetDisplayMode('grid')}
                 className={`p-1.5 rounded-lg text-xs font-medium transition-all flex items-center gap-1.5 cursor-pointer ${
                   displayMode === 'grid'
-                    ? 'bg-white text-teal-700 shadow-2xs font-bold'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white dark:bg-teal-500/20 text-teal-700 dark:text-teal-200 shadow-2xs font-bold'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
                 title="Chế độ 3: Dạng thẻ lưới"
               >
@@ -867,17 +979,17 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
 
           {/* Second row: Grade Pills Filter (Scrollable on mobile) */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider shrink-0 mr-1 flex items-center gap-1">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider shrink-0 mr-1 flex items-center gap-1">
               <Filter className="w-3 h-3 text-slate-400" />
               Khối:
             </span>
             <button
               type="button"
               onClick={() => setSelectedGradeFilter('all')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border ${
                 selectedGradeFilter === 'all'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  ? 'bg-teal-700 border-teal-700 text-white dark:bg-teal-500/25 dark:border-teal-400/50 dark:text-teal-200 shadow-xs'
+                  : 'bg-slate-100 border-transparent text-slate-700 hover:bg-amber-50 hover:border-amber-200 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700'
               }`}
             >
               Tất cả
@@ -887,10 +999,10 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                 key={`btn-grade-${g}`}
                 type="button"
                 onClick={() => setSelectedGradeFilter(g)}
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer border ${
                   selectedGradeFilter === g
-                    ? 'bg-teal-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    ? 'bg-teal-600 border-teal-600 text-white dark:bg-teal-500/25 dark:border-teal-400/50 dark:text-teal-200 shadow-xs'
+                    : 'bg-slate-100 border-transparent text-slate-700 hover:bg-amber-50 hover:border-amber-200 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:bg-slate-700'
                 }`}
               >
                 Khối {g}
@@ -899,7 +1011,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
           </div>
 
           {/* Third row: Search, Subject Dropdown, Sort Dropdown */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1 border-t border-slate-100">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
             {/* Search Input */}
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -908,7 +1020,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm kiếm đề thi theo tên hoặc mã đề..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-teal-500 focus:outline-none"
+                className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:bg-white dark:focus:bg-slate-900 focus:border-teal-500 focus:outline-none"
               />
             </div>
 
@@ -916,7 +1028,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
             <select
               value={selectedSubjectFilter}
               onChange={(e) => setSelectedSubjectFilter(e.target.value)}
-              className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none"
+              className="px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:border-teal-500"
             >
               <option value="all">Tất cả môn học</option>
               {availableSubjects.map(s => (
@@ -925,12 +1037,12 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
             </select>
 
             {/* Sort Selector */}
-            <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-2">
+            <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2">
               <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <select
                 value={sortBy}
                 onChange={(e: any) => setSortBy(e.target.value)}
-                className="py-1.5 pr-2 text-xs font-medium bg-transparent border-none focus:outline-none text-slate-700"
+                className="py-1.5 pr-2 text-xs font-medium bg-transparent border-none focus:outline-none text-slate-800 dark:text-slate-100"
               >
                 <option value="newest">Mới nhất</option>
                 <option value="oldest">Cũ nhất</option>
@@ -949,11 +1061,11 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
 
         {/* 1. TABLE MODE */}
         {displayMode === 'table' ? (
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
+          <div className="bg-white dark:bg-[#151e30] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  <tr className="bg-slate-50 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
                     <th className="py-3 px-3.5">Tên đề thi</th>
                     <th className="py-3 px-3">Môn học</th>
                     <th className="py-3 px-3">Khối</th>
@@ -963,7 +1075,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                     <th className="py-3 px-3.5 text-right">Thao tác</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                   {sortedUnpinnedExams.map(exam => (
                     <ExamCard
                       key={`table-${exam.id}`}
@@ -985,7 +1097,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
             </div>
 
             {sortedUnpinnedExams.length === 0 && (
-              <div className="p-10 text-center text-slate-400 text-xs">
+              <div className="p-10 text-center text-slate-500 dark:text-slate-400 text-xs">
                 Không tìm thấy đề thi phù hợp.
               </div>
             )}
@@ -998,22 +1110,22 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
               <div key={`group-${group.groupName}`} className="space-y-3">
                 
                 {/* Group Heading Header */}
-                <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 px-1">
+                <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800 px-1">
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-teal-600" />
-                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 tracking-tight">
+                    <span className="w-2.5 h-2.5 rounded-full bg-teal-600 dark:bg-teal-400" />
+                    <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-50 tracking-tight">
                       {group.groupName.toUpperCase()}
                     </h3>
-                    <span className="text-xs font-semibold text-slate-500">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                       ({group.totalExams} đề thi)
                     </span>
                   </div>
 
                   {/* Subject quick breakdown */}
-                  <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                     {group.subjects.map(s => (
                       <span key={`group-sub-${s.subjectName}`} className="hidden md:inline">
-                        {s.subjectName}: <strong className="text-slate-700">{s.exams.length}</strong>
+                        {s.subjectName}: <strong className="text-slate-800 dark:text-slate-200">{s.exams.length}</strong>
                       </span>
                     ))}
                   </div>
@@ -1063,9 +1175,9 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
             ))}
 
             {groupedCatalog.length === 0 && (
-              <div className="py-12 text-center bg-white rounded-2xl border border-dashed border-slate-200 text-slate-400 space-y-2">
-                <BookOpen className="w-8 h-8 mx-auto text-slate-300" />
-                <p className="text-xs font-semibold text-slate-600">
+              <div className="py-12 text-center bg-white dark:bg-[#151e30] rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400 space-y-2">
+                <BookOpen className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-500" />
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   Không tìm thấy đề thi nào phù hợp với bộ lọc hiện tại.
                 </p>
                 {(selectedGradeFilter !== 'all' || selectedSubjectFilter !== 'all' || searchQuery.trim()) && (
@@ -1076,7 +1188,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                       setSelectedSubjectFilter('all');
                       setSearchQuery('');
                     }}
-                    className="text-xs text-teal-600 font-bold hover:underline cursor-pointer"
+                    className="text-xs text-teal-600 dark:text-teal-400 font-bold hover:underline cursor-pointer"
                   >
                     Xóa tất cả bộ lọc
                   </button>
@@ -1099,6 +1211,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
         exams={visibleExams}
         subjects={subjects}
         currentSettings={homepageSettings}
+        onEditExam={onEditExam}
         onSaved={(newSettings) => {
           setHomepageSettings(newSettings);
           setPinActionSuccess('Đã cập nhật cấu hình đề ghim trang chủ thành công!');

@@ -826,7 +826,7 @@ export const ExamResultView: React.FC<ExamResultViewProps> = ({
                 <p className="font-bold">GIÁO VIÊN CHẤM THI</p>
                 <p className="text-[10px] text-slate-400 italic">(Ký và ghi rõ họ tên)</p>
                 <div className="h-16"></div>
-                <p className="font-bold text-slate-800">Giáo viên phụ trách</p>
+                <div className="h-5" aria-hidden="true"></div>
               </div>
             </div>
 
