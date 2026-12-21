@@ -949,6 +949,156 @@ Gợi ý từ người dùng (chỉ tham khảo khi trên phiếu không ghi rõ
   }
 });
 
+/**
+ * Optional AI Endpoint: Read handwritten Student Name, Class, SBD, Exam Code
+ * from the cropped Table 1 header image of `mau de-trang.pdf`.
+ */
+app.post('/api/omr/read-student-header', async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        success: false,
+        error: 'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Giáo viên vẫn có thể nhập SBD và họ tên thủ công.',
+      });
+    }
+    const { imageDataUrl } = req.body || {};
+    if (!imageDataUrl || typeof imageDataUrl !== 'string' || !imageDataUrl.includes('base64,')) {
+      return res.status(400).json({ success: false, error: 'Thiếu ảnh vùng thông tin học sinh.' });
+    }
+    const [meta, base64Data] = imageDataUrl.split('base64,');
+    const mimeMatch = meta.match(/data:([^;]+);/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { inlineData: { mimeType, data: base64Data } },
+            {
+              text: 'Đọc chính xác thông tin viết tay hoặc in trên vùng tiêu đề phiếu thi này (gồm Họ và tên, Lớp, SBD, Mã đề trong ngoặc vuông [ ]). Nếu ô nào bỏ trống hoặc không đọc rõ, trả về chuỗi rỗng "" và đánh dấu needsReview=true. KHÔNG tự suy đoán chữ mờ.',
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            studentName: { type: Type.STRING },
+            className: { type: Type.STRING },
+            sbd: { type: Type.STRING },
+            examCode: { type: Type.STRING },
+            needsReview: { type: Type.BOOLEAN },
+            note: { type: Type.STRING },
+          },
+          required: ['studentName', 'className', 'sbd', 'examCode', 'needsReview'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text || '{}').trim());
+    return res.json({ success: true, data: parsed });
+  } catch (err: any) {
+    console.error('Lỗi /api/omr/read-student-header:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Không thể đọc thông tin học sinh bằng AI.',
+    });
+  }
+});
+
+/**
+ * Optional AI Endpoint: Read handwritten essay work from Page 2 / Page 1 scan
+ * and suggest score + feedback per essay question (teacher ALWAYS decides final score).
+ */
+app.post('/api/omr/suggest-essay-score', async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        success: false,
+        error: 'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Giáo viên vẫn có thể tự nhập điểm tự luận.',
+      });
+    }
+    const { imageDataUrl, essayQuestions } = req.body || {};
+    if (!imageDataUrl || typeof imageDataUrl !== 'string' || !imageDataUrl.includes('base64,')) {
+      return res.status(400).json({ success: false, error: 'Thiếu ảnh bài làm tự luận.' });
+    }
+    const [meta, base64Data] = imageDataUrl.split('base64,');
+    const mimeMatch = meta.match(/data:([^;]+);/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+
+    const list = Array.isArray(essayQuestions) ? essayQuestions : [];
+    const rubricDesc = list
+      .map(
+        (q: any, i: number) =>
+          `- Câu ${q.number || i + 17} (tối đa ${q.maxPoints || 1}đ): ${String(q.prompt || '').slice(0, 300)}\n  Đáp án / hướng dẫn chấm: ${String(q.sampleAnswer || 'Theo chuẩn kiến thức SGK').slice(0, 300)}`
+      )
+      .join('\n');
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { inlineData: { mimeType, data: base64Data } },
+            {
+              text: `Đây là ảnh bài làm tự luận viết tay của học sinh trên giấy thi A4.\nDanh sách câu hỏi & hướng dẫn chấm:\n${rubricDesc}\n\nNhiệm vụ: Đọc chữ viết tay (nếu mờ ghi rõ không rõ), đối chiếu hướng dẫn chấm và GỢI Ý điểm từng câu (làm tròn 0.25đ, không vượt quá điểm tối đa) kèm nhận xét ngắn gọn để giáo viên tham khảo quyết định.`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            items: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  questionNumber: { type: Type.INTEGER },
+                  transcribedText: { type: Type.STRING },
+                  suggestedScore: { type: Type.NUMBER },
+                  feedback: { type: Type.STRING },
+                },
+                required: ['questionNumber', 'suggestedScore', 'feedback'],
+              },
+            },
+            overallNote: { type: Type.STRING },
+          },
+          required: ['items'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text || '{}').trim());
+    return res.json({ success: true, data: parsed });
+  } catch (err: any) {
+    console.error('Lỗi /api/omr/suggest-essay-score:', err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Không thể gợi ý điểm tự luận bằng AI.',
+    });
+  }
+});
+
 // Vite dev middleware or static dist for production
 if (process.env.NODE_ENV === 'production') {
   app.use(express.static(path.resolve(__dirname, 'dist')));

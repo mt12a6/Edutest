@@ -20,7 +20,8 @@ import {
   Building2,
   Copy,
   GitBranch,
-  ClipboardEdit
+  ClipboardEdit,
+  QrCode
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import {
@@ -58,6 +59,7 @@ import { OMRLiveScanner } from './OMRLiveScanner';
 import { OMRSheetPrintStudio } from './OMRSheetPrintStudio';
 import { OMRBatchGrader } from './OMRBatchGrader';
 import { OMRManualSheetGrader } from './OMRManualSheetGrader';
+import { MauDeTrangOMRStudio } from './MauDeTrangOMRStudio';
 import { OMRTemplateLibraryModal } from './OMRTemplateLibraryModal';
 import { SchoolSettingsModal } from '../common/SchoolSettingsModal';
 import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
@@ -73,7 +75,7 @@ interface OMRModuleManagerProps {
   exams: Exam[];
   classes: SchoolClass[];
   initialExam?: Exam | null;
-  initialSubTab?: 'scan' | 'batch' | 'manual' | 'print' | 'keys' | 'results';
+  initialSubTab?: 'scan' | 'batch' | 'manual' | 'maudetrang' | 'print' | 'keys' | 'results';
   onGradedSuccess?: () => void;
 }
 
@@ -87,7 +89,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const { profile, user } = useAuth();
   const graderName = profile?.displayName || user?.displayName || 'Giáo viên';
 
-  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'batch' | 'manual' | 'print' | 'keys' | 'results'>(initialSubTab);
+  const [activeSubTab, setActiveSubTab] = useState<'scan' | 'batch' | 'manual' | 'maudetrang' | 'print' | 'keys' | 'results'>(initialSubTab);
   const [templates, setTemplates] = useState<OMRTemplateConfig[]>([]);
   const [activeTemplate, setActiveTemplate] = useState<OMRTemplateConfig | null>(null);
   const [linkedQuestions, setLinkedQuestions] = useState<Question[]>([]);
@@ -571,6 +573,19 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
 
           <button
             type="button"
+            onClick={() => setActiveSubTab('maudetrang')}
+            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              activeSubTab === 'maudetrang'
+                ? 'bg-teal-700 text-white shadow-2xs'
+                : 'text-teal-800 bg-teal-50/70 hover:bg-teal-100'
+            }`}
+          >
+            <QrCode className="w-4 h-4 text-teal-300" />
+            <span>Mẫu gốc (mau de-trang)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveSubTab('print')}
             className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'print'
@@ -650,6 +665,20 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
           template={activeTemplate}
           classes={classes}
           graderName={graderName}
+          onSaveResult={handleSaveScanResult}
+        />
+      )}
+
+      {/* Tab 2c: Original PDF Template (mau de-trang.pdf) OMR & QR Studio */}
+      {activeSubTab === 'maudetrang' && (
+        <MauDeTrangOMRStudio
+          template={activeTemplate}
+          exams={exams}
+          linkedQuestions={linkedQuestions}
+          classes={classes}
+          graderName={graderName}
+          existingResults={results}
+          onUpdateTemplate={handlePersistTemplate}
           onSaveResult={handleSaveScanResult}
         />
       )}
