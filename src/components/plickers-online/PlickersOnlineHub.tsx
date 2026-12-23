@@ -67,6 +67,8 @@ export const PlickersOnlineHub: React.FC<PlickersOnlineHubProps> = ({
     try {
       const list = await listRecentRooms(30);
       setRecentRooms(list);
+    } catch {
+      setJoinError('Không thể tải danh sách phòng gần đây. Vui lòng thử lại.');
     } finally {
       setLoadingRooms(false);
     }
@@ -117,9 +119,14 @@ export const PlickersOnlineHub: React.FC<PlickersOnlineHubProps> = ({
   };
 
   const handleDeleteRoom = async (code: string) => {
-    await deletePlickersOnlineRoom(code);
-    setDeleteConfirmCode(null);
-    loadRooms();
+    try {
+      await deletePlickersOnlineRoom(code);
+      setDeleteConfirmCode(null);
+      loadRooms();
+    } catch {
+      setJoinError(`Không thể xóa phòng "${code}". Vui lòng thử lại.`);
+      setDeleteConfirmCode(null);
+    }
   };
 
   // Active Teacher Control Screen

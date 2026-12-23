@@ -2076,7 +2076,13 @@ export async function saveAttemptProgress(
   tabViolations?: number,
   tabViolationLogs?: string[],
   currentQuestionIndex?: number,
-  sectionBreakdown?: ExamAttempt['sectionBreakdown']
+  sectionBreakdown?: ExamAttempt['sectionBreakdown'],
+  focusMeta?: {
+    focusExitCount?: number;
+    focusEvents?: ExamAttempt['focusEvents'];
+    focusPaused?: boolean;
+    focusPausedReason?: string;
+  }
 ): Promise<void> {
   const answeredCount = Object.keys(answers).filter(k => {
     const val = answers[k];
@@ -2096,6 +2102,12 @@ export async function saveAttemptProgress(
   if (tabViolationLogs !== undefined) updateData.tabViolationLogs = tabViolationLogs;
   if (currentQuestionIndex !== undefined) updateData.currentQuestionIndex = currentQuestionIndex;
   if (sectionBreakdown !== undefined) updateData.sectionBreakdown = sectionBreakdown;
+  if (focusMeta) {
+    if (focusMeta.focusExitCount !== undefined) updateData.focusExitCount = focusMeta.focusExitCount;
+    if (focusMeta.focusEvents !== undefined) updateData.focusEvents = focusMeta.focusEvents;
+    if (focusMeta.focusPaused !== undefined) updateData.focusPaused = focusMeta.focusPaused;
+    if (focusMeta.focusPausedReason !== undefined) updateData.focusPausedReason = focusMeta.focusPausedReason;
+  }
 
   try {
     const localSaved = localStorage.getItem('edutest_custom_attempts');
@@ -2130,7 +2142,11 @@ export async function submitExamAttempt(
   student: UserProfile,
   answers: Record<string, any>,
   questions: Question[],
-  tabViolations: number = 0
+  tabViolations: number = 0,
+  focusMeta?: {
+    focusExitCount?: number;
+    focusEvents?: ExamAttempt['focusEvents'];
+  }
 ): Promise<ExamResult> {
   const breakdown = calculateExamSubmissionBreakdown(exam, questions, answers);
   const nowStr = new Date().toISOString();
@@ -2160,6 +2176,8 @@ export async function submitExamAttempt(
       ? 'Bài thi có câu tự luận, đang chờ giáo viên hoặc AI chấm điểm.'
       : (breakdown.scaledScore >= (exam.passScore || 5) ? 'Đạt yêu cầu' : 'Chưa đạt yêu cầu'),
     tabViolations,
+    ...(focusMeta?.focusExitCount !== undefined ? { focusExitCount: focusMeta.focusExitCount } : {}),
+    ...(focusMeta?.focusEvents !== undefined ? { focusEvents: focusMeta.focusEvents } : {}),
     status: (breakdown.hasEssay && breakdown.hasPendingEssay) ? 'pending_essay_grading' : 'completed',
     hasEssay: breakdown.hasEssay,
     objectiveScore: Number((breakdown.part1.earnedPoints + breakdown.part2.earnedPoints + breakdown.part3.earnedPoints).toFixed(2)),

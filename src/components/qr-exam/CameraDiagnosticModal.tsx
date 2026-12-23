@@ -10,6 +10,7 @@ import {
   Sparkles, 
   Layers, 
   Maximize2, 
+  Minimize2,
   RefreshCw, 
   Download, 
   Eye, 
@@ -29,6 +30,7 @@ import {
 import { SchoolClass, PlickersStudent } from '../../types';
 import { getPlickersStudents } from '../../services/db';
 import { generateQRCodeDataUrl } from '../../utils/qrEncoder';
+import { useFullscreen } from '../../hooks/useFullscreen';
 
 interface CameraDiagnosticModalProps {
   isOpen: boolean;
@@ -52,15 +54,20 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
 }) => {
   // Selected class & students for mapping Card ID -> Student Name
   const [selectedClassId, setSelectedClassId] = useState<string>(
-    initialClassId || classes[0]?.id || '10A1'
+    initialClassId || classes[0]?.id || '6A'
   );
   const [students, setStudents] = useState<PlickersStudent[]>([]);
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   // Camera & Stream State
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const animationFrameId = useRef<number | null>(null);
+  const lastDetectStampRef = useRef<number>(0);
+  const lastDetectedCardsRef = useRef<DetectedCardResult[]>([]);
 
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
@@ -101,19 +108,28 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
   const [virtualCardAnswer, setVirtualCardAnswer] = useState<'A' | 'B' | 'C' | 'D'>('A');
   const [virtualCardUrl, setVirtualCardUrl] = useState<string>('');
 
-  // Diagnostic Stats Accumulator
+  // Diagnostic Stats Accumulator (real measured values)
   const statsRef = useRef({
     totalFramesScanned: 0,
     totalCardsSeen: 0,
+    confidenceSum: 0,
     directionCounts: { A: 0, B: 0, C: 0, D: 0 },
     cardAttempts: new Map<number, Set<string>>()
   });
 
-  // Sound oscillator feedback
+  // Sound oscillator feedback (reuses single AudioContext to prevent browser limit crash)
   const playBeep = useCallback((freq = 880, duration = 0.08) => {
-    if (!soundEnabled) return;
+    if (!soundEnabled || typeof window === 'undefined') return;
     try {
-      const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const audioCtx = audioCtxRef.current;
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
       osc.type = 'sine';
@@ -150,7 +166,7 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
     });
   }, [testTargetCardId]);
 
-  // Initialize Real Camera Stream
+  // Initialize Real Camera Stream with constraint fallback chain
   const startCamera = useCallback(async () => {
     setCameraError(null);
     setCameraErrorType(null);
@@ -160,35 +176,43 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraError('Trình duyệt hoặc thiết bị này không hỗ trợ API Camera (getUserMedia).');
+      setCameraError(
+        window.isSecureContext
+          ? 'Trình duyệt hoặc thiết bị này không hỗ trợ API Camera (getUserMedia).'
+          : 'Camera yêu cầu kết nối HTTPS an toàn. Vui lòng mở trang bằng https:// hoặc localhost.'
+      );
       setCameraErrorType('unsupported');
       return;
     }
 
-    try {
-      const constraints: MediaStreamConstraints = {
-        video: {
-          facingMode: cameraFacing,
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
-        },
-        audio: false
-      };
+    const attempts: MediaStreamConstraints[] = [
+      { video: { facingMode: { ideal: cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: { facingMode: { ideal: cameraFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+      { video: { facingMode: cameraFacing }, audio: false },
+      { video: true, audio: false },
+    ];
 
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      streamRef.current = stream;
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play().then(() => {
-          setIsCameraActive(true);
-        }).catch(e => {
-          console.warn('Video play note:', e);
-        });
+    let stream: MediaStream | null = null;
+    let lastErr: any = null;
+    for (const constraints of attempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError' || err?.name === 'NotReadableError') {
+          break;
+        }
       }
-    } catch (err: any) {
+    }
+
+    if (!stream) {
+      const err = lastErr || { name: 'UnknownError', message: '' };
       console.error('Lỗi khởi động camera:', err);
       setIsCameraActive(false);
 
@@ -205,10 +229,34 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
         setCameraError(`Lỗi kết nối Camera: ${err.message || err.name}`);
         setCameraErrorType('unknown');
       }
+      return;
+    }
+
+    streamRef.current = stream;
+    const video = videoRef.current;
+    if (video) {
+      video.srcObject = stream;
+      try {
+        if (video.readyState < 1) {
+          await new Promise<void>((resolve) => {
+            const onReady = () => {
+              video.removeEventListener('loadedmetadata', onReady);
+              resolve();
+            };
+            video.addEventListener('loadedmetadata', onReady);
+            setTimeout(resolve, 1500);
+          });
+        }
+        await video.play();
+        setIsCameraActive(true);
+      } catch (e) {
+        console.warn('Video play note:', e);
+        setIsCameraActive(true);
+      }
     }
   }, [cameraFacing]);
 
-  // Stop camera stream
+  // Stop camera stream and fully release device lock
   const stopCamera = useCallback(() => {
     if (animationFrameId.current) {
       cancelAnimationFrame(animationFrameId.current);
@@ -217,6 +265,10 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
     }
     setIsCameraActive(false);
   }, []);
@@ -230,12 +282,20 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
     }
     return () => {
       stopCamera();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
     };
   }, [isOpen, startCamera, stopCamera]);
 
-  // Real-time Detection Frame Loop
+  // Real-time Detection Frame Loop (downscaled offscreen canvas + ~8 FPS throttle to avoid lag/freeze)
   useEffect(() => {
     if (!isCameraActive) return;
+
+    if (!offscreenCanvasRef.current) {
+      offscreenCanvasRef.current = document.createElement('canvas');
+    }
 
     let frameCount = 0;
     let lastFpsTime = performance.now();
@@ -243,8 +303,9 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
     const processFrame = () => {
       const video = videoRef.current;
       const canvas = canvasRef.current;
+      const offscreen = offscreenCanvasRef.current;
 
-      if (video && canvas && video.readyState >= 2) {
+      if (video && canvas && offscreen && video.readyState >= 2) {
         const vw = video.videoWidth;
         const vh = video.videoHeight;
 
@@ -255,73 +316,151 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
             setVideoResolution({ width: vw, height: vh });
           }
 
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          const ctx = canvas.getContext('2d');
           if (ctx) {
-            // Draw current video frame to canvas
+            // Draw live video frame (optionally mirrored WITHOUT flipping text overlays!)
+            ctx.save();
+            if (mirrorVideo) {
+              ctx.translate(vw, 0);
+              ctx.scale(-1, 1);
+            }
             ctx.drawImage(video, 0, 0, vw, vh);
+            ctx.restore();
 
             // FPS calculation
             frameCount++;
-            const now = performance.now();
-            if (now - lastFpsTime >= 1000) {
-              setFps(Math.round((frameCount * 1000) / (now - lastFpsTime)));
+            const nowPerf = performance.now();
+            if (nowPerf - lastFpsTime >= 1000) {
+              setFps(Math.round((frameCount * 1000) / (nowPerf - lastFpsTime)));
               frameCount = 0;
-              lastFpsTime = now;
+              lastFpsTime = nowPerf;
             }
 
-            // Run Multi-Card Deterministic CV Engine
-            statsRef.current.totalFramesScanned++;
-            const detected = detectMultipleCardsFromCanvas(ctx, vw, vh, 8);
-            setDetectedCards(detected);
+            // Throttle jsQR heavy detection to ~8 FPS (every 125ms) on downscaled canvas
+            const nowMs = Date.now();
+            if (nowMs - lastDetectStampRef.current >= 125) {
+              lastDetectStampRef.current = nowMs;
+              const targetW = Math.min(640, vw);
+              const scale = targetW / vw;
+              const targetH = Math.round(vh * scale);
+              if (offscreen.width !== targetW || offscreen.height !== targetH) {
+                offscreen.width = targetW;
+                offscreen.height = targetH;
+              }
+              const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+              if (offCtx) {
+                offCtx.save();
+                if (mirrorVideo) {
+                  offCtx.translate(targetW, 0);
+                  offCtx.scale(-1, 1);
+                }
+                offCtx.drawImage(video, 0, 0, targetW, targetH);
+                offCtx.restore();
 
-            // Draw visual overlays and bounding badges
-            detected.forEach(card => {
-              const matchedStudent = students.find(s => s.cardId === card.cardId);
-              const studentName = matchedStudent?.displayName || `Học sinh #${card.cardId}`;
-              
-              drawCardVisualOverlay(ctx, card, studentName, {
-                showAnswerStatus: false // Neutral blue in diagnostic mode
-              });
-
-              // Update stats
-              statsRef.current.totalCardsSeen++;
-              statsRef.current.directionCounts[card.answer]++;
-
-              // Update history
-              setHistoryDetections(prev => {
-                const prevRecord = prev[card.cardId];
-                return {
-                  ...prev,
-                  [card.cardId]: {
-                    cardId: card.cardId,
-                    answer: card.answer,
-                    angle: card.rotationDeg,
-                    confidence: card.confidence,
-                    timestamp: Date.now(),
-                    count: (prevRecord?.count || 0) + 1
-                  }
-                };
-              });
-
-              // Check if matches the 4-direction checklist card
-              if (card.cardId === testTargetCardId) {
-                setChecklist(prev => {
-                  if (!prev[card.answer]) {
-                    playBeep(1046, 0.12);
-                    setLastChecklistEvent(`Thẻ #${testTargetCardId}: Xác nhận nhận diện đúng hướng ${card.answer} (Góc ${card.rotationDeg}°)`);
-                    return { ...prev, [card.answer]: true };
-                  }
-                  return prev;
+                statsRef.current.totalFramesScanned++;
+                const rawDetected = detectMultipleCardsFromCanvas(offCtx, targetW, targetH, 6, {
+                  attemptInvertedOnEmpty: true,
                 });
-              }
 
-              // Update 5-card multi-card detection checklist
-              if (card.cardId >= 1 && card.cardId <= 5) {
-                setMultiCardPresence(prev => ({
-                  ...prev,
-                  [card.cardId]: { detected: true, answer: card.answer, angle: card.rotationDeg }
+                const invScale = 1 / scale;
+                const scaledDetected: DetectedCardResult[] = rawDetected.map((c) => ({
+                  ...c,
+                  location: {
+                    topLeft: { x: c.location.topLeft.x * invScale, y: c.location.topLeft.y * invScale },
+                    topRight: { x: c.location.topRight.x * invScale, y: c.location.topRight.y * invScale },
+                    bottomRight: { x: c.location.bottomRight.x * invScale, y: c.location.bottomRight.y * invScale },
+                    bottomLeft: { x: c.location.bottomLeft.x * invScale, y: c.location.bottomLeft.y * invScale },
+                    center: { x: c.location.center.x * invScale, y: c.location.center.y * invScale },
+                    topMidpoint: { x: c.location.topMidpoint.x * invScale, y: c.location.topMidpoint.y * invScale },
+                  },
+                  bounds: {
+                    x: c.bounds.x * invScale,
+                    y: c.bounds.y * invScale,
+                    width: c.bounds.width * invScale,
+                    height: c.bounds.height * invScale,
+                  },
                 }));
+
+                lastDetectedCardsRef.current = scaledDetected;
+                // Only update React list when card set or answers changed
+                setDetectedCards((prev) => {
+                  if (
+                    prev.length === scaledDetected.length &&
+                    prev.every((p, i) => p.cardId === scaledDetected[i].cardId && p.answer === scaledDetected[i].answer)
+                  ) {
+                    return prev;
+                  }
+                  return scaledDetected;
+                });
+
+                if (scaledDetected.length > 0) {
+                  scaledDetected.forEach((card) => {
+                    statsRef.current.totalCardsSeen++;
+                    statsRef.current.confidenceSum += card.confidence;
+                    statsRef.current.directionCounts[card.answer]++;
+                    const attempts = statsRef.current.cardAttempts.get(card.cardId) || new Set<string>();
+                    attempts.add(card.answer);
+                    statsRef.current.cardAttempts.set(card.cardId, attempts);
+                  });
+
+                  setHistoryDetections((prev) => {
+                    const next = { ...prev };
+                    scaledDetected.forEach((card) => {
+                      const prevRecord = next[card.cardId];
+                      next[card.cardId] = {
+                        cardId: card.cardId,
+                        answer: card.answer,
+                        angle: card.rotationDeg,
+                        confidence: card.confidence,
+                        timestamp: nowMs,
+                        count: (prevRecord?.count || 0) + 1,
+                      };
+                    });
+                    return next;
+                  });
+
+                  const targetCard = scaledDetected.find((c) => c.cardId === testTargetCardId);
+                  if (targetCard) {
+                    setChecklist((prev) => {
+                      if (!prev[targetCard.answer]) {
+                        playBeep(1046, 0.12);
+                        setLastChecklistEvent(
+                          `Thẻ #${testTargetCardId}: Xác nhận nhận diện đúng hướng ${targetCard.answer} (Góc ${targetCard.rotationDeg}°)`
+                        );
+                        return { ...prev, [targetCard.answer]: true };
+                      }
+                      return prev;
+                    });
+                  }
+
+                  const multiMatches = scaledDetected.filter((c) => c.cardId >= 1 && c.cardId <= 5);
+                  if (multiMatches.length > 0) {
+                    setMultiCardPresence((prev) => {
+                      let changed = false;
+                      const next = { ...prev };
+                      multiMatches.forEach((c) => {
+                        if (
+                          !next[c.cardId]?.detected ||
+                          next[c.cardId]?.answer !== c.answer
+                        ) {
+                          next[c.cardId] = { detected: true, answer: c.answer, angle: c.rotationDeg };
+                          changed = true;
+                        }
+                      });
+                      return changed ? next : prev;
+                    });
+                  }
+                }
               }
+            }
+
+            // Re-draw cached crisp overlays at full frame rate (text never mirrored!)
+            lastDetectedCardsRef.current.forEach((card) => {
+              const matchedStudent = students.find((s) => s.cardId === card.cardId);
+              const studentName = matchedStudent?.displayName || `Học sinh #${card.cardId}`;
+              drawCardVisualOverlay(ctx, card, studentName, {
+                showAnswerStatus: false,
+              });
             });
           }
         }
@@ -338,7 +477,7 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
         animationFrameId.current = null;
       }
     };
-  }, [isCameraActive, students, testTargetCardId, playBeep]);
+  }, [isCameraActive, students, testTargetCardId, playBeep, mirrorVideo]);
 
   // Reset checklist for new test
   const handleResetChecklist = () => {
@@ -384,8 +523,17 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={toggleFullscreen}
+              className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+              title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+            >
+              {isFullscreen ? <Minimize2 className="w-4 h-4 text-teal-400" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSoundEnabled(!soundEnabled)}
-              className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition-colors"
+              className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
               title={soundEnabled ? 'Tắt âm thanh' : 'Bật âm thanh'}
             >
               {soundEnabled ? <Volume2 className="w-4 h-4 text-teal-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
@@ -394,7 +542,7 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors"
+              className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
               title="Đóng chế độ kiểm tra"
             >
               <X className="w-5 h-5" />
@@ -420,10 +568,10 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
                 className="hidden"
               />
 
-              {/* Real-time processing and overlay canvas */}
+              {/* Real-time processing and overlay canvas (video mirrored in canvas, labels stay readable) */}
               <canvas
                 ref={canvasRef}
-                className={`w-full h-full object-contain ${mirrorVideo ? 'scale-x-[-1]' : ''}`}
+                className="w-full h-full object-contain"
               />
 
               {/* Camera Error Prompt */}
@@ -706,20 +854,26 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
                 </div>
 
                 <div className="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-                  <span className="text-[10px] text-slate-400 block">Nhận diện đúng</span>
+                  <span className="text-[10px] text-slate-400 block">Hướng đạt (A-D)</span>
                   <strong className="text-sm font-bold text-emerald-400">
-                    {Object.keys(historyDetections).length} (100%)
+                    {[checklist.A, checklist.B, checklist.C, checklist.D].filter(Boolean).length} / 4
                   </strong>
                 </div>
 
                 <div className="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-                  <span className="text-[10px] text-slate-400 block">Nhận diện sai</span>
-                  <strong className="text-sm font-bold text-slate-400">0</strong>
+                  <span className="text-[10px] text-slate-400 block">Lượt đọc thẻ</span>
+                  <strong className="text-sm font-bold text-sky-400">
+                    {statsRef.current.totalCardsSeen}
+                  </strong>
                 </div>
 
                 <div className="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-                  <span className="text-[10px] text-slate-400 block">Độ chính xác hướng</span>
-                  <strong className="text-sm font-bold text-teal-300">~98.5%</strong>
+                  <span className="text-[10px] text-slate-400 block">Độ tin cậy TB</span>
+                  <strong className="text-sm font-bold text-teal-300">
+                    {statsRef.current.totalCardsSeen > 0
+                      ? `${Math.round((statsRef.current.confidenceSum / statsRef.current.totalCardsSeen) * 100)}%`
+                      : '—'}
+                  </strong>
                 </div>
               </div>
 

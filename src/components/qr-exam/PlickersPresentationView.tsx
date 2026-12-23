@@ -37,6 +37,7 @@ import {
 } from '../../services/db';
 import { generateQRCodeDataUrl } from '../../utils/qrEncoder';
 import { useAuth } from '../../context/AuthContext';
+import { useFullscreen } from '../../hooks/useFullscreen';
 import {
   DEFAULT_PLICKERS_ONLINE_SETTINGS,
   OPTION_LETTERS,
@@ -75,7 +76,7 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
 }) => {
   const { user, profile } = useAuth();
 
-  const [selectedClassId, setSelectedClassId] = useState<string>(initialClassId || exam.classIds?.[0] || classes[0]?.id || '10A1');
+  const [selectedClassId, setSelectedClassId] = useState<string>(initialClassId || exam.classIds?.[0] || classes[0]?.id || '6A');
   const [activeSession, setActiveSession] = useState<PlickersSession | null>(null);
   const [students, setStudents] = useState<PlickersStudent[]>([]);
   const [responses, setResponses] = useState<PlickersResponse[]>([]);
@@ -84,7 +85,7 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState<number>(0);
   const [revealAnswer, setRevealAnswer] = useState<boolean>(false);
   const [showChart, setShowChart] = useState<boolean>(true);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   // Phone Connect Remote QR
   const [showPhoneConnectModal, setShowPhoneConnectModal] = useState<boolean>(false);
@@ -111,9 +112,9 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
       const cls = classes.find(c => c.id === selectedClassId) || {
         id: selectedClassId,
         name: selectedClassId,
-        grade: exam.grade || '10',
-        schoolYear: '2024 - 2025',
-        studentCount: 35,
+        grade: exam.grade || '6',
+        schoolYear: '2026 - 2027',
+        studentCount: 0,
         createdAt: new Date().toISOString()
       };
 
@@ -255,9 +256,10 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
     };
   }, [activeSession?.id]);
 
-  // Keyboard navigation shortcuts (Left/Right arrows, Space, R)
+  // Keyboard navigation shortcuts (Left/Right arrows, Space, R, F)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         handleNavigateQuestion(currentQuestionIndex + 1);
       } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
@@ -274,7 +276,7 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [currentQuestionIndex, revealAnswer, questions.length]);
+  }, [currentQuestionIndex, revealAnswer, questions.length, activeSession, onlineRoom, toggleFullscreen]);
 
   const handleNavigateQuestion = async (newIdx: number) => {
     if (newIdx < 0 || newIdx >= questions.length) return;
@@ -287,7 +289,9 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
       });
     }
     if (onlineRoom && onlineRoom.status !== 'ended') {
-      moveToNextQuestion(onlineRoom, newIdx).catch(() => {});
+      moveToNextQuestion(onlineRoom, newIdx).catch((err) => {
+        setOnlineError(err?.message || 'Không thể đồng bộ câu hỏi tới phòng Plickers Online.');
+      });
     }
   };
 
@@ -300,19 +304,9 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
       });
     }
     if (onlineRoom && nextState && onlineRoom.status !== 'ended') {
-      revealAndGradeCurrentQuestion(onlineRoom.roomCode, currentQuestionIndex).catch(() => {});
-    }
-  };
-
-  const toggleFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
-    } else {
-      if (document.exitFullscreen) {
-        document.exitFullscreen().catch(() => {});
-      }
-      setIsFullscreen(false);
+      revealAndGradeCurrentQuestion(onlineRoom.roomCode, currentQuestionIndex).catch((err) => {
+        setOnlineError(err?.message || 'Không thể công bố đáp án trên phòng Plickers Online.');
+      });
     }
   };
 
@@ -349,7 +343,25 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
 
   const correctPercent = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0;
 
-  if (!currentQ) return null;
+  if (!currentQ) {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-700 rounded-3xl p-6 text-center space-y-4">
+          <h2 className="text-lg font-black">Đề thi chưa có câu hỏi để trình chiếu</h2>
+          <p className="text-xs text-slate-400">
+            Vui lòng chọn đề thi khác có câu hỏi trắc nghiệm rồi mở lại trình chiếu Plickers.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold cursor-pointer"
+          >
+            Quay lại
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col justify-between overflow-hidden font-sans select-none animate-in fade-in duration-200">
@@ -695,7 +707,14 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
                 onClick={() => {
                   if (typeof window !== 'undefined') {
                     const mobileUrl = `${window.location.origin}/?tab=plickers-live&session=${activeSession?.id}&classId=${selectedClassId}`;
-                    navigator.clipboard.writeText(mobileUrl);
+                    navigator.clipboard?.writeText(mobileUrl).catch(() => {
+                      const el = document.createElement('textarea');
+                      el.value = mobileUrl;
+                      document.body.appendChild(el);
+                      el.select();
+                      try { document.execCommand('copy'); } catch {}
+                      document.body.removeChild(el);
+                    });
                     setCopiedLink(true);
                     setTimeout(() => setCopiedLink(false), 2500);
                   }

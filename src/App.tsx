@@ -207,6 +207,25 @@ function MainApp() {
   const [showPrintCardsModal, setShowPrintCardsModal] = useState<boolean>(false);
   const [selectedPrintClassId, setSelectedPrintClassId] = useState<string>('');
 
+  // Auto-load questions when opening Plickers scanner/presentation from Sidebar without a QR session link
+  useEffect(() => {
+    if (
+      (currentTab === 'plickers-live' || currentTab === 'plickers-present') &&
+      activePlickersQuestions.length === 0 &&
+      exams.length > 0
+    ) {
+      const targetExam = activePlickersExam || exams.find((e) => !e.isHidden) || exams[0];
+      if (targetExam) {
+        if (!activePlickersExam) setActivePlickersExam(targetExam);
+        getExamQuestions(targetExam.id)
+          .then((qList) => {
+            if (qList.length > 0) setActivePlickersQuestions(qList);
+          })
+          .catch((err) => console.warn('Không thể tải câu hỏi Plickers:', err));
+      }
+    }
+  }, [currentTab, exams, activePlickersExam, activePlickersQuestions.length]);
+
   // Dynamic Route Resolver for /bai-thi/:slug and /thu-muc/:slug and aliases
   const resolveCurrentRoute = async (examList: Exam[], subjectList: Subject[]) => {
     if (typeof window === 'undefined') return;
@@ -646,7 +665,7 @@ function MainApp() {
             />
           ) : currentTab === 'plickers-live' ? (
             <PlickersScannerView
-              exam={activePlickersExam || exams.find(e => !e.isHidden) || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '10A1'] }}
+              exam={activePlickersExam || exams.find(e => !e.isHidden) || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '6A'] }}
               questions={activePlickersQuestions.length > 0 ? activePlickersQuestions : []}
               classes={classes}
               initialClassId={activePlickersClassId || classes[0]?.id}
@@ -662,7 +681,7 @@ function MainApp() {
             />
           ) : currentTab === 'plickers-present' ? (
             <PlickersPresentationView
-              exam={activePlickersExam || exams.find(e => !e.isHidden) || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '10A1'] }}
+              exam={activePlickersExam || exams.find(e => !e.isHidden) || exams[0] || { id: 'exam_plickers', title: 'Khảo thí lớp học Plickers', subjectName: 'Toán học', questionCount: 10, maxScore: 10, classIds: [classes[0]?.id || '6A'] }}
               questions={activePlickersQuestions.length > 0 ? activePlickersQuestions : []}
               classes={classes}
               initialClassId={activePlickersClassId || classes[0]?.id}
@@ -908,6 +927,7 @@ function MainApp() {
         <QRCardPrintModal
           isOpen={showPrintCardsModal}
           classes={classes}
+          initialClassId={selectedPrintClassId || undefined}
           onClose={() => setShowPrintCardsModal(false)}
         />
       )}

@@ -22,8 +22,11 @@ import {
   GitBranch,
   ClipboardEdit,
   QrCode,
-  Cloud
+  Cloud,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
+import { useFullscreen } from '../../hooks/useFullscreen';
 import { Exam, Question, SchoolClass } from '../../types';
 import {
   OMRGradedRecord,
@@ -91,6 +94,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
 }) => {
   const { profile, user } = useAuth();
   const graderName = profile?.displayName || user?.displayName || 'Giáo viên';
+  const { isFullscreen, isPseudoFullscreen, toggleFullscreen } = useFullscreen();
 
   const [activeSubTab, setActiveSubTab] = useState<'scan' | 'batch' | 'manual' | 'maudetrang' | 'print' | 'keys' | 'results'>(initialSubTab);
   const [templates, setTemplates] = useState<OMRTemplateConfig[]>([]);
@@ -492,7 +496,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className={`space-y-5 ${isPseudoFullscreen ? 'fixed inset-0 z-[100] bg-slate-50 p-3 sm:p-5 overflow-y-auto' : isFullscreen ? 'bg-slate-50 p-3 sm:p-5 min-h-screen overflow-y-auto' : ''}`}>
       {/* Top Workspace Selector & Sub-Navigation */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -615,6 +619,20 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                   ? `Đã đồng bộ (${lastSyncedAt})`
                   : 'Đồng bộ đám mây'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className={`px-3 py-2 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                isFullscreen
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+              }`}
+              title={isFullscreen ? 'Thoát chế độ toàn màn hình (Esc)' : 'Mở rộng khu vực chấm thi toàn màn hình'}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span>{isFullscreen ? 'Thu gọn' : 'Toàn màn hình'}</span>
             </button>
           </div>
         </div>

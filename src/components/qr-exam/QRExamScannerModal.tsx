@@ -24,6 +24,7 @@ import jsQR from 'jsqr';
 import { Exam, Question, SchoolClass, UserProfile, ExamResult, PlickersResponse } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
 import { calculateExamSubmissionBreakdown, isMultipleChoiceCorrect } from '../../utils/grading';
+import { findStudentBySbd } from '../../data/students2026Roster';
 import { 
   submitExamAttempt, 
   saveLocalResult, 
@@ -84,6 +85,12 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
   const [essayGrades, setEssayGrades] = useState<Record<string, { score: number; feedback: string }>>({});
   const [justScannedSuccess, setJustScannedSuccess] = useState<boolean>(false);
   const [savedSuccessMsg, setSavedSuccessMsg] = useState<string | null>(null);
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
+  const [showSwitchStudentInput, setShowSwitchStudentInput] = useState<boolean>(false);
+  const [switchCodeInput, setSwitchCodeInput] = useState<string>('');
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastFrameScanRef = useRef<number>(0);
+  const lastCardAnswerRef = useRef<Map<string, string>>(new Map());
 
   // Classroom Plickers State (per question)
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState<number>(0);
@@ -91,25 +98,72 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
 
   const currentQ = questions[currentQuestionIndex] || questions[0];
 
-  // Start Camera with selected facing mode
+  // Start Camera with fallback chain
   const startCamera = async () => {
     try {
       setCameraError(null);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach(t => t.stop());
+        streamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: cameraFacing, width: { ideal: 1280 }, height: { ideal: 720 } }
-      });
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(
+          window.isSecureContext
+            ? 'Thiết bị hoặc trình duyệt không hỗ trợ Camera.'
+            : 'Camera yêu cầu kết nối HTTPS an toàn. Vui lòng mở bằng https:// hoặc localhost.'
+        );
+        setIsCameraActive(false);
+        return;
+      }
+
+      const attempts: MediaStreamConstraints[] = [
+        { video: { facingMode: { ideal: cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: { ideal: cameraFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: { facingMode: cameraFacing }, audio: false },
+        { video: true, audio: false },
+      ];
+      let stream: MediaStream | null = null;
+      let lastErr: any = null;
+      for (const c of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(c);
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError' || err?.name === 'NotReadableError') break;
+        }
+      }
+      if (!stream) throw lastErr || new Error('Camera unavailable');
+
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+      const video = videoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        if (video.readyState < 1) {
+          await new Promise<void>((resolve) => {
+            const onReady = () => { video.removeEventListener('loadedmetadata', onReady); resolve(); };
+            video.addEventListener('loadedmetadata', onReady);
+            setTimeout(resolve, 1500);
+          });
+        }
+        await video.play().catch(() => {});
       }
       setIsCameraActive(true);
     } catch (err: any) {
       console.warn('Lỗi mở camera:', err);
-      setCameraError('Không thể mở camera. Vui lòng cấp quyền máy ảnh cho trình duyệt.');
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setCameraError('Bạn đã từ chối quyền Camera. Vui lòng bấm ổ khóa trên thanh địa chỉ để cấp quyền.');
+      } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+        setCameraError('Không tìm thấy thiết bị Camera trên máy.');
+      } else if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
+        setCameraError('Camera đang bị ứng dụng khác chiếm giữ. Vui lòng tắt ứng dụng đó và thử lại.');
+      } else {
+        setCameraError('Không thể mở camera. Vui lòng cấp quyền máy ảnh cho trình duyệt.');
+      }
       setIsCameraActive(false);
     }
   };
@@ -123,6 +177,10 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
       streamRef.current.getTracks().forEach(track => track.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+    }
     setIsCameraActive(false);
   };
 
@@ -131,32 +189,48 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
     setCameraFacing(prev => prev === 'environment' ? 'user' : 'environment');
   };
 
-  // Scan loop with jsQR
+  // Scan loop with reused offscreen canvas & ~8 FPS throttle
   const scanVideoFrame = () => {
-    if (videoRef.current && videoRef.current.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
+    const now = Date.now();
+    if (
+      videoRef.current &&
+      videoRef.current.readyState >= 2 &&
+      now - lastFrameScanRef.current >= 140
+    ) {
+      lastFrameScanRef.current = now;
       const video = videoRef.current;
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
+      if (!offscreenCanvasRef.current) {
+        offscreenCanvasRef.current = document.createElement('canvas');
+      }
+      const canvas = offscreenCanvasRef.current;
+      const targetW = Math.min(640, video.videoWidth || 640);
+      const scale = targetW / (video.videoWidth || 640);
+      const targetH = Math.round((video.videoHeight || 480) * scale);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (ctx) {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(video, 0, 0, targetW, targetH);
 
         if (scanMode === 'classroom_response') {
-          // Real-time Multi-card scanning with orientation angle detection
-          const detectedCards = detectMultipleCardsFromCanvas(ctx, canvas.width, canvas.height, 6);
-          const now = Date.now();
+          const detectedCards = detectMultipleCardsFromCanvas(ctx, targetW, targetH, 6, {
+            attemptInvertedOnEmpty: true,
+          });
           detectedCards.forEach(card => {
-            const lastTime = lastScanStamp.current;
-            handleRecordClassroomAnswer(card.cardId, card.answer);
-            setJustScannedSuccess(true);
-            setTimeout(() => setJustScannedSuccess(false), 1500);
+            const key = `${currentQuestionIndex}_${card.cardId}`;
+            if (lastCardAnswerRef.current.get(key) !== card.answer) {
+              lastCardAnswerRef.current.set(key, card.answer);
+              handleRecordClassroomAnswer(card.cardId, card.answer);
+              setJustScannedSuccess(true);
+              setTimeout(() => setJustScannedSuccess(false), 1200);
+            }
           });
         } else {
-          // Individual paper scanning
-          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const imageData = ctx.getImageData(0, 0, targetW, targetH);
           const code = jsQR(imageData.data, imageData.width, imageData.height, {
-            inversionAttempts: 'dontInvert'
+            inversionAttempts: 'attemptBoth'
           });
 
           if (code && code.data) {
@@ -183,7 +257,16 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
 
       setActiveStudentId(`std_${studentCode}`);
       setActiveStudentCode(studentCode);
-      setActiveStudentName(`Học sinh mã ${studentCode}`);
+      const rosterMatch = findStudentBySbd(studentCode);
+      if (rosterMatch) {
+        setActiveStudentName(`${rosterMatch.fullName} (${rosterMatch.className})`);
+        if (rosterMatch.className) {
+          const matchedClass = classes.find(c => c.name === rosterMatch.className || c.id === rosterMatch.className);
+          if (matchedClass) setSelectedClassId(matchedClass.id);
+        }
+      } else {
+        setActiveStudentName(`Học sinh mã ${studentCode}`);
+      }
     }
   };
 
@@ -241,6 +324,7 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
     const attemptId = `att_qr_${exam.id}_${activeStudentCode}_${Date.now().toString(36)}`;
     
     try {
+      setSaveErrorMsg(null);
       await submitExamAttempt(
         attemptId,
         exam,
@@ -262,8 +346,9 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
       setActiveStudentName(`Học sinh số ${nextNum}`);
       setIndividualAnswers({});
       setEssayGrades({});
-    } catch (err) {
+    } catch (err: any) {
       console.error('Lưu bài thi qua QR thất bại:', err);
+      setSaveErrorMsg(err?.message || 'Không thể lưu bài thi. Vui lòng thử lại.');
     }
   };
 
@@ -600,25 +685,62 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
                   })}
                 </div>
 
+                {saveErrorMsg && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                    {saveErrorMsg}
+                  </div>
+                )}
+
                 {/* Save and Sync Button */}
-                <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      // Switch to another student manually
-                      const nextCode = prompt('Nhập mã số báo danh học sinh cần chấm:', activeStudentCode);
-                      if (nextCode) {
-                        setActiveStudentId(`std_${nextCode}`);
-                        setActiveStudentCode(nextCode);
-                        setActiveStudentName(`Học sinh mã ${nextCode}`);
-                        setIndividualAnswers({});
-                        setEssayGrades({});
-                      }
-                    }}
-                    className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
-                  >
-                    Đổi học sinh khác
-                  </button>
+                <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  {showSwitchStudentInput ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={switchCodeInput}
+                        onChange={(e) => setSwitchCodeInput(e.target.value)}
+                        placeholder="Mã / SBD (VD: 6101)"
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs w-36 focus:outline-none focus:border-teal-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const code = switchCodeInput.trim();
+                          if (code) {
+                            setActiveStudentId(`std_${code}`);
+                            setActiveStudentCode(code);
+                            setActiveStudentName(`Học sinh mã ${code}`);
+                            setIndividualAnswers({});
+                            setEssayGrades({});
+                            setSaveErrorMsg(null);
+                          }
+                          setShowSwitchStudentInput(false);
+                          setSwitchCodeInput('');
+                        }}
+                        className="px-2.5 py-1.5 bg-teal-600 text-white rounded-xl text-xs font-bold cursor-pointer"
+                      >
+                        OK
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowSwitchStudentInput(false)}
+                        className="px-2 py-1.5 bg-slate-100 text-slate-600 rounded-xl text-xs font-semibold cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSwitchCodeInput(activeStudentCode);
+                        setShowSwitchStudentInput(true);
+                      }}
+                      className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+                    >
+                      Đổi học sinh khác
+                    </button>
+                  )}
 
                   <button
                     type="button"

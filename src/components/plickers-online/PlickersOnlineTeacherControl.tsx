@@ -19,6 +19,8 @@ import {
   Loader2,
   SlidersHorizontal,
   AlertCircle,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import {
   OPTION_LETTERS,
@@ -43,6 +45,7 @@ import {
   updateRoomSettings,
 } from '../../services/plickersOnlineService';
 import { PlickersOnlineSummaryTable } from './PlickersOnlineSummaryTable';
+import { useFullscreen } from '../../hooks/useFullscreen';
 
 interface PlickersOnlineTeacherControlProps {
   roomCode: string;
@@ -54,6 +57,7 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   onBack,
 }) => {
   const [room, setRoom] = useState<PlickersOnlineRoom | null>(null);
+  const [roomMissing, setRoomMissing] = useState<boolean>(false);
   const [participants, setParticipants] = useState<PlickersOnlineParticipant[]>([]);
   const [responses, setResponses] = useState<PlickersOnlineResponse[]>([]);
   const [answerKey, setAnswerKey] = useState<Record<string, number>>({});
@@ -65,11 +69,35 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const [showQuickToggles, setShowQuickToggles] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const autoLockedQuestionRef = useRef<number | null>(null);
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   useEffect(() => {
-    const unsubRoom = subscribeRoom(roomCode, setRoom);
-    const unsubPart = subscribeParticipants(roomCode, setParticipants);
-    const unsubResp = subscribeResponses(roomCode, setResponses);
+    setRoomMissing(false);
+    setActionError(null);
+    const unsubRoom = subscribeRoom(
+      roomCode,
+      (next) => {
+        if (!next) {
+          setRoomMissing(true);
+        } else {
+          setRoomMissing(false);
+          setRoom(next);
+        }
+      },
+      (err) => {
+        setActionError(err?.message || 'Mất kết nối tới phòng kiểm tra. Đang thử kết nối lại...');
+      }
+    );
+    const unsubPart = subscribeParticipants(
+      roomCode,
+      setParticipants,
+      (err) => setActionError(err?.message || 'Không thể đồng bộ danh sách học sinh.')
+    );
+    const unsubResp = subscribeResponses(
+      roomCode,
+      setResponses,
+      (err) => setActionError(err?.message || 'Không thể đồng bộ câu trả lời trực tiếp.')
+    );
     getTeacherAnswerKey(roomCode)
       .then(setAnswerKey)
       .catch(() => {});
@@ -188,7 +216,19 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
 
   const handleCopyInviteLink = () => {
     const url = `${window.location.origin}/plickers-online?room=${roomCode}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
+    const fallbackCopy = () => {
+      const el = document.createElement('textarea');
+      el.value = url;
+      document.body.appendChild(el);
+      el.select();
+      try { document.execCommand('copy'); } catch {}
+      document.body.removeChild(el);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -280,6 +320,27 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
     }
   };
 
+  if (roomMissing) {
+    return (
+      <div className="p-10 text-center bg-white rounded-2xl border border-rose-200 space-y-3 max-w-lg mx-auto my-8">
+        <AlertCircle className="w-8 h-8 text-rose-500 mx-auto" />
+        <p className="text-base font-black text-slate-900">
+          Không tìm thấy phòng {roomCode}
+        </p>
+        <p className="text-xs text-slate-600">
+          Phòng kiểm tra có thể đã bị xóa hoặc mã phòng không hợp lệ.
+        </p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer"
+        >
+          Quay lại danh sách phòng
+        </button>
+      </div>
+    );
+  }
+
   if (!room) {
     return (
       <div className="p-10 text-center bg-white rounded-2xl border border-blue-200 space-y-2">
@@ -295,7 +356,7 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
   const maxBar = Math.max(1, ...optionCounts);
 
   return (
-    <div className="space-y-4 pb-12">
+    <div className={isFullscreen ? 'fixed inset-0 z-50 bg-slate-50 overflow-y-auto p-3 sm:p-5 space-y-4' : 'space-y-4 pb-12'}>
       {actionError && (
         <div className="flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
           <div className="flex items-center gap-2 min-w-0">
@@ -376,6 +437,16 @@ export const PlickersOnlineTeacherControl: React.FC<PlickersOnlineTeacherControl
                 <span>Sao chép link HS</span>
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{isFullscreen ? 'Thu nhỏ' : 'Toàn màn hình'}</span>
           </button>
 
           <button

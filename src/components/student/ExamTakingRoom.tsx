@@ -14,13 +14,19 @@ import {
   HelpCircle,
   X,
   Image as ImageIcon,
-  Shuffle
+  Shuffle,
+  Maximize2,
+  Minimize2,
+  PauseCircle
 } from 'lucide-react';
-import { Exam, Question, ExamAttempt, ExamResult } from '../../types';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import { Exam, Question, ExamAttempt, ExamResult, FocusModeEvent } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { saveAttemptProgress, submitExamAttempt, logSystemAction } from '../../services/db';
 import { MathRenderer } from '../common/MathRenderer';
 import { RichTextEditorToolbar } from '../common/RichTextEditorToolbar';
+import { useFullscreen } from '../../hooks/useFullscreen';
 
 interface ExamTakingRoomProps {
   exam: Exam;
@@ -53,10 +59,15 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
   const [lastSavedTime, setLastSavedTime] = useState<string>('Vừa xong');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
 
-  // Tab switch anti-cheat detection
+  // Tab switch / Focus Mode detection
   const [tabViolations, setTabViolations] = useState<number>(initialAttempt.tabViolations || 0);
   const [tabViolationLogs, setTabViolationLogs] = useState<string[]>(initialAttempt.tabViolationLogs || []);
+  const [focusEvents, setFocusEvents] = useState<FocusModeEvent[]>(initialAttempt.focusEvents || []);
+  const [focusExitCount, setFocusExitCount] = useState<number>(initialAttempt.focusExitCount || 0);
+  const [isFocusPaused, setIsFocusPaused] = useState<boolean>(!!initialAttempt.focusPaused);
+  const [focusPausedReason, setFocusPausedReason] = useState<string>(initialAttempt.focusPausedReason || '');
   const [showTabWarningModal, setShowTabWarningModal] = useState<boolean>(false);
+  const [lastWarningReason, setLastWarningReason] = useState<string>('');
   const [lastViolationTime, setLastViolationTime] = useState<string>('');
   const lastViolationStamp = useRef<number>(0);
 
@@ -73,36 +84,131 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const hasAutoSubmitted = useRef<boolean>(false);
-  const isTabWarningEnabled = !!(exam.enableTabWarning ?? exam.warnOnTabSwitch);
+  const focusConfig = exam.focusMode?.enabled ? exam.focusMode : null;
+  const isTabWarningEnabled = !!(exam.enableTabWarning ?? exam.warnOnTabSwitch) || Boolean(focusConfig?.monitorTabSwitch);
+  const shouldLogFocusEvents = Boolean(focusConfig?.logExitCountAndTimes);
 
-  // Anti-cheat tab switch listeners (only active if enabled by teacher)
+  const recordFocusEvent = (
+    type: FocusModeEvent['type'],
+    detail: string
+  ) => {
+    if (hasAutoSubmitted.current || secondsRemaining <= 0) return;
+    const now = Date.now();
+    if (now - lastViolationStamp.current < 2500) return;
+    lastViolationStamp.current = now;
+
+    const nowIso = new Date().toISOString();
+    const timeStr = new Date().toLocaleTimeString('vi-VN');
+    const newEvent: FocusModeEvent = { type, timestamp: nowIso, detail };
+
+    const nextCount = focusExitCount + 1;
+    const nextTabViolations = tabViolations + 1;
+    const nextTabLogs = [...tabViolationLogs, `${timeStr}: ${detail}`];
+    const nextEvents = shouldLogFocusEvents ? [...focusEvents, newEvent] : focusEvents;
+
+    setLastViolationTime(timeStr);
+    setLastWarningReason(detail);
+    setTabViolations(nextTabViolations);
+    setTabViolationLogs(nextTabLogs);
+    setFocusExitCount(nextCount);
+    if (shouldLogFocusEvents) {
+      setFocusEvents(nextEvents);
+    }
+
+    let nextPaused = isFocusPaused;
+    let nextPausedReason = focusPausedReason;
+
+    if (focusConfig) {
+      const policy = focusConfig.actionPolicy || 'warn_only';
+      const threshold = Math.max(1, focusConfig.maxWarningsBeforePause ?? 3);
+
+      if (policy === 'pause_for_teacher' && nextCount >= threshold) {
+        nextPaused = true;
+        nextPausedReason = `Đã ghi nhận ${nextCount} lần rời màn hình thi (${detail}). Tạm dừng chờ giáo viên cho phép tiếp tục.`;
+        setIsFocusPaused(true);
+        setFocusPausedReason(nextPausedReason);
+        if (shouldLogFocusEvents) {
+          nextEvents.push({
+            type: 'paused',
+            timestamp: nowIso,
+            detail: nextPausedReason
+          });
+          setFocusEvents([...nextEvents]);
+        }
+      } else if (policy === 'warn_only' || (type === 'fullscreen_exit' && focusConfig.warnOnFullscreenExit)) {
+        setShowTabWarningModal(true);
+      }
+      // policy === 'log_violation': ghi nhận im lặng (hoặc chỉ cảnh báo nhẹ nếu thoát toàn màn hình khi bật warnOnFullscreenExit)
+    } else if (isTabWarningEnabled) {
+      setShowTabWarningModal(true);
+    }
+
+    // Persist immediately so teacher monitor sees event/pause in realtime
+    saveAttemptProgress(
+      initialAttempt.id,
+      answers,
+      flagged,
+      nextTabViolations,
+      nextTabLogs,
+      currentIndex,
+      undefined,
+      {
+        focusExitCount: nextCount,
+        focusEvents: nextEvents,
+        focusPaused: nextPaused,
+        focusPausedReason: nextPausedReason || undefined
+      }
+    ).catch(() => {});
+  };
+
+  const {
+    isFullscreen,
+    isPseudoFullscreen,
+    toggleFullscreen,
+    enterFullscreen
+  } = useFullscreen({
+    onExit: () => {
+      if (focusConfig && (focusConfig.warnOnFullscreenExit || focusConfig.logExitCountAndTimes || focusConfig.requireFullscreen)) {
+        recordFocusEvent('fullscreen_exit', 'Thoát chế độ toàn màn hình');
+      }
+    }
+  });
+
+  // Listen for teacher resume when attempt is paused
+  useEffect(() => {
+    if (!focusConfig || focusConfig.actionPolicy !== 'pause_for_teacher') return;
+    if (!initialAttempt.id) return;
+    const unsub = onSnapshot(
+      doc(db, 'attempts', initialAttempt.id),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Partial<ExamAttempt>;
+        if (data.focusPaused === false && isFocusPaused) {
+          setIsFocusPaused(false);
+          setFocusPausedReason('');
+          if (Array.isArray(data.focusEvents)) {
+            setFocusEvents(data.focusEvents);
+          }
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [focusConfig, initialAttempt.id, isFocusPaused]);
+
+  // Tab switch / window blur listeners (only active if enabled by teacher)
   useEffect(() => {
     if (!isTabWarningEnabled) return;
 
-    const handleTabViolation = (reason: string) => {
-      const now = Date.now();
-      if (now - lastViolationStamp.current < 2500) return; // throttle
-      lastViolationStamp.current = now;
-
-      const timeStr = new Date().toLocaleTimeString('vi-VN');
-      setTabViolations(prev => {
-        const next = prev + 1;
-        setTabViolationLogs(logs => [...logs, `${timeStr}: ${reason}`]);
-        setLastViolationTime(timeStr);
-        setShowTabWarningModal(true);
-        return next;
-      });
-    };
-
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden' && secondsRemaining > 0 && !hasAutoSubmitted.current) {
-        handleTabViolation('Chuyển tab hoặc ẩn cửa sổ trình duyệt');
+        recordFocusEvent('tab_switch', 'Chuyển tab hoặc ẩn cửa sổ trình duyệt');
       }
     };
 
     const handleWindowBlur = () => {
       if (secondsRemaining > 0 && !hasAutoSubmitted.current) {
-        handleTabViolation('Rời tiêu điểm màn hình thi');
+        recordFocusEvent('window_blur', 'Rời tiêu điểm màn hình thi');
       }
     };
 
@@ -113,7 +219,7 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [secondsRemaining, isTabWarningEnabled]);
+  }, [secondsRemaining, isTabWarningEnabled, focusConfig, tabViolations, tabViolationLogs, focusExitCount, focusEvents, isFocusPaused, focusPausedReason, answers, flagged, currentIndex]);
 
 
   // Online / Offline listener
@@ -209,7 +315,8 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
           tabViolations, 
           tabViolationLogs,
           effectiveIdx,
-          breakdown
+          breakdown,
+          focusConfig ? { focusExitCount, focusEvents, focusPaused: isFocusPaused, focusPausedReason: focusPausedReason || undefined } : undefined
         );
         setLastSavedTime(new Date().toLocaleTimeString('vi-VN'));
       } catch (err) {
@@ -294,7 +401,8 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
         effectiveProfile,
         answers,
         questions,
-        tabViolations
+        tabViolations,
+        focusConfig ? { focusExitCount, focusEvents } : undefined
       );
 
       const finalAttempt: ExamAttempt = {
@@ -306,7 +414,8 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
         score: result.score,
         maxScore: result.maxScore,
         answeredCount: Object.keys(answers).length,
-        tabViolations
+        tabViolations,
+        ...(focusConfig ? { focusExitCount, focusEvents } : {})
       };
 
       onFinishExam(result, finalAttempt);
@@ -339,7 +448,8 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
         effectiveProfile,
         answers,
         questions,
-        tabViolations
+        tabViolations,
+        focusConfig ? { focusExitCount, focusEvents } : undefined
       );
 
       const finalAttempt: ExamAttempt = {
@@ -351,7 +461,8 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
         score: result.score,
         maxScore: result.maxScore,
         answeredCount: Object.keys(answers).length,
-        tabViolations
+        tabViolations,
+        ...(focusConfig ? { focusExitCount, focusEvents } : {})
       };
 
       setShowSubmitModal(false);
@@ -489,7 +600,7 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
   }, [currentIndex, section1Count, section2Count, section3Count, totalQuestions]);
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col select-none">
+    <div className={`min-h-screen bg-slate-100 flex flex-col select-none ${isPseudoFullscreen ? 'fixed inset-0 z-[100] overflow-y-auto' : ''}`}>
       
       {/* Sticky Exam Header Bar - Compact on mobile */}
       <header className="sticky top-0 z-30 bg-slate-900 text-white shadow-md border-b border-slate-800">
@@ -567,6 +678,17 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
               <span>{timeFormatted}</span>
             </div>
 
+            {/* Fullscreen toggle button */}
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs transition-colors cursor-pointer"
+              title={isFullscreen ? 'Thoát chế độ toàn màn hình' : 'Bật chế độ toàn màn hình'}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden md:inline">{isFullscreen ? 'Thu gọn' : 'Toàn màn hình'}</span>
+            </button>
+
             {/* Submit button */}
             <button
               onClick={() => setShowSubmitModal(true)}
@@ -587,6 +709,30 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
           />
         </div>
       </header>
+
+      {/* Non-blocking Focus Mode fullscreen prompt banner */}
+      {focusConfig?.requireFullscreen && !isFullscreen && !isFocusPaused && (
+        <div className="bg-indigo-50 border-b border-indigo-200 px-4 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-indigo-900">
+            <div className="flex items-center gap-2">
+              <Maximize2 className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>
+                Đề thi này bật <strong>Chế độ thi tập trung</strong>. Vui lòng bật toàn màn hình để tập trung làm bài tốt hơn.
+                <span className="text-indigo-700/80 ml-1 hidden sm:inline">
+                  (Trình duyệt chỉ hỗ trợ nhắc nhở &amp; ghi nhận rời màn hình, không khóa phím tắt hệ điều hành.)
+                </span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => enterFullscreen(false)}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shrink-0 cursor-pointer"
+            >
+              Bật toàn màn hình
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Testing Layout */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full flex-1 flex flex-col lg:flex-row gap-6">
@@ -1128,45 +1274,82 @@ export const ExamTakingRoom: React.FC<ExamTakingRoomProps> = ({
         </div>
       )}
 
-      {/* Fullscreen Anti-Cheat Warning Modal */}
-      {showTabWarningModal && (
+      {/* Focus Mode Warning Modal (neutral, non-accusatory wording) */}
+      {showTabWarningModal && !isFocusPaused && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl shadow-2xl border-4 border-rose-500 max-w-lg w-full p-6 sm:p-8 space-y-5 animate-in zoom-in-95">
-            <div className="w-16 h-16 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner ring-4 ring-rose-200">
-              <ShieldAlert className="w-9 h-9 animate-bounce" />
+          <div className="bg-white rounded-3xl shadow-2xl border-2 border-amber-400 max-w-lg w-full p-6 sm:p-8 space-y-5 animate-in zoom-in-95">
+            <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto shadow-inner ring-4 ring-amber-200/70">
+              <ShieldAlert className="w-9 h-9" />
             </div>
 
             <div className="text-center space-y-2">
-              <span className="px-3 py-1 rounded-full text-xs font-black bg-rose-100 text-rose-700 tracking-wider uppercase">
-                Cảnh báo kỷ luật thi cử • Lần vi phạm {tabViolations}
+              <span className="px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 tracking-wider uppercase">
+                Lưu ý tập trung • Lần {focusConfig ? focusExitCount : tabViolations}
               </span>
               <h3 className="text-xl font-black text-slate-900 leading-tight">
-                PHÁT HIỆN RỜI MÀN HÌNH THI!
+                Bạn vừa rời khỏi màn hình làm bài
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Hệ thống EduTest phát hiện bạn vừa rời khỏi màn hình làm bài thi (chuyển sang tab khác, mở ứng dụng khác hoặc thu nhỏ trình duyệt).
+                {lastWarningReason
+                  ? `Sự kiện ghi nhận lúc ${lastViolationTime}: ${lastWarningReason}.`
+                  : 'Hệ thống ghi nhận bạn vừa chuyển sang tab/cửa sổ khác hoặc thoát chế độ toàn màn hình.'}
               </p>
             </div>
 
-            <div className="p-4 bg-rose-50 rounded-2xl border border-rose-200 space-y-2 text-xs">
-              <div className="flex items-center justify-between text-rose-900 font-bold">
-                <span>Số lần vi phạm đã ghi nhận:</span>
-                <span className="px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-mono text-xs">
-                  {tabViolations} lần
+            <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 space-y-2 text-xs">
+              <div className="flex items-center justify-between text-amber-950 font-bold">
+                <span>Số lần rời màn hình đã ghi nhận:</span>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white font-mono text-xs">
+                  {focusConfig ? focusExitCount : tabViolations} lần
                 </span>
               </div>
-              <p className="text-[11px] text-rose-700 leading-relaxed">
-                ⚠️ Mọi thời điểm chuyển tab đều được tự động lưu vào nhật ký giám sát bài thi của Giám thị & Giáo viên. Tái phạm nhiều lần có thể bị hủy kết quả bài thi theo quy chế thi trực tuyến.
+              <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                Mốc thời gian được lưu để giáo viên xem lại khách quan khi cần hỗ trợ. Hệ thống không tự động kết luận gian lận.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowTabWarningModal(false)}
-              className="w-full py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-md transition-colors cursor-pointer flex items-center justify-center gap-2"
-            >
-              <span>Tôi cam kết quay lại làm bài nghiêm túc</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              {focusConfig?.requireFullscreen && !isFullscreen && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await enterFullscreen(false);
+                    setShowTabWarningModal(false);
+                  }}
+                  className="flex-1 py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                  <span>Quay lại toàn màn hình</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowTabWarningModal(false)}
+                className="flex-1 py-3 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-md transition-colors cursor-pointer flex items-center justify-center gap-2"
+              >
+                <span>Tiếp tục làm bài</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Focus Mode Paused Overlay (waiting for teacher to resume) */}
+      {isFocusPaused && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-indigo-200 max-w-md w-full p-6 sm:p-8 text-center space-y-4">
+            <div className="w-16 h-16 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center mx-auto">
+              <PauseCircle className="w-9 h-9" />
+            </div>
+            <h3 className="text-lg font-extrabold text-slate-900">
+              Bài làm đang tạm dừng
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {focusPausedReason || 'Bài làm của bạn đã được tạm dừng theo cấu hình chế độ thi tập trung của đề thi.'}
+            </p>
+            <p className="text-[11px] text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-xl p-3">
+              Toàn bộ đáp án đã được tự động lưu an toàn. Vui lòng báo giáo viên để được mở lại và tiếp tục làm bài ngay trên màn hình này.
+            </p>
           </div>
         </div>
       )}

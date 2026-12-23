@@ -15,12 +15,15 @@ import {
   EyeOff, 
   Award, 
   Play, 
+  Pause,
   RefreshCw, 
   Save, 
   Layers, 
   FileSpreadsheet,
   Check,
-  Zap
+  Zap,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { Exam, Question, SchoolClass, PlickersSession, PlickersStudent, PlickersResponse } from '../../types';
 import { 
@@ -43,6 +46,7 @@ import { useAuth } from '../../context/AuthContext';
 import { MathRenderer } from '../common/MathRenderer';
 import { PlickersSessionReportModal } from './PlickersSessionReportModal';
 import { CameraDiagnosticModal } from './CameraDiagnosticModal';
+import { useFullscreen } from '../../hooks/useFullscreen';
 
 interface PlickersScannerViewProps {
   exam: Exam;
@@ -64,10 +68,17 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
   const { user, profile } = useAuth();
 
   // Selected Class & Active Session
-  const [selectedClassId, setSelectedClassId] = useState<string>(initialClassId || exam.classIds?.[0] || classes[0]?.id || '10A1');
+  const [selectedClassId, setSelectedClassId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const urlClass = new URLSearchParams(window.location.search).get('classId');
+      if (urlClass) return urlClass;
+    }
+    return initialClassId || exam.classIds?.[0] || classes[0]?.id || '6A';
+  });
   const [activeSession, setActiveSession] = useState<PlickersSession | null>(null);
   const [students, setStudents] = useState<PlickersStudent[]>([]);
   const [responses, setResponses] = useState<PlickersResponse[]>([]);
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   // Current Question
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState<number>(0);
@@ -91,17 +102,28 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
   // Video, Canvas and Animation Loop References
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const animFrameId = useRef<number | null>(null);
-  const lastDetectionTimeMap = useRef<Map<number, number>>(new Map()); // debounce per card
+  const lastDetectStampRef = useRef<number>(0);
+  const lastSavedAnswerRef = useRef<Map<string, string>>(new Map()); // key: `${questionId}_${cardId}` -> answer
+  const urlSessionReadRef = useRef<boolean>(false);
+  const urlSessionIdRef = useRef<string>('');
 
-  // Audio Beep generator using Web Audio API (zero external asset dependency)
+  // Audio Beep generator using reused Web Audio API context
   const playBeep = (isSuccess: boolean) => {
     if (!soundEnabled || typeof window === 'undefined') return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.connect(gain);
@@ -125,35 +147,31 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
     }
   };
 
-  // Initialize Session & Students
+  // Initialize Session & Students (reads URL session once so switching class dropdown works!)
   useEffect(() => {
+    let cancelled = false;
     const initSession = async () => {
-      let targetClassId = selectedClassId;
-      let targetSessionId = '';
-
-      if (typeof window !== 'undefined') {
-        const urlParams = new URLSearchParams(window.location.search);
-        const urlClass = urlParams.get('classId');
-        const urlSession = urlParams.get('session');
-        if (urlClass) {
-          targetClassId = urlClass;
-          setSelectedClassId(urlClass);
-        }
-        if (urlSession) {
-          targetSessionId = urlSession;
-        }
+      if (!urlSessionReadRef.current && typeof window !== 'undefined') {
+        urlSessionReadRef.current = true;
+        urlSessionIdRef.current = new URLSearchParams(window.location.search).get('session') || '';
       }
+
+      const targetClassId = selectedClassId;
+      const targetSessionId = urlSessionIdRef.current;
+      // Only reuse URL session on initial load; switching class creates/opens that class's session
+      urlSessionIdRef.current = '';
 
       const cls = classes.find(c => c.id === targetClassId) || {
         id: targetClassId,
         name: targetClassId,
-        grade: exam.grade || '10',
-        schoolYear: '2024 - 2025',
-        studentCount: 35,
+        grade: exam.grade || '6',
+        schoolYear: '2026 - 2027',
+        studentCount: 0,
         createdAt: new Date().toISOString()
       };
 
       const stdList = await getPlickersStudents(cls.id);
+      if (cancelled) return;
       setStudents(stdList);
 
       let session: PlickersSession | null = null;
@@ -168,15 +186,24 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
           profile?.displayName || user?.displayName || 'Giáo viên'
         );
       }
+      if (cancelled) return;
 
       setActiveSession(session);
       setCurrentQuestionIndex(session.currentQuestionIndex || 0);
 
       const existingResponses = await getPlickersResponsesForSession(session.id);
+      if (cancelled) return;
       setResponses(existingResponses);
+      lastSavedAnswerRef.current.clear();
+      existingResponses.forEach((r) => {
+        lastSavedAnswerRef.current.set(`${r.questionId}_${r.cardId}`, r.answer);
+      });
     };
 
     initSession();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedClassId, exam.id]);
 
   // Real-time synchronization across devices (PC and Mobile Phone via Firestore)
@@ -215,35 +242,81 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
     };
   }, [activeSession?.id]);
 
-  // Camera Management
+  // Camera Management with constraint fallback chain & proper device release
   const startCamera = async () => {
     try {
       setCameraError(null);
       if (streamRef.current) {
         streamRef.current.getTracks().forEach(t => t.stop());
+        streamRef.current = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: cameraFacing,
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(
+          window.isSecureContext
+            ? 'Thiết bị hoặc trình duyệt không hỗ trợ mở camera trực tiếp.'
+            : 'Camera yêu cầu kết nối HTTPS an toàn. Vui lòng mở bằng https:// hoặc localhost.'
+        );
+        setIsCameraRunning(false);
+        return;
+      }
+
+      const attempts: MediaStreamConstraints[] = [
+        { video: { facingMode: { ideal: cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: { ideal: cameraFacing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: { facingMode: cameraFacing }, audio: false },
+        { video: true, audio: false },
+      ];
+
+      let stream: MediaStream | null = null;
+      let lastErr: any = null;
+      for (const constraints of attempts) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError' || err?.name === 'NotReadableError') {
+            break;
+          }
         }
-      });
+      }
+
+      if (!stream) {
+        throw lastErr || new Error('Camera unavailable');
+      }
 
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.onloadedmetadata = () => {
-          videoRef.current?.play().catch(e => console.warn('Video play note:', e));
-        };
+      const video = videoRef.current;
+      if (video) {
+        video.srcObject = stream;
+        if (video.readyState < 1) {
+          await new Promise<void>((resolve) => {
+            const onReady = () => {
+              video.removeEventListener('loadedmetadata', onReady);
+              resolve();
+            };
+            video.addEventListener('loadedmetadata', onReady);
+            setTimeout(resolve, 1500);
+          });
+        }
+        await video.play().catch(e => console.warn('Video play note:', e));
       }
       setIsCameraRunning(true);
     } catch (err: any) {
       console.warn('Camera access note:', err);
-      setCameraError(
-        'Không thể mở camera. Vui lòng cấp quyền truy cập máy ảnh trong cài đặt trình duyệt hoặc đổi sang camera khác.'
-      );
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
+        setCameraError('Bạn đã từ chối quyền Camera. Vui lòng bấm biểu tượng ổ khóa trên thanh địa chỉ để cho phép.');
+      } else if (err?.name === 'NotFoundError' || err?.name === 'DevicesNotFoundError') {
+        setCameraError('Không tìm thấy camera nào trên thiết bị này.');
+      } else if (err?.name === 'NotReadableError' || err?.name === 'TrackStartError') {
+        setCameraError('Camera đang được ứng dụng khác sử dụng (Zoom, Meet, Teams...). Vui lòng đóng và thử lại.');
+      } else {
+        setCameraError('Không thể mở camera. Vui lòng cấp quyền truy cập máy ảnh hoặc đổi sang camera khác.');
+      }
       setIsCameraRunning(false);
     }
   };
@@ -257,6 +330,10 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
       streamRef.current.getTracks().forEach(t => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+    }
     setIsCameraRunning(false);
   };
 
@@ -264,18 +341,43 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
     startCamera();
     return () => {
       stopCamera();
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
     };
   }, [cameraFacing]);
 
-  // Real-time Computer Vision Processing Loop
+  // Real-time Computer Vision Processing Loop (downscaled offscreen canvas, ~8 FPS, zero flicker, change-only Firestore writes)
   useEffect(() => {
-    if (!isCameraRunning || !isScanningActive) return;
+    if (!isCameraRunning || !isScanningActive) {
+      // Clear stale overlay boxes when paused
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    if (!offscreenCanvasRef.current) {
+      offscreenCanvasRef.current = document.createElement('canvas');
+    }
 
     const processFrame = () => {
       const video = videoRef.current;
       const canvas = canvasRef.current;
+      const offscreen = offscreenCanvasRef.current;
+      const now = Date.now();
 
-      if (video && canvas && video.readyState === video.HAVE_ENOUGH_DATA) {
+      if (
+        video &&
+        canvas &&
+        offscreen &&
+        video.readyState >= 2 &&
+        now - lastDetectStampRef.current >= 125
+      ) {
+        lastDetectStampRef.current = now;
         const width = video.videoWidth || 640;
         const height = video.videoHeight || 480;
 
@@ -284,73 +386,97 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
           canvas.height = height;
         }
 
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (ctx) {
-          // 1. Draw video onto hidden processing canvas
-          ctx.drawImage(video, 0, 0, width, height);
+        const targetW = Math.min(640, width);
+        const scale = targetW / width;
+        const targetH = Math.round(height * scale);
+        if (offscreen.width !== targetW || offscreen.height !== targetH) {
+          offscreen.width = targetW;
+          offscreen.height = targetH;
+        }
 
-          // 2. Run multi-card detection
-          const detectedCards = detectMultipleCardsFromCanvas(ctx, width, height, 8);
+        const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
+        const overlayCtx = canvas.getContext('2d');
+        if (offCtx && overlayCtx) {
+          // 1. Draw video onto HIDDEN offscreen canvas (prevents visible flicker!)
+          offCtx.drawImage(video, 0, 0, targetW, targetH);
 
-          // 3. Clear canvas for rendering crisp overlay graphics on top of the live video
-          ctx.clearRect(0, 0, width, height);
+          // 2. Run multi-card detection at downscaled resolution
+          const rawCards = detectMultipleCardsFromCanvas(offCtx, targetW, targetH, 8, {
+            attemptInvertedOnEmpty: true
+          });
 
-          // 4. Process each detected card
-          const now = Date.now();
-          detectedCards.forEach(card => {
-            // Find student mapped to this cardId
+          // 3. Clear ONLY the transparent overlay canvas and draw crisp overlays
+          overlayCtx.clearRect(0, 0, width, height);
+
+          const invScale = 1 / scale;
+          rawCards.forEach(rawCard => {
+            const card: DetectedCardResult = {
+              ...rawCard,
+              location: {
+                topLeft: { x: rawCard.location.topLeft.x * invScale, y: rawCard.location.topLeft.y * invScale },
+                topRight: { x: rawCard.location.topRight.x * invScale, y: rawCard.location.topRight.y * invScale },
+                bottomRight: { x: rawCard.location.bottomRight.x * invScale, y: rawCard.location.bottomRight.y * invScale },
+                bottomLeft: { x: rawCard.location.bottomLeft.x * invScale, y: rawCard.location.bottomLeft.y * invScale },
+                center: { x: rawCard.location.center.x * invScale, y: rawCard.location.center.y * invScale },
+                topMidpoint: { x: rawCard.location.topMidpoint.x * invScale, y: rawCard.location.topMidpoint.y * invScale },
+              },
+              bounds: {
+                x: rawCard.bounds.x * invScale,
+                y: rawCard.bounds.y * invScale,
+                width: rawCard.bounds.width * invScale,
+                height: rawCard.bounds.height * invScale,
+              },
+            };
+
             const student = students.find(s => s.cardId === card.cardId);
             const studentName = student?.plickersLabel || student?.displayName || `Học sinh #${card.cardId}`;
             const studentCode = student?.sbd || student?.studentCode || `HS${String(card.cardId).padStart(2, '0')}`;
             const studentId = student?.id || `std_card_${card.cardId}`;
-
             const isCorrect = Boolean(currentQ?.correctOption && currentQ.correctOption === card.answer);
 
-            // Draw visual tracking box and badge
-            drawCardVisualOverlay(ctx, card, studentName, {
+            drawCardVisualOverlay(overlayCtx, card, studentName, {
               isCorrect,
               showAnswerStatus: showAnswerFeedback
             });
 
-            // Anti-duplicate & Debounce logic (500ms per card)
-            const lastTime = lastDetectionTimeMap.current.get(card.cardId) || 0;
-            if (now - lastTime > 600 && activeSession && currentQ) {
-              lastDetectionTimeMap.current.set(card.cardId, now);
+            // Save to Firestore ONLY when card is new for this question or student changed answer!
+            if (activeSession && currentQ) {
+              const dedupeKey = `${currentQ.id}_${card.cardId}`;
+              const prevAnswer = lastSavedAnswerRef.current.get(dedupeKey);
+              if (prevAnswer !== card.answer) {
+                lastSavedAnswerRef.current.set(dedupeKey, card.answer);
 
-              const responseRecord: PlickersResponse = {
-                id: `${activeSession.id}_${currentQ.id}_${card.cardId}`,
-                sessionId: activeSession.id,
-                examId: exam.id,
-                questionId: currentQ.id,
-                questionNumber: currentQ.questionNumber || currentQuestionIndex + 1,
-                cardId: card.cardId,
-                studentId,
-                studentName,
-                studentCode,
-                answer: card.answer,
-                correctAnswer: currentQ.correctOption,
-                isCorrect,
-                confidence: card.confidence,
-                rotationDeg: card.rotationDeg,
-                timestamp: new Date().toISOString()
-              };
+                const responseRecord: PlickersResponse = {
+                  id: `${activeSession.id}_${currentQ.id}_${card.cardId}`,
+                  sessionId: activeSession.id,
+                  examId: exam.id,
+                  questionId: currentQ.id,
+                  questionNumber: currentQ.questionNumber || currentQuestionIndex + 1,
+                  cardId: card.cardId,
+                  studentId,
+                  studentName,
+                  studentCode,
+                  answer: card.answer,
+                  correctAnswer: currentQ.correctOption,
+                  isCorrect,
+                  confidence: card.confidence,
+                  rotationDeg: card.rotationDeg,
+                  timestamp: new Date().toISOString()
+                };
 
-              // Persist response immediately
-              savePlickersResponse(responseRecord);
+                savePlickersResponse(responseRecord);
+                playBeep(isCorrect);
+                setRecentlyScannedCard({
+                  cardId: card.cardId,
+                  studentName,
+                  answer: card.answer,
+                  isCorrect
+                });
 
-              // Sound & visual feedback
-              playBeep(isCorrect);
-              setRecentlyScannedCard({
-                cardId: card.cardId,
-                studentName,
-                answer: card.answer,
-                isCorrect
-              });
-
-              // Clear preview banner after 3.5s
-              setTimeout(() => {
-                setRecentlyScannedCard(prev => (prev?.cardId === card.cardId ? null : prev));
-              }, 3500);
+                setTimeout(() => {
+                  setRecentlyScannedCard(prev => (prev?.cardId === card.cardId ? null : prev));
+                }, 3500);
+              }
             }
           });
         }
@@ -381,8 +507,8 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
   // Filter responses for current question
   const currentQuestionResponses = responses.filter(r => r.questionId === currentQ?.id);
   const answeredCount = currentQuestionResponses.length;
-  const totalStudents = students.length || 35;
-  const progressPercent = Math.min(100, Math.round((answeredCount / totalStudents) * 100));
+  const totalStudents = students.length;
+  const progressPercent = totalStudents > 0 ? Math.min(100, Math.round((answeredCount / totalStudents) * 100)) : 0;
 
   // Tally options A, B, C, D
   const tally = { A: 0, B: 0, C: 0, D: 0 };
@@ -522,8 +648,30 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
             </button>
           </div>
 
-          {/* Right actions: Pause/Resume, Toggle Answer, Complete Session */}
-          <div className="flex items-center gap-2">
+          {/* Right actions: Pause/Resume, Fullscreen, Diagnostic, Toggle Answer, Complete Session */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsScanningActive(prev => !prev)}
+              className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isScanningActive ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100' : 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+              }`}
+              title={isScanningActive ? 'Tạm dừng quét thẻ' : 'Tiếp tục quét thẻ'}
+            >
+              {isScanningActive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+              <span>{isScanningActive ? 'Tạm dừng' : 'Quét tiếp'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-100 transition-colors cursor-pointer"
+              title={isFullscreen ? 'Thoát toàn màn hình' : 'Chế độ toàn màn hình'}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-teal-600" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{isFullscreen ? 'Thu nhỏ' : 'Toàn màn hình'}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowDiagnosticModal(true)}
@@ -651,6 +799,13 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
           <div className="lg:col-span-5 p-4 bg-slate-50 border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col justify-between overflow-y-auto space-y-4">
             
             {/* Active Question Box */}
+            {!currentQ ? (
+              <div className="bg-white p-6 rounded-2xl border border-amber-200 text-center space-y-2">
+                <AlertCircle className="w-8 h-8 text-amber-500 mx-auto" />
+                <p className="text-sm font-bold text-slate-900">Đề thi chưa có câu hỏi nào</p>
+                <p className="text-xs text-slate-500">Vui lòng chọn đề thi khác có câu hỏi trắc nghiệm để quét thẻ Plickers.</p>
+              </div>
+            ) : (
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-lg border border-teal-200">
@@ -703,6 +858,7 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             {/* Real-time Response Distribution Bars (A, B, C, D) */}
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">

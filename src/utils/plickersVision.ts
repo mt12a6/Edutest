@@ -193,7 +193,8 @@ export function detectMultipleCardsFromCanvas(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  maxCards: number = 8
+  maxCards: number = 8,
+  options?: { attemptInvertedOnEmpty?: boolean }
 ): DetectedCardResult[] {
   const results: DetectedCardResult[] = [];
   const imgData = ctx.getImageData(0, 0, width, height);
@@ -201,7 +202,10 @@ export function detectMultipleCardsFromCanvas(
 
   for (let iteration = 0; iteration < maxCards; iteration++) {
     const code = jsQR(pixelData, width, height, {
-      inversionAttempts: 'dontInvert'
+      inversionAttempts:
+        iteration === 0 && options?.attemptInvertedOnEmpty
+          ? 'attemptBoth'
+          : 'dontInvert'
     });
 
     if (!code || !code.data || !code.location) {
@@ -367,10 +371,26 @@ export function drawCardVisualOverlay(
   const boxWidth = textWidth + 24;
   const boxHeight = 26;
 
-  // Background pill
+  // Background pill (safe fallback for older iOS Safari < 16)
   ctx.fillStyle = badgeBg;
   ctx.beginPath();
-  ctx.roundRect(badgeX - boxWidth / 2, badgeY - boxHeight / 2, boxWidth, boxHeight, 13);
+  const rx = badgeX - boxWidth / 2;
+  const ry = badgeY - boxHeight / 2;
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(rx, ry, boxWidth, boxHeight, 13);
+  } else {
+    const r = Math.min(13, boxWidth / 2, boxHeight / 2);
+    ctx.moveTo(rx + r, ry);
+    ctx.lineTo(rx + boxWidth - r, ry);
+    ctx.quadraticCurveTo(rx + boxWidth, ry, rx + boxWidth, ry + r);
+    ctx.lineTo(rx + boxWidth, ry + boxHeight - r);
+    ctx.quadraticCurveTo(rx + boxWidth, ry + boxHeight, rx + boxWidth - r, ry + boxHeight);
+    ctx.lineTo(rx + r, ry + boxHeight);
+    ctx.quadraticCurveTo(rx, ry + boxHeight, rx, ry + boxHeight - r);
+    ctx.lineTo(rx, ry + r);
+    ctx.quadraticCurveTo(rx, ry, rx + r, ry);
+    ctx.closePath();
+  }
   ctx.fill();
   ctx.strokeStyle = '#ffffff';
   ctx.lineWidth = 1.5;

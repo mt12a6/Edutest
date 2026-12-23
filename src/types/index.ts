@@ -74,6 +74,7 @@ export interface Exam {
   isSecure?: boolean; // Đề thi bảo mật (chỉ hiện khi đăng nhập tài khoản hợp lệ)
   enableTabWarning?: boolean; // Cảnh báo khi học sinh rời màn hình / chuyển tab (có thể bật/tắt)
   warnOnTabSwitch?: boolean; // Alias / tương thích
+  focusMode?: ExamFocusModeConfig; // Chế độ thi tập trung (tùy chọn theo từng đề, mặc định tắt cho đề cũ)
   allowRetake?: boolean; // Cho phép làm lại bài thi nhiều lần
   maxAttempts?: number; // Số lần làm bài tối đa (0 = không giới hạn, 1, 2, 3...)
   showScoreAfterExam?: boolean; // Cho học sinh xem điểm ngay sau khi nộp bài
@@ -86,6 +87,24 @@ export interface Exam {
   createdByName: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export type FocusModeActionPolicy = 'warn_only' | 'log_violation' | 'pause_for_teacher';
+
+export interface ExamFocusModeConfig {
+  enabled: boolean;
+  requireFullscreen: boolean;
+  monitorTabSwitch: boolean;
+  warnOnFullscreenExit: boolean;
+  logExitCountAndTimes: boolean;
+  actionPolicy: FocusModeActionPolicy;
+  maxWarningsBeforePause?: number;
+}
+
+export interface FocusModeEvent {
+  type: 'fullscreen_exit' | 'tab_switch' | 'window_blur' | 'paused' | 'resumed_by_teacher';
+  timestamp: string;
+  detail: string;
 }
 
 export type QuestionType = 'multiple_choice' | 'true_false' | 'fill_blank' | 'essay';
@@ -183,6 +202,12 @@ export interface ExamAttempt {
   lastSavedAt: string;
   tabViolations?: number; // count of tab switch violations detected
   tabViolationLogs?: string[]; // timestamps of tab switches
+  focusExitCount?: number; // số lần rời màn hình / mất tập trung (tùy chọn)
+  focusEvents?: FocusModeEvent[]; // lịch sử sự kiện kèm mốc thời gian
+  focusPaused?: boolean; // tạm dừng bài làm chờ giáo viên mở lại
+  focusPausedReason?: string;
+  focusResumedByTeacherAt?: string;
+  focusResumedByTeacherName?: string;
   currentQuestionIndex?: number;
   sectionBreakdown?: {
     mc: { answered: number; total: number; current?: number };
@@ -212,6 +237,8 @@ export interface ExamResult {
   submittedAt: string;
   feedback?: string;
   tabViolations?: number; // Anti-cheat count
+  focusExitCount?: number;
+  focusEvents?: FocusModeEvent[];
   answers?: Record<string, any>; // Student submitted answers map
   flaggedQuestions?: Record<string, boolean>;
   // Essay grading fields

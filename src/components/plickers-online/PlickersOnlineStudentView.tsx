@@ -13,6 +13,8 @@ import {
   ChevronRight,
   AlertCircle,
   MonitorPlay,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getPlickersStudents } from '../../services/db';
@@ -36,6 +38,7 @@ import {
   subscribeRoom,
   updateParticipantSelfPacedIndex,
 } from '../../services/plickersOnlineService';
+import { useFullscreen } from '../../hooks/useFullscreen';
 
 interface PlickersOnlineStudentViewProps {
   roomCode: string;
@@ -77,23 +80,45 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
   // Self-paced local question pointer & timer
   const [selfIdx, setSelfIdx] = useState<number>(0);
   const [selfDone, setSelfDone] = useState<boolean>(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const selfQuestionStartRef = useRef<number>(Date.now());
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   useEffect(() => {
     setParticipantsLoaded(false);
-    const unsubRoom = subscribeRoom(roomCode, (next) => {
-      if (!next) {
-        setRoomMissing(true);
-      } else {
-        setRoomMissing(false);
-        setRoom(next);
+    setConnectionError(null);
+    const unsubRoom = subscribeRoom(
+      roomCode,
+      (next) => {
+        setConnectionError(null);
+        if (!next) {
+          setRoomMissing(true);
+        } else {
+          setRoomMissing(false);
+          setRoom(next);
+        }
+      },
+      () => {
+        setConnectionError('Mất kết nối máy chủ. Đang tự động kết nối lại...');
       }
-    });
-    const unsubPart = subscribeParticipants(roomCode, (list) => {
-      setParticipants(list);
-      setParticipantsLoaded(true);
-    });
-    const unsubResp = subscribeResponses(roomCode, setResponses);
+    );
+    const unsubPart = subscribeParticipants(
+      roomCode,
+      (list) => {
+        setParticipants(list);
+        setParticipantsLoaded(true);
+      },
+      () => {
+        setConnectionError('Không thể đồng bộ danh sách lớp. Vui lòng kiểm tra mạng.');
+      }
+    );
+    const unsubResp = subscribeResponses(
+      roomCode,
+      setResponses,
+      () => {
+        setConnectionError('Không thể đồng bộ kết quả trả lời. Vui lòng kiểm tra mạng.');
+      }
+    );
     return () => {
       unsubRoom();
       unsubPart();
@@ -115,13 +140,18 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
       .finally(() => setRosterLoading(false));
   }, [room?.classId]);
 
-  // Ensure reconnecting student is marked online again (only after initial snapshot)
+  // Ensure reconnecting student is marked online again (only after initial snapshot and while room is open)
+  const hasSelfParticipant = Boolean(
+    identity && participants.some((p) => p.studentId === identity.studentId)
+  );
   useEffect(() => {
     if (
       participantsLoaded &&
       identity &&
       room &&
-      !participants.some((p) => p.studentId === identity.studentId)
+      room.status !== 'ended' &&
+      !roomMissing &&
+      !hasSelfParticipant
     ) {
       joinRoom({
         roomCode: room.roomCode,
@@ -131,7 +161,7 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
         className: identity.className,
       }).catch(() => {});
     }
-  }, [participantsLoaded, identity, room?.roomCode, participants.length]);
+  }, [participantsLoaded, identity, room?.roomCode, room?.status, roomMissing, hasSelfParticipant]);
 
   // Sync self-paced progress from participant doc on reconnect
   const myParticipant = useMemo(() => {
@@ -298,22 +328,26 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
   const handleSelfPacedNext = async () => {
     if (!room || !identity) return;
     const nextIdx = selfIdx + 1;
-    if (nextIdx >= room.questions.length) {
-      setSelfDone(true);
-      await updateParticipantSelfPacedIndex(
-        room.roomCode,
-        identity.studentId,
-        room.questions.length - 1,
-        true
-      );
-    } else {
-      setSelfIdx(nextIdx);
-      await updateParticipantSelfPacedIndex(
-        room.roomCode,
-        identity.studentId,
-        nextIdx,
-        false
-      );
+    try {
+      if (nextIdx >= room.questions.length) {
+        setSelfDone(true);
+        await updateParticipantSelfPacedIndex(
+          room.roomCode,
+          identity.studentId,
+          room.questions.length - 1,
+          true
+        );
+      } else {
+        setSelfIdx(nextIdx);
+        await updateParticipantSelfPacedIndex(
+          room.roomCode,
+          identity.studentId,
+          nextIdx,
+          false
+        );
+      }
+    } catch {
+      setSubmitError('Không thể cập nhật tiến độ lên máy chủ. Vui lòng kiểm tra kết nối mạng.');
     }
   };
 
@@ -608,7 +642,13 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
     mySelected !== revealedCorrectIdx;
 
   return (
-    <div className="max-w-4xl mx-auto space-y-4 pb-10">
+    <div className={isFullscreen ? 'fixed inset-0 z-50 bg-slate-50 overflow-y-auto p-3 sm:p-6 space-y-4' : 'max-w-4xl mx-auto space-y-4 pb-10'}>
+      {connectionError && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>{connectionError}</span>
+        </div>
+      )}
       {/* Student Top Header Bar */}
       <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-xs px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -637,6 +677,14 @@ export const PlickersOnlineStudentView: React.FC<PlickersOnlineStudentViewProps>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+            title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4 text-blue-600" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
           <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-800 border border-blue-200 text-xs sm:text-sm font-black">
             Câu {activeQuestionIdx + 1} / {room.questions.length}
           </span>

@@ -152,40 +152,40 @@ export const PlickersSessionReportModal: React.FC<PlickersSessionReportModalProp
     XLSX.utils.book_append_sheet(wb, wsStudents, 'BaoCao_HocSinh');
     XLSX.utils.book_append_sheet(wb, wsQuestions, 'PhanTich_CauHoi');
 
-    XLSX.writeFile(wb, `BaoCao_KhaoThi_Plickers_${session.className}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    const safeClass = (session.className || 'Lop').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    XLSX.writeFile(wb, `BaoCao_KhaoThi_Plickers_${safeClass}_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const passThreshold = exam.passScore || 5;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-150">
       <div className="w-full max-w-4xl max-h-[92vh] bg-white rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
         
         {/* Header */}
-        <div className="p-4 sm:px-6 sm:py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-teal-400">
+        <div className="p-4 sm:px-6 sm:py-4 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-teal-400 shrink-0">
               <Award className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-base font-black">Báo Cáo Kết Quả Khảo Thí Plickers</h2>
-              <p className="text-xs text-slate-300">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-black truncate">Báo Cáo Kết Quả Khảo Thí Plickers</h2>
+              <p className="text-xs text-slate-300 truncate">
                 {session.examTitle} • Lớp: <span className="font-bold text-teal-300">{session.className}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleExportExcel}
-              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              disabled={studentRows.length === 0 && questionRows.length === 0}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
               title="Xuất bảng điểm và phân tích câu hỏi ra Excel"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              <span>Xuất Excel (.xlsx)</span>
+              <span className="hidden sm:inline">Xuất Excel (.xlsx)</span>
             </button>
 
             <button
@@ -210,12 +210,12 @@ export const PlickersSessionReportModal: React.FC<PlickersSessionReportModalProp
           <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs">
             <span className="text-[10px] font-bold text-slate-400 uppercase block">Điểm trung bình</span>
             <p className="text-xl font-black text-teal-600 mt-0.5">
-              {avgScore} <span className="text-xs font-normal text-slate-400">/ 10</span>
+              {avgScore} <span className="text-xs font-normal text-slate-400">/ {maxScore}</span>
             </p>
           </div>
 
           <div className="p-3 bg-white rounded-2xl border border-slate-200 shadow-2xs">
-            <span className="text-[10px] font-bold text-slate-400 uppercase block">Tỷ lệ đạt (&gt;= 5.0)</span>
+            <span className="text-[10px] font-bold text-slate-400 uppercase block">Tỷ lệ đạt (&gt;= {passThreshold})</span>
             <p className="text-xl font-black text-emerald-600 mt-0.5">{passRate}%</p>
           </div>
 
@@ -226,8 +226,8 @@ export const PlickersSessionReportModal: React.FC<PlickersSessionReportModalProp
         </div>
 
         {/* Tab Switcher */}
-        <div className="px-6 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between text-xs shrink-0">
-          <div className="inline-flex p-1 bg-slate-100 rounded-xl font-bold">
+        <div className="px-4 sm:px-6 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between text-xs shrink-0 overflow-x-auto">
+          <div className="inline-flex p-1 bg-slate-100 rounded-xl font-bold whitespace-nowrap">
             <button
               type="button"
               onClick={() => setActiveTab('students')}
@@ -253,8 +253,8 @@ export const PlickersSessionReportModal: React.FC<PlickersSessionReportModalProp
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6">
           {activeTab === 'students' ? (
-            <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
-              <table className="w-full text-left text-xs border-collapse">
+            <div className="border border-slate-200 rounded-2xl overflow-x-auto shadow-2xs">
+              <table className="w-full min-w-[640px] text-left text-xs border-collapse">
                 <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                   <tr>
                     <th className="p-3 text-center w-12">STT</th>
@@ -268,27 +268,35 @@ export const PlickersSessionReportModal: React.FC<PlickersSessionReportModalProp
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
-                  {studentRows.map(s => (
-                    <tr key={s.cardId} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="p-3 text-center text-slate-400">{s.stt}</td>
-                      <td className="p-3 text-center font-bold text-teal-700">#{s.cardId}</td>
-                      <td className="p-3 font-mono text-slate-600">{s.studentCode}</td>
-                      <td className="p-3 font-bold text-slate-900">{s.studentName}</td>
-                      <td className="p-3 text-center text-emerald-600 font-bold">{s.correctCount}</td>
-                      <td className="p-3 text-center text-rose-600 font-bold">{s.wrongCount}</td>
-                      <td className="p-3 text-center">
-                        <span className="font-black text-sm text-slate-900">{s.score}</span>
-                        <span className="text-[10px] text-slate-400"> / 10</span>
-                      </td>
-                      <td className="p-3 text-center">
-                        <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
-                          s.isPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                        }`}>
-                          {s.isPassed ? 'Đạt' : 'Chưa đạt'}
-                        </span>
+                  {studentRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-slate-500">
+                        Chưa có dữ liệu học sinh cho lớp này.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    studentRows.map(s => (
+                      <tr key={s.cardId} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="p-3 text-center text-slate-400">{s.stt}</td>
+                        <td className="p-3 text-center font-bold text-teal-700">#{s.cardId}</td>
+                        <td className="p-3 font-mono text-slate-600">{s.studentCode}</td>
+                        <td className="p-3 font-bold text-slate-900">{s.studentName}</td>
+                        <td className="p-3 text-center text-emerald-600 font-bold">{s.correctCount}</td>
+                        <td className="p-3 text-center text-rose-600 font-bold">{s.wrongCount}</td>
+                        <td className="p-3 text-center">
+                          <span className="font-black text-sm text-slate-900">{s.score}</span>
+                          <span className="text-[10px] text-slate-400"> / {maxScore}</span>
+                        </td>
+                        <td className="p-3 text-center">
+                          <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                            s.isPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                          }`}>
+                            {s.isPassed ? 'Đạt' : 'Chưa đạt'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

@@ -688,7 +688,7 @@ export async function revealAndGradeCurrentQuestion(
     [String(questionIndex)]: correctIdx,
   };
 
-  const batch = writeBatch(db);
+  const pendingOps: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
   const gradedQMap = new Map<string, PlickersOnlineResponse>();
 
   qResponses.forEach((r, idx) => {
@@ -703,11 +703,14 @@ export async function revealAndGradeCurrentQuestion(
       isFastestCorrect,
     };
     gradedQMap.set(r.id, graded);
-    batch.update(doc(db, COLLECTION_NAME, r.id), {
-      submitOrder: graded.submitOrder,
-      isCorrect: graded.isCorrect,
-      pointsEarned: graded.pointsEarned,
-      isFastestCorrect: graded.isFastestCorrect,
+    pendingOps.push({
+      ref: doc(db, COLLECTION_NAME, r.id),
+      data: {
+        submitOrder: graded.submitOrder,
+        isCorrect: graded.isCorrect,
+        pointsEarned: graded.pointsEarned,
+        isFastestCorrect: graded.isFastestCorrect,
+      },
     });
   });
 
@@ -781,15 +784,23 @@ export async function revealAndGradeCurrentQuestion(
       answeredCount: 0,
       fastestCount: 0,
     };
-    batch.update(doc(db, COLLECTION_NAME, docId), totals);
+    pendingOps.push({ ref: doc(db, COLLECTION_NAME, docId), data: totals });
   });
 
-  batch.update(roomRef, {
-    [`questionStats.${questionIndex}`]: stats,
-    updatedAt: now,
+  pendingOps.push({
+    ref: roomRef,
+    data: {
+      [`questionStats.${questionIndex}`]: stats,
+      updatedAt: now,
+    },
   });
 
-  await batch.commit();
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < pendingOps.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    pendingOps.slice(i, i + CHUNK_SIZE).forEach((op) => batch.update(op.ref, op.data));
+    await batch.commit();
+  }
   return { correctOptionIndex: correctIdx, stats };
 }
 
@@ -829,7 +840,7 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
     ...(room.questionStats || {}),
   };
 
-  const batch = writeBatch(db);
+  const pendingOps: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
   const fastestByQuestion = new Map<number, string>();
 
   room.questions.forEach((q, qIdx) => {
@@ -864,11 +875,14 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
     qResps.forEach((r, idx) => {
       const isCorrect = r.selectedOption === correctIdx;
       const isFastest = r.id === bestId;
-      batch.update(doc(db, COLLECTION_NAME, r.id), {
-        submitOrder: idx + 1,
-        isCorrect,
-        pointsEarned: isCorrect ? q.points || 1 : 0,
-        isFastestCorrect: isFastest,
+      pendingOps.push({
+        ref: doc(db, COLLECTION_NAME, r.id),
+        data: {
+          submitOrder: idx + 1,
+          isCorrect,
+          pointsEarned: isCorrect ? q.points || 1 : 0,
+          isFastestCorrect: isFastest,
+        },
       });
     });
 
@@ -930,20 +944,28 @@ export async function endRoomAndFinalizeGrades(roomCode: string): Promise<void> 
       answeredCount: 0,
       fastestCount: 0,
     };
-    batch.update(doc(db, COLLECTION_NAME, docId), totals);
+    pendingOps.push({ ref: doc(db, COLLECTION_NAME, docId), data: totals });
   });
 
-  batch.update(roomRef, {
-    status: 'ended',
-    isQuestionLocked: true,
-    isAnswerRevealed: true,
-    revealedAnswers: fullRevealed,
-    questionStats: fullStats,
-    endedAt: now,
-    updatedAt: now,
+  pendingOps.push({
+    ref: roomRef,
+    data: {
+      status: 'ended',
+      isQuestionLocked: true,
+      isAnswerRevealed: true,
+      revealedAnswers: fullRevealed,
+      questionStats: fullStats,
+      endedAt: now,
+      updatedAt: now,
+    },
   });
 
-  await batch.commit();
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < pendingOps.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    pendingOps.slice(i, i + CHUNK_SIZE).forEach((op) => batch.update(op.ref, op.data));
+    await batch.commit();
+  }
 }
 
 export async function deletePlickersOnlineRoom(roomCode: string): Promise<void> {

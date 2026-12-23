@@ -15,7 +15,9 @@ import {
   Printer,
   ChevronDown,
   ChevronUp,
-  FileText
+  FileText,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { Exam, Question, ExamResult, ExamAttempt } from '../../types';
 import { MathRenderer } from '../common/MathRenderer';
@@ -48,6 +50,7 @@ export const StudentGradingDetailModal: React.FC<StudentGradingDetailModalProps>
   onGradedSuccess
 }) => {
   const essayQuestions = questions.filter(q => q.type === 'essay' || q.section === 4);
+  const [isExpandedFs, setIsExpandedFs] = useState<boolean>(false);
 
   // Robust student answers loading: attempts, result.answers, or async fallback
   const [loadedAnswers, setLoadedAnswers] = useState<Record<string, any>>(() => {
@@ -326,8 +329,12 @@ export const StudentGradingDetailModal: React.FC<StudentGradingDetailModalProps>
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-0 sm:p-4 overflow-y-auto animate-in fade-in">
-      <div className="bg-white rounded-none sm:rounded-3xl shadow-2xl border-0 sm:border border-slate-200 w-full sm:max-w-4xl h-full sm:h-auto sm:max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95">
+    <div className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs overflow-y-auto animate-in fade-in ${isExpandedFs ? 'p-0' : 'p-0 sm:p-4'}`}>
+      <div className={`bg-white shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 ${
+        isExpandedFs
+          ? 'w-screen h-screen rounded-none border-0'
+          : 'rounded-none sm:rounded-3xl border-0 sm:border border-slate-200 w-full sm:max-w-4xl h-full sm:h-auto sm:max-h-[92vh]'
+      }`}>
         
         {/* Header */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
@@ -356,6 +363,15 @@ export const StudentGradingDetailModal: React.FC<StudentGradingDetailModalProps>
           </div>
           
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsExpandedFs(prev => !prev)}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-slate-700 shadow-xs"
+              title={isExpandedFs ? 'Thu gọn cửa sổ chấm bài' : 'Mở rộng toàn màn hình'}
+            >
+              {isExpandedFs ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <span className="hidden sm:inline">{isExpandedFs ? 'Thu gọn' : 'Toàn màn hình'}</span>
+            </button>
             <button
               onClick={() => setShowPrintView(true)}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-slate-700 shadow-xs"
@@ -420,17 +436,33 @@ export const StudentGradingDetailModal: React.FC<StudentGradingDetailModalProps>
               </div>
             </div>
 
-            {result.tabViolations ? (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
-                <span>{result.tabViolations} lần rời màn hình thi</span>
+            {(result.tabViolations || result.focusExitCount) ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                <span>{Math.max(result.tabViolations || 0, result.focusExitCount || 0)} lần rời màn hình thi</span>
               </span>
             ) : (
               <span className="text-[11px] text-emerald-700 font-semibold">
-                ✓ Không vi phạm chuyển tab
+                ✓ Không ghi nhận rời màn hình
               </span>
             )}
           </div>
+
+          {((result.focusEvents && result.focusEvents.length > 0) || (attempt?.focusEvents && attempt.focusEvents.length > 0)) && (
+            <div className="p-2.5 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-950 space-y-1">
+              <div className="font-bold">Lịch sử sự kiện rời màn hình (ghi nhận khách quan):</div>
+              <ul className="list-disc pl-4 space-y-0.5 max-h-24 overflow-y-auto">
+                {(result.focusEvents || attempt?.focusEvents || []).map((ev, idx) => (
+                  <li key={idx}>
+                    <span className="font-mono font-semibold mr-1.5">
+                      {new Date(ev.timestamp).toLocaleTimeString('vi-VN')}
+                    </span>
+                    {ev.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* 4 Parts Component Breakdown Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-200/60">

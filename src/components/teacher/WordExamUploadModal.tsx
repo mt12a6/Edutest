@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { parseExamFile, parseExamFromUrl } from '../../utils/docxParser';
 import { normalizeMathFormulas } from '../../utils/mathFormatter';
-import { ParsedDocxQuestion, SchoolClass, Subject, QuestionType, TrueFalseItem, Exam, Question } from '../../types';
+import { ParsedDocxQuestion, SchoolClass, Subject, QuestionType, TrueFalseItem, Exam, Question, ExamFocusModeConfig, FocusModeActionPolicy } from '../../types';
 import { downloadSampleJsonExam, downloadSampleLatexExam } from '../../utils/sampleExamTemplates';
 import { 
   createExamWithQuestions, 
@@ -186,6 +186,15 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
   const [isTrial, setIsTrial] = useState<boolean>(initialExam?.isTrial ?? true);
   const [trialCode, setTrialCode] = useState<string>(initialExam?.trialCode || '');
   const [enableTabWarning, setEnableTabWarning] = useState<boolean>(initialExam?.enableTabWarning ?? initialExam?.warnOnTabSwitch ?? false);
+  const [focusMode, setFocusMode] = useState<ExamFocusModeConfig>(() => ({
+    enabled: initialExam?.focusMode?.enabled ?? false,
+    requireFullscreen: initialExam?.focusMode?.requireFullscreen ?? true,
+    monitorTabSwitch: initialExam?.focusMode?.monitorTabSwitch ?? true,
+    warnOnFullscreenExit: initialExam?.focusMode?.warnOnFullscreenExit ?? true,
+    logExitCountAndTimes: initialExam?.focusMode?.logExitCountAndTimes ?? true,
+    actionPolicy: initialExam?.focusMode?.actionPolicy ?? 'warn_only',
+    maxWarningsBeforePause: initialExam?.focusMode?.maxWarningsBeforePause ?? 3,
+  }));
   const [allowRetake, setAllowRetake] = useState<boolean>(initialExam?.allowRetake ?? true);
   const [maxAttempts, setMaxAttempts] = useState<number>(initialExam?.maxAttempts ?? 0);
   const [showScoreAfterExam, setShowScoreAfterExam] = useState<boolean>(initialExam?.showScoreAfterExam ?? true);
@@ -784,8 +793,9 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
         isPublished: finalPublished,
         isSecure,
         isTrial,
-        enableTabWarning,
-        warnOnTabSwitch: enableTabWarning,
+        enableTabWarning: enableTabWarning || (focusMode.enabled && focusMode.monitorTabSwitch),
+        warnOnTabSwitch: enableTabWarning || (focusMode.enabled && focusMode.monitorTabSwitch),
+        focusMode,
         trialCode: trialCode.trim() || `EDUTEST-${grade}`,
         allowRetake,
         isPinned,
@@ -2607,6 +2617,116 @@ export const WordExamUploadModal: React.FC<WordExamUploadModalProps> = ({
                         </span>
                       </div>
                     </label>
+
+                    {/* Optional Focus Mode Panel (per-exam, off by default for existing exams) */}
+                    <div className="sm:col-span-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={focusMode.enabled}
+                          onChange={(e) => setFocusMode(prev => ({ ...prev, enabled: e.target.checked }))}
+                          className="w-4 h-4 mt-0.5 text-indigo-600 rounded focus:ring-indigo-500"
+                        />
+                        <div className="flex-1">
+                          <span className="font-bold text-indigo-950 block">🎯 Chế độ thi tập trung (tùy chọn riêng cho đề này)</span>
+                          <span className="text-[11px] text-indigo-800">
+                            {focusMode.enabled
+                              ? 'BẬT: Áp dụng các thiết lập giám sát tập trung bên dưới. Đề thi cũ không bị ảnh hưởng.'
+                              : 'TẮT: Giữ nguyên hành vi làm bài thông thường của EduTest.'}
+                          </span>
+                        </div>
+                      </label>
+
+                      {focusMode.enabled && (
+                        <div className="pt-2 border-t border-indigo-200/70 space-y-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <label className="flex items-start gap-2 p-2.5 rounded-lg bg-white border border-indigo-100 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={focusMode.requireFullscreen}
+                                onChange={(e) => setFocusMode(prev => ({ ...prev, requireFullscreen: e.target.checked }))}
+                                className="w-3.5 h-3.5 mt-0.5 text-indigo-600 rounded"
+                              />
+                              <span className="text-[11px] text-slate-800">
+                                <strong className="block">Yêu cầu toàn màn hình</strong>
+                                Nhắc học sinh bật chế độ toàn màn hình khi làm bài.
+                              </span>
+                            </label>
+
+                            <label className="flex items-start gap-2 p-2.5 rounded-lg bg-white border border-indigo-100 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={focusMode.monitorTabSwitch}
+                                onChange={(e) => setFocusMode(prev => ({ ...prev, monitorTabSwitch: e.target.checked }))}
+                                className="w-3.5 h-3.5 mt-0.5 text-indigo-600 rounded"
+                              />
+                              <span className="text-[11px] text-slate-800">
+                                <strong className="block">Theo dõi chuyển tab / mất tiêu điểm</strong>
+                                Phát hiện khi rời tab hoặc chuyển sang cửa sổ khác.
+                              </span>
+                            </label>
+
+                            <label className="flex items-start gap-2 p-2.5 rounded-lg bg-white border border-indigo-100 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={focusMode.warnOnFullscreenExit}
+                                onChange={(e) => setFocusMode(prev => ({ ...prev, warnOnFullscreenExit: e.target.checked }))}
+                                className="w-3.5 h-3.5 mt-0.5 text-indigo-600 rounded"
+                              />
+                              <span className="text-[11px] text-slate-800">
+                                <strong className="block">Cảnh báo khi thoát toàn màn hình</strong>
+                                Hiển thị thông báo lịch sự kèm nút quay lại toàn màn hình.
+                              </span>
+                            </label>
+
+                            <label className="flex items-start gap-2 p-2.5 rounded-lg bg-white border border-indigo-100 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={focusMode.logExitCountAndTimes}
+                                onChange={(e) => setFocusMode(prev => ({ ...prev, logExitCountAndTimes: e.target.checked }))}
+                                className="w-3.5 h-3.5 mt-0.5 text-indigo-600 rounded"
+                              />
+                              <span className="text-[11px] text-slate-800">
+                                <strong className="block">Ghi số lần &amp; thời điểm rời màn hình</strong>
+                                Lưu nhật ký khách quan để giáo viên xem lại khi cần.
+                              </span>
+                            </label>
+                          </div>
+
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 bg-white p-2.5 rounded-lg border border-indigo-100">
+                            <span className="text-[11px] font-bold text-slate-700 shrink-0">Hành động khi rời màn hình:</span>
+                            <select
+                              value={focusMode.actionPolicy}
+                              onChange={(e) => setFocusMode(prev => ({ ...prev, actionPolicy: e.target.value as FocusModeActionPolicy }))}
+                              className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 bg-white"
+                            >
+                              <option value="warn_only">Chỉ cảnh báo học sinh</option>
+                              <option value="log_violation">Ghi nhận nhật ký để giáo viên kiểm tra</option>
+                              <option value="pause_for_teacher">Tạm dừng bài làm, chờ giáo viên cho tiếp tục</option>
+                            </select>
+
+                            {focusMode.actionPolicy === 'pause_for_teacher' && (
+                              <label className="flex items-center gap-1.5 text-[11px] text-slate-700 shrink-0">
+                                <span>Sau</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={20}
+                                  value={focusMode.maxWarningsBeforePause ?? 3}
+                                  onChange={(e) => setFocusMode(prev => ({ ...prev, maxWarningsBeforePause: Math.max(1, Number(e.target.value) || 1) }))}
+                                  className="w-12 px-1.5 py-1 rounded border border-slate-300 text-center font-bold"
+                                />
+                                <span>lần</span>
+                              </label>
+                            )}
+                          </div>
+
+                          <p className="text-[10px] text-indigo-800/80 leading-relaxed">
+                            Lưu ý kỹ thuật: Trên trình duyệt web, hệ thống chỉ có thể hỗ trợ cảnh báo và ghi nhận sự kiện rời tab / thoát toàn màn hình — không thể khóa tuyệt đối phím tắt hệ điều hành (Alt+Tab, chụp màn hình) hoặc thiết bị thứ hai. Hệ thống không tự động kết luận gian lận.
+                          </p>
+                        </div>
+                      )}
+                    </div>
 
                     <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer hover:bg-slate-100 transition-colors">
                       <input

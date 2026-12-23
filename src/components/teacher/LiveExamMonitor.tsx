@@ -26,6 +26,7 @@ import { db } from '../../lib/firebase';
 import { collection, query, where, getDocs, updateDoc, setDoc, deleteDoc, doc, onSnapshot } from 'firebase/firestore';
 import { getExams, getExamQuestions, submitExamAttempt, sanitizeForFirestore } from '../../services/db';
 import { ConfirmModal } from '../common/ConfirmModal';
+import { useAuth } from '../../context/AuthContext';
 
 interface LiveExamMonitorProps {
   exams: Exam[];
@@ -46,6 +47,7 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
   classes,
   subjects
 }) => {
+  const { profile, user } = useAuth();
   const [sessions, setSessions] = useState<ActiveStudentSession[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [lastRefreshed, setLastRefreshed] = useState<string>('Vừa xong');
@@ -275,6 +277,54 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
         }
       }
     });
+  };
+
+  // Resume a Focus-Mode-paused attempt
+  const handleResumeFocusAttempt = async (session: ActiveStudentSession) => {
+    try {
+      const teacherName = profile?.displayName || user?.email || 'Giáo viên';
+      const nowIso = new Date().toISOString();
+      const updatedEvents = [
+        ...(session.attempt.focusEvents || []),
+        {
+          type: 'resumed_by_teacher' as const,
+          timestamp: nowIso,
+          detail: `${teacherName} đã cho phép tiếp tục làm bài`
+        }
+      ];
+      const payload = {
+        focusPaused: false,
+        focusPausedReason: '',
+        focusResumedByTeacherAt: nowIso,
+        focusResumedByTeacherName: teacherName,
+        focusEvents: updatedEvents
+      };
+      try {
+        await updateDoc(doc(db, 'attempts', session.attempt.id), sanitizeForFirestore(payload));
+      } catch {
+        await setDoc(doc(db, 'attempts', session.attempt.id), sanitizeForFirestore(payload), { merge: true });
+      }
+      try {
+        const localSaved = localStorage.getItem('edutest_custom_attempts');
+        if (localSaved) {
+          const list: ExamAttempt[] = JSON.parse(localSaved);
+          const idx = list.findIndex(x => x.id === session.attempt.id);
+          if (idx !== -1) {
+            list[idx] = { ...list[idx], ...payload };
+            localStorage.setItem('edutest_custom_attempts', JSON.stringify(list));
+          }
+        }
+      } catch {
+        // ignore
+      }
+      setActionSuccessMsg(`Đã cho phép thí sinh "${session.attempt.studentName}" tiếp tục làm bài.`);
+      setTimeout(() => setActionSuccessMsg(null), 4000);
+      fetchActiveAttempts();
+    } catch (err) {
+      console.error('Lỗi mở lại bài làm:', err);
+      setActionErrorMsg('Không thể mở lại bài làm. Vui lòng thử lại.');
+      setTimeout(() => setActionErrorMsg(null), 4000);
+    }
   };
 
   // Cancel attempt
@@ -811,16 +861,26 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                           </div>
                         </td>
 
-                        {/* Status & Violations */}
+                        {/* Status & Focus events */}
                         <td className="py-3.5 px-3 text-center">
-                          {violations > 0 ? (
+                          {session.attempt.focusPaused ? (
                             <button
                               onClick={() => setExpandedAttemptId(isExpanded ? null : session.attempt.id)}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold hover:bg-rose-100 transition-colors cursor-pointer"
-                              title="Bấm để xem chi tiết vi phạm tab"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300 text-[11px] font-bold hover:bg-indigo-200 transition-colors cursor-pointer"
+                              title="Bài làm đang tạm dừng chờ giáo viên cho tiếp tục"
                             >
-                              <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
-                              <span>{violations} lần rời tab</span>
+                              <ShieldAlert className="w-3.5 h-3.5 text-indigo-600" />
+                              <span>Đang tạm dừng ({session.attempt.focusExitCount || violations})</span>
+                              <ChevronDown className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
+                            </button>
+                          ) : violations > 0 || (session.attempt.focusExitCount || 0) > 0 ? (
+                            <button
+                              onClick={() => setExpandedAttemptId(isExpanded ? null : session.attempt.id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-300 text-[11px] font-bold hover:bg-amber-100 transition-colors cursor-pointer"
+                              title="Bấm để xem lịch sử sự kiện rời màn hình"
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5 text-amber-600" />
+                              <span>{Math.max(violations, session.attempt.focusExitCount || 0)} lần rời màn hình</span>
                               <ChevronDown className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
                             </button>
                           ) : (
@@ -834,6 +894,17 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                         {/* Actions */}
                         <td className="py-3.5 px-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            {session.attempt.focusPaused && (
+                              <button
+                                onClick={() => handleResumeFocusAttempt(session)}
+                                className="px-2.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 shadow-xs"
+                                title="Cho phép thí sinh tiếp tục làm bài"
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>Cho tiếp tục</span>
+                              </button>
+                            )}
+
                             <button
                               onClick={() => setExpandedAttemptId(isExpanded ? null : session.attempt.id)}
                               className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer flex items-center gap-1"
@@ -925,18 +996,42 @@ export const LiveExamMonitor: React.FC<LiveExamMonitorProps> = ({
                               </div>
                             </div>
 
-                            {/* Violation logs if any */}
-                            {violations > 0 && session.attempt.tabViolationLogs && (
-                              <div className="p-3 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2 text-rose-900">
-                                <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                                <div>
-                                  <span className="font-bold text-xs">Nhật ký rời màn hình thi:</span>
-                                  <ul className="list-disc pl-5 mt-1 space-y-0.5 text-[11px] text-rose-800">
-                                    {session.attempt.tabViolationLogs.map((log, idx) => (
+                            {/* Focus Mode / screen-exit event history */}
+                            {((session.attempt.focusEvents && session.attempt.focusEvents.length > 0) || (violations > 0 && session.attempt.tabViolationLogs)) && (
+                              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl space-y-2 text-amber-950">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-xs flex items-center gap-1.5">
+                                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                                    <span>Lịch sử sự kiện rời màn hình (ghi nhận khách quan, không tự động kết luận gian lận):</span>
+                                  </span>
+                                  {session.attempt.focusPaused && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResumeFocusAttempt(session)}
+                                      className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                                    >
+                                      Cho phép tiếp tục làm bài
+                                    </button>
+                                  )}
+                                </div>
+                                {session.attempt.focusEvents && session.attempt.focusEvents.length > 0 ? (
+                                  <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-amber-900">
+                                    {session.attempt.focusEvents.map((ev, idx) => (
+                                      <li key={idx}>
+                                        <span className="font-mono font-semibold mr-1.5">
+                                          {new Date(ev.timestamp).toLocaleTimeString('vi-VN')}
+                                        </span>
+                                        {ev.detail}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-amber-900">
+                                    {(session.attempt.tabViolationLogs || []).map((log, idx) => (
                                       <li key={idx}>{log}</li>
                                     ))}
                                   </ul>
-                                </div>
+                                )}
                               </div>
                             )}
                           </td>

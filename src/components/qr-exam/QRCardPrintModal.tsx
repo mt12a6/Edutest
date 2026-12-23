@@ -10,6 +10,7 @@ interface QRCardPrintModalProps {
   exam?: Exam | null;
   classes?: SchoolClass[];
   students?: UserProfile[];
+  initialClassId?: string;
 }
 
 export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
@@ -17,11 +18,12 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
   onClose,
   exam,
   classes = [],
-  students = []
+  students = [],
+  initialClassId
 }) => {
   // Mode: 'class' (Thi theo lớp) | 'free' (Thi tự do)
   const [organizationMode, setOrganizationMode] = useState<'class' | 'free'>('class');
-  const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '10A1');
+  const [selectedClassId, setSelectedClassId] = useState<string>(initialClassId || classes[0]?.id || '6A');
   const [classStudents, setClassStudents] = useState<PlickersStudent[]>([]);
   const [freeStudentText, setFreeStudentText] = useState<string>(
     'Nguyễn Văn An\nTrần Thị Bình\nLê Hoàng Cường\nPhạm Thị Dung\nVũ Minh Đức\nĐặng Thúy Hằng\nBùi Quốc Huy\nHoàng Mai Linh'
@@ -33,37 +35,42 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
   const [qrCodeDataUrls, setQrCodeDataUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
+    if (isOpen && initialClassId) {
+      setSelectedClassId(initialClassId);
+    }
+  }, [isOpen, initialClassId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     if (selectedClassId && selectedClassId !== 'all') {
       getPlickersStudents(selectedClassId).then(list => {
         setClassStudents(list);
       }).catch(e => console.warn('Lỗi tải học sinh lớp:', e));
     }
-  }, [selectedClassId]);
-
-  if (!isOpen) return null;
+  }, [isOpen, selectedClassId]);
 
   // Build student list according to selected mode
-  let cardItems: { cardId: number; studentName: string; studentCode: string; className: string }[] = [];
+  const cardItems: { cardId: number; studentName: string; studentCode: string; className: string }[] = React.useMemo(() => {
+    if (organizationMode === 'class') {
+      const currentClass = classes.find(c => c.id === selectedClassId);
+      const className = currentClass?.name || selectedClassId;
 
-  if (organizationMode === 'class') {
-    const currentClass = classes.find(c => c.id === selectedClassId);
-    const className = currentClass?.name || selectedClassId;
+      if (classStudents.length > 0 && classStudents.some(s => Boolean(s.sbd))) {
+        return [...classStudents]
+          .sort((a, b) => (a.cardId || a.stt || 0) - (b.cardId || b.stt || 0))
+          .map((s) => ({
+            cardId: s.cardId || s.stt || 0,
+            studentName: s.plickersLabel || s.displayName,
+            studentCode: s.sbd || s.studentCode,
+            className: s.className || className,
+          }));
+      }
 
-    if (classStudents.length > 0 && classStudents.some(s => Boolean(s.sbd))) {
-      cardItems = [...classStudents]
-        .sort((a, b) => (a.cardId || a.stt || 0) - (b.cardId || b.stt || 0))
-        .map((s) => ({
-          cardId: s.cardId || s.stt || 0,
-          studentName: s.plickersLabel || s.displayName,
-          studentCode: s.sbd || s.studentCode,
-          className: s.className || className,
-        }));
-    } else {
       const effectiveCount = Math.max(cardCount, classStudents.length, currentClass?.studentCount || 0);
       const studentByCardId = new Map<number, PlickersStudent>();
       classStudents.forEach(s => studentByCardId.set(s.cardId, s));
 
-      cardItems = Array.from({ length: effectiveCount }, (_, i) => {
+      return Array.from({ length: effectiveCount }, (_, i) => {
         const cardNum = i + 1;
         const existing = studentByCardId.get(cardNum);
         return {
@@ -74,7 +81,7 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
         };
       });
     }
-  } else {
+
     // Free mode
     const lines = freeStudentText
       .split('\n')
@@ -82,7 +89,7 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
       .filter(Boolean);
 
     if (lines.length > 0) {
-      cardItems = lines.map((name, idx) => {
+      return lines.map((name, idx) => {
         const parts = name.split(',').map(p => p.trim());
         const studentName = parts[0] || `Học sinh ${idx + 1}`;
         const studentCode = parts[1] || `TD${String(idx + 1).padStart(2, '0')}`;
@@ -93,23 +100,23 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
           className: 'Thí sinh tự do'
         };
       });
-    } else {
-      cardItems = Array.from({ length: cardCount }, (_, i) => ({
-        cardId: i + 1,
-        studentName: `Thí sinh tự do số ${i + 1}`,
-        studentCode: `TD${String(i + 1).padStart(2, '0')}`,
-        className: 'Thí sinh tự do'
-      }));
     }
-  }
 
-  // Generate QR codes for all students
+    return Array.from({ length: cardCount }, (_, i) => ({
+      cardId: i + 1,
+      studentName: `Thí sinh tự do số ${i + 1}`,
+      studentCode: `TD${String(i + 1).padStart(2, '0')}`,
+      className: 'Thí sinh tự do'
+    }));
+  }, [organizationMode, classes, selectedClassId, classStudents, cardCount, freeStudentText]);
+
+  // Generate QR codes for all students (MUST run unconditionally before early return)
   useEffect(() => {
+    if (!isOpen || cardItems.length === 0) return;
     let isMounted = true;
     const generateAllQrs = async () => {
       const urls: Record<string, string> = {};
       for (const item of cardItems) {
-        // Safe identifier payload: Exam ID + Student Code + Card ID
         const payload = `EDUTEST-QR:EXAM=${exam?.id || 'exam'}:STUDENT=${item.studentCode}:CARD=${item.cardId}`;
         try {
           const url = await generateQRCodeDataUrl(payload, {
@@ -131,7 +138,9 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [organizationMode, selectedClassId, freeStudentText, cardCount, exam?.id]);
+  }, [isOpen, cardItems, exam?.id]);
+
+  if (!isOpen) return null;
 
   const handlePrint = () => {
     window.print();
