@@ -167,6 +167,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
   };
 
   return (
+    <>
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-sm border-b border-amber-200/70 dark:border-slate-800 shadow-2xs">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16">
@@ -835,6 +836,7 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
           )}
         </div>
       )}
+    </header>
 
       {showLoginModal && (
         <LoginModal 
@@ -849,6 +851,6 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, onTabChange }) => {
           onClose={() => setShowShareModal(false)}
         />
       )}
-    </header>
+    </>
   );
 };
