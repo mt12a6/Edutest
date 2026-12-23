@@ -1306,3 +1306,91 @@ export function getTrueFalseRatio(
   if (matchedSubCount === 1) return 0.25;
   return 0;
 }
+
+export interface Part1ColumnGroup {
+  colIndex: number;
+  startQ: number;
+  endQ: number;
+  questionNumbers: number[];
+}
+
+export interface Part1ColumnLayout {
+  numCols: number;
+  rowsPerCol: number;
+  activeCols: number;
+  columns: Part1ColumnGroup[];
+}
+
+/**
+ * Single Source of Truth: tính chính xác cách chia cột & số câu mỗi cột của Phần I
+ * khớp 100% với phiếu A4/A5 đã in (ví dụ: 12 câu, 4 cột -> C1–3 | C4–6 | C7–9 | C10–12).
+ */
+export function getPart1ColumnLayout(
+  template: Pick<OMRTemplateConfig, 'part1Count' | 'sheetLayout' | 'coordinateVersion'>
+): Part1ColumnLayout {
+  const p1Count = Math.max(0, template.part1Count || 0);
+  if (p1Count === 0) {
+    return { numCols: 0, rowsPerCol: 0, activeCols: 0, columns: [] };
+  }
+
+  const layout = template.sheetLayout || {};
+  const useAdaptiveV2 = Number(template.coordinateVersion ?? 2) >= 2;
+  const requestedCols = layout.part1Cols;
+
+  const numCols =
+    p1Count > 40 || requestedCols === 5
+      ? 5
+      : requestedCols === 2 && p1Count <= 30 && useAdaptiveV2
+      ? 2
+      : 4;
+
+  const rowsPerCol =
+    numCols === 5
+      ? Math.max(8, Math.ceil(p1Count / 5))
+      : numCols === 2
+      ? Math.ceil(p1Count / 2)
+      : p1Count >= 12
+      ? Math.ceil(p1Count / 4)
+      : p1Count <= 8
+      ? 4
+      : 3;
+
+  const activeCols = Math.min(numCols, Math.ceil(p1Count / rowsPerCol));
+  const columns: Part1ColumnGroup[] = [];
+  for (let c = 0; c < activeCols; c++) {
+    const startQ = c * rowsPerCol + 1;
+    const endQ = Math.min(p1Count, startQ + rowsPerCol - 1);
+    const questionNumbers: number[] = [];
+    for (let q = startQ; q <= endQ; q++) questionNumbers.push(q);
+    columns.push({ colIndex: c, startQ, endQ, questionNumbers });
+  }
+
+  return { numCols, rowsPerCol, activeCols, columns };
+}
+
+/**
+ * Tính nhanh tổng điểm Trắc nghiệm (Phần I + Phần II + Trả lời ngắn) tách riêng với Tự luận
+ * để hiển thị ngay ở đầu phiếu chấm mà không cần đợi giáo viên nhập điểm tự luận.
+ */
+export function getObjectiveScoreSummary(
+  breakdown: Pick<
+    ReturnType<typeof computeOMRScoreBreakdown>,
+    'part1Score' | 'part1Max' | 'part2Score' | 'part2Max' | 'part3ShortScore' | 'part3ShortMax' | 'part3EssayScore' | 'part3Max' | 'totalScore' | 'maxScore'
+  >
+) {
+  const objectiveScore = Number(
+    (breakdown.part1Score + breakdown.part2Score + breakdown.part3ShortScore).toFixed(2)
+  );
+  const objectiveMax = Number(
+    (breakdown.part1Max + breakdown.part2Max + breakdown.part3ShortMax).toFixed(2)
+  );
+  return {
+    objectiveScore,
+    objectiveMax,
+    essayScore: Number((breakdown.part3EssayScore || 0).toFixed(2)),
+    essayMax: Number((breakdown.part3Max || 0).toFixed(2)),
+    totalScore: Number((breakdown.totalScore || 0).toFixed(2)),
+    maxScore: Number((breakdown.maxScore || 0).toFixed(2)),
+  };
+}
+

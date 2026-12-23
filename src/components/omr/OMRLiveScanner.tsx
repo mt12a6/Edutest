@@ -41,8 +41,11 @@ import { processImageDataThroughUnifiedOMR } from '../../utils/omrBatchProcessor
 import {
   computeOMRScoreBreakdown,
   generateOMRSheetGeometry,
+  getObjectiveScoreSummary,
+  getPart1ColumnLayout,
   OMRSheetGeometry,
 } from '../../utils/omrSheetSpec';
+import { OMRColorLegendBar } from './OMRVerificationPanel';
 import {
   buildEffectiveAnswersAndStates,
   buildUnifiedOMRStatistics,
@@ -1162,40 +1165,72 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
             </p>
           </div>
           <div className="text-right">
-            {unifiedStats.hasPendingVerification ? (
-              <div>
-                <div className="text-[11px] font-bold text-amber-700">
-                  Điểm tạm tính (còn {unifiedStats.needsReviewCount} mục chờ KT)
+            {(() => {
+              const obj = getObjectiveScoreSummary(breakdown);
+              return (
+                <div className="space-y-1">
+                  {unifiedStats.hasPendingVerification ? (
+                    <div className="text-[11px] font-bold text-amber-700">
+                      Trắc nghiệm tạm tính (còn {unifiedStats.needsReviewCount} mục chờ KT)
+                    </div>
+                  ) : (
+                    <div className="text-[11px] font-bold text-emerald-700">
+                      Điểm Trắc nghiệm (tính ngay)
+                    </div>
+                  )}
+                  <div className="flex items-baseline justify-end gap-1.5 tabular-nums">
+                    <span className={`text-2xl font-black leading-none ${unifiedStats.hasPendingVerification ? 'text-amber-700' : 'text-emerald-700'}`}>
+                      {obj.objectiveScore}
+                    </span>
+                    <span className="text-sm font-semibold text-slate-400">
+                      / {obj.objectiveMax}đ TN
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 tabular-nums flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+                    {template.part1Count > 0 && <span>P.I: {breakdown.part1Score}đ</span>}
+                    {template.part2Count > 0 && <span>· P.II: {breakdown.part2Score}đ</span>}
+                    {(template.part3ShortCount || 0) > 0 && <span>· Ngắn: {breakdown.part3ShortScore}đ</span>}
+                    {template.includePart3Essay && (
+                      <span className="font-bold text-slate-900">
+                        · Tổng (cả TL): {obj.totalScore}/{obj.maxScore}đ
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-2xl font-black text-amber-700 tabular-nums leading-none">
-                  {unifiedStats.provisionalScore}{' '}
-                  <span className="text-sm font-semibold text-slate-400">
-                    / {unifiedStats.maxScore}
-                  </span>
-                </div>
-                <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 tabular-nums">
-                  Đã xác nhận: {unifiedStats.confirmedScore}đ
-                </div>
-              </div>
-            ) : (
-              <div>
-                <div className="text-[11px] font-bold text-emerald-700">Tổng điểm đã xác nhận</div>
-                <div className="text-2xl font-black text-emerald-700 tabular-nums leading-none">
-                  {unifiedStats.confirmedScore}{' '}
-                  <span className="text-sm font-semibold text-slate-400">
-                    / {unifiedStats.maxScore}
-                  </span>
-                </div>
-              </div>
-            )}
-            <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-              {template.part1Count > 0 ? `P.I: ${breakdown.part1Score}đ` : ''}
-              {template.part2Count > 0 ? ` · P.II: ${breakdown.part2Score}đ` : ''}
-              {(template.part3ShortCount || 0) > 0 ? ` · Ngắn: ${breakdown.part3ShortScore}đ` : ''}
-              {template.includePart3Essay ? ` · Tự luận: ${breakdown.part3EssayScore}đ` : ''}
-            </div>
+              );
+            })()}
           </div>
         </div>
+
+        {/* Optional Essay Input RIGHT AT TOP (so teacher doesn't have to scroll or wait for essay) */}
+        {template.includePart3Essay && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/70 border border-amber-200 text-xs">
+            <div className="min-w-0">
+              <span className="font-bold text-amber-950">
+                Điểm Tự luận (nhập sau nếu chưa chấm):
+              </span>
+              <span className="ml-1.5 text-[11px] text-amber-800">
+                Tối đa {template.part3MaxScore}đ — tự cộng vào Tổng điểm
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                step={0.25}
+                min={0}
+                max={template.part3MaxScore}
+                value={part3ScoreInput}
+                onChange={(e) =>
+                  setPart3ScoreInput(
+                    Math.max(0, Math.min(template.part3MaxScore, Number(e.target.value) || 0))
+                  )
+                }
+                className="w-20 px-2.5 py-1 rounded-lg border border-amber-300 font-extrabold text-sm text-right tabular-nums bg-white"
+              />
+              <span className="text-[11px] font-semibold text-amber-900">/ {template.part3MaxScore}đ</span>
+            </div>
+          </div>
+        )}
 
         {/* Unified 5-Color Summary Counters (Single Source of Truth) */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
@@ -1405,127 +1440,169 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           </div>
         )}
 
-        {/* Part I Interactive Answer Grid */}
-        {template.part1Count > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-800">
-                Phần I: Trắc nghiệm ({breakdown.part1Score}/{breakdown.part1Max} đ)
-              </span>
-              <span className="text-[11px] text-slate-500">
-                Nhấn câu để soi trên phiếu · Chạm A/B/C/D để sửa
-              </span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[300px] overflow-y-auto pr-1">
-              {breakdown.part1Results
-                .filter((item) => {
-                  if (resultFilter === 'ALL') return true;
-                  return mapGradeStatusToSemantic(item.status) === resultFilter;
-                })
-                .map((item) => {
-                  const isLocked = Boolean(lockedAnalysis);
-                  const opts: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
-                  const sem = mapGradeStatusToSemantic(item.status);
-                  const vEntry = verificationMap[getVerificationKeyPart1(item.questionNumber)];
-                  const isSelectedTarget =
-                    selectedTarget?.section === 'part1' &&
-                    selectedTarget.questionNumber === item.questionNumber;
+        {/* Part I Interactive Answer Grid — EXACT column layout matching the printed sheet! */}
+        {template.part1Count > 0 && (() => {
+          const colLayout = getPart1ColumnLayout(template);
+          const p1ByQ = new Map(breakdown.part1Results.map((r) => [r.questionNumber, r]));
+          const opts: OMROptionLetter[] = ['A', 'B', 'C', 'D'];
+          const isLocked = Boolean(lockedAnalysis);
+
+          return (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-800">
+                  Phần I: Trắc nghiệm ({breakdown.part1Score}/{breakdown.part1Max} đ) ·{' '}
+                  <span className="text-emerald-700">
+                    Chia đúng {colLayout.activeCols} cột × {colLayout.rowsPerCol} câu như phiếu in
+                  </span>
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Nhấn câu soi phiếu · Chạm A/B/C/D để sửa
+                </span>
+              </div>
+
+              <OMRColorLegendBar />
+
+              <div
+                className={`grid gap-2 max-h-[380px] overflow-y-auto pr-1 ${
+                  colLayout.activeCols >= 5
+                    ? 'grid-cols-2 sm:grid-cols-5'
+                    : colLayout.activeCols === 4
+                    ? 'grid-cols-2 sm:grid-cols-4'
+                    : 'grid-cols-1 sm:grid-cols-2'
+                }`}
+              >
+                {colLayout.columns.map((col) => {
+                  const colItems = col.questionNumbers
+                    .map((qn) => p1ByQ.get(qn))
+                    .filter((it): it is NonNullable<typeof it> => {
+                      if (!it) return false;
+                      if (resultFilter === 'ALL') return true;
+                      return mapGradeStatusToSemantic(it.status) === resultFilter;
+                    });
+                  if (resultFilter !== 'ALL' && colItems.length === 0) return null;
 
                   return (
                     <div
-                      key={`p1-res-${item.questionNumber}`}
-                      ref={(el) => {
-                        rightItemRefs.current[`p1:${item.questionNumber}`] = el;
-                      }}
-                      onClick={() =>
-                        handleSelectTargetFromRight({
-                          section: 'part1',
-                          questionNumber: item.questionNumber,
-                        })
-                      }
-                      className={`p-2 rounded-xl border text-xs space-y-1.5 cursor-pointer transition-all ${renderPart1StatusClass(
-                        item.status
-                      )} ${isSelectedTarget ? 'ring-2 ring-blue-600 shadow-sm' : ''}`}
+                      key={`p1-col-${col.colIndex}`}
+                      className="space-y-1.5 bg-slate-50/80 border border-slate-200 rounded-xl p-1.5"
                     >
-                      <div className="flex items-center justify-between font-bold tabular-nums gap-1">
-                        <span className="inline-flex items-center gap-1">
-                          <span>C.{item.questionNumber}</span>
-                          {vEntry && (
-                            <span
-                              title={
-                                vEntry.source === 'teacher_edited'
-                                  ? 'Giáo viên đã chỉnh sửa'
-                                  : 'Giáo viên đã xác nhận'
-                              }
-                            >
-                              <ShieldCheck className="w-3 h-3 text-blue-700 shrink-0" />
-                            </span>
-                          )}
-                        </span>
-                        <span className="text-[10px]">
-                          {sem === 'correct'
-                            ? 'Đúng'
-                            : sem === 'wrong'
-                            ? 'Sai'
-                            : sem === 'needs_review'
-                            ? item.status === 'multiple'
-                              ? 'Tô nhiều'
-                              : 'Cần KT'
-                            : 'Trống'}
-                        </span>
+                      <div className="text-[10px] font-extrabold text-slate-700 text-center py-0.5 bg-white rounded-lg border border-slate-200/80">
+                        Cột {col.colIndex + 1} (C{col.startQ}–{col.endQ})
                       </div>
 
-                      {/* Standard Key vs Student Answer distinction when not correct */}
-                      {item.correctOption && sem !== 'correct' && (
-                        <div className="text-[10px] font-bold text-blue-700 flex items-center justify-between">
-                          <span>ĐA chuẩn: {item.correctOption}</span>
-                        </div>
-                      )}
+                      {colItems.map((item) => {
+                        const sem = mapGradeStatusToSemantic(item.status);
+                        const vEntry = verificationMap[getVerificationKeyPart1(item.questionNumber)];
+                        const rawReading = activeAnalysis?.part1Readings?.[item.questionNumber];
+                        const rawScannedLabel = rawReading?.value
+                          ? rawReading.value
+                          : rawReading?.state === 'multiple'
+                          ? 'Nhiều'
+                          : rawReading?.state === 'ambiguous'
+                          ? '?'
+                          : '—';
+                        const isSelectedTarget =
+                          selectedTarget?.section === 'part1' &&
+                          selectedTarget.questionNumber === item.questionNumber;
 
-                      <div className="grid grid-cols-4 gap-1">
-                        {opts.map((opt) => {
-                          const isSel = item.selectedOption === opt;
-                          const isKeyOpt = item.correctOption === opt;
-                          return (
-                            <button
-                              key={opt}
-                              type="button"
-                              disabled={!isLocked}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSelectTargetFromRight({
-                                  section: 'part1',
-                                  questionNumber: item.questionNumber,
-                                });
-                                const nextVal = item.selectedOption === opt ? null : opt;
-                                handleVerifyPart1(item.questionNumber, nextVal, 'edit');
-                              }}
-                              className={`py-1 rounded-md text-[11px] font-bold transition-colors ${
-                                isSel
-                                  ? sem === 'correct'
-                                    ? 'bg-emerald-700 text-white'
-                                    : sem === 'wrong'
-                                    ? 'bg-rose-700 text-white'
-                                    : 'bg-slate-900 text-white'
-                                  : isKeyOpt && sem !== 'correct'
-                                  ? 'bg-blue-50 text-blue-800 border-2 border-blue-600'
-                                  : 'bg-white/85 text-slate-700 border border-slate-200/80'
-                              } ${isLocked ? 'cursor-pointer hover:opacity-90' : 'cursor-default'}`}
-                              title={
-                                isKeyOpt ? `Đáp án chuẩn: ${opt}` : `Chọn đáp án ${opt}`
-                              }
-                            >
-                              {opt}
-                            </button>
-                          );
-                        })}
-                      </div>
+                        return (
+                          <div
+                            key={`p1-res-${item.questionNumber}`}
+                            ref={(el) => {
+                              rightItemRefs.current[`p1:${item.questionNumber}`] = el;
+                            }}
+                            onClick={() =>
+                              handleSelectTargetFromRight({
+                                section: 'part1',
+                                questionNumber: item.questionNumber,
+                              })
+                            }
+                            className={`p-1.5 rounded-xl border text-xs space-y-1 cursor-pointer transition-all ${renderPart1StatusClass(
+                              item.status
+                            )} ${isSelectedTarget ? 'ring-2 ring-blue-600 shadow-sm' : ''}`}
+                          >
+                            <div className="flex items-center justify-between font-bold tabular-nums gap-1">
+                              <span className="inline-flex items-center gap-0.5 text-[11px]">
+                                <span>C.{item.questionNumber}</span>
+                                {vEntry && (
+                                  <span
+                                    title={
+                                      vEntry.source === 'teacher_edited'
+                                        ? 'Giáo viên đã chỉnh sửa'
+                                        : 'Giáo viên đã xác nhận'
+                                    }
+                                  >
+                                    <ShieldCheck className="w-3 h-3 text-blue-700 shrink-0" />
+                                  </span>
+                                )}
+                              </span>
+                              <span className={`px-1 py-0.2 rounded text-[9px] font-bold border ${OMR_COLOR_TOKENS[sem].badgeClass}`}>
+                                {sem === 'needs_review' && item.status === 'multiple'
+                                  ? 'Tô kép'
+                                  : OMR_COLOR_TOKENS[sem].shortLabel}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[10px] leading-tight">
+                              <span className="text-slate-600">
+                                Quét: <strong className="text-slate-900">{rawScannedLabel}</strong>
+                              </span>
+                              {item.correctOption && (
+                                <span className="font-bold text-blue-700">
+                                  ĐA: {item.correctOption}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-4 gap-0.5">
+                              {opts.map((opt) => {
+                                const isSel = item.selectedOption === opt;
+                                const isKeyOpt = item.correctOption === opt;
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    disabled={!isLocked}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSelectTargetFromRight({
+                                        section: 'part1',
+                                        questionNumber: item.questionNumber,
+                                      });
+                                      const nextVal = item.selectedOption === opt ? null : opt;
+                                      handleVerifyPart1(item.questionNumber, nextVal, 'edit');
+                                    }}
+                                    className={`py-0.5 rounded text-[10px] font-bold transition-colors ${
+                                      isSel
+                                        ? sem === 'correct'
+                                          ? 'bg-emerald-700 text-white'
+                                          : sem === 'wrong'
+                                          ? 'bg-rose-700 text-white'
+                                          : 'bg-slate-900 text-white'
+                                        : isKeyOpt && sem !== 'correct'
+                                        ? 'bg-blue-50 text-blue-800 border-2 border-blue-600'
+                                        : 'bg-white/90 text-slate-700 border border-slate-200/80'
+                                    } ${isLocked ? 'cursor-pointer hover:opacity-90' : 'cursor-default'}`}
+                                    title={
+                                      isKeyOpt ? `Đáp án chuẩn: ${opt}` : `Chọn đáp án ${opt}`
+                                    }
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   );
                 })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Part II True/False Interactive Grid (Each sub-item a, b, c, d evaluated & colored independently!) */}
         {template.part2Count > 0 && (

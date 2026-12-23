@@ -15,7 +15,9 @@ import {
   Lock,
   Copy,
   Library,
-  Palette
+  Palette,
+  Save,
+  CheckCircle2
 } from 'lucide-react';
 import { SchoolClass, PlickersStudent } from '../../types';
 import {
@@ -30,6 +32,7 @@ import { getPlickersStudents } from '../../services/db';
 import { exportOMRSheetToDocx, exportOMRSheetToPdf } from '../../utils/omrSheetExportUtils';
 import {
   generateOMRSheetGeometry,
+  getPart1ColumnLayout,
   validateOMRFiducialSafety,
 } from '../../utils/omrSheetSpec';
 import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
@@ -37,6 +40,7 @@ import { getCachedSchoolConfig } from '../../services/schoolSettingsService';
 interface OMRSheetPrintStudioProps {
   template: OMRTemplateConfig;
   onUpdateTemplate: (next: OMRTemplateConfig) => void;
+  onSaveConfig?: (next: OMRTemplateConfig) => Promise<void>;
   onCloneAsCustom?: () => void;
   onOpenLibrary?: () => void;
   classes: SchoolClass[];
@@ -45,6 +49,7 @@ interface OMRSheetPrintStudioProps {
 export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
   template,
   onUpdateTemplate,
+  onSaveConfig,
   onCloneAsCustom,
   onOpenLibrary,
   classes,
@@ -65,6 +70,36 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
   const [exportStatus, setExportStatus] = useState<'idle' | 'pdf' | 'docx'>('idle');
   const [exportProgressText, setExportProgressText] = useState<string>('');
   const [exportError, setExportError] = useState<string | null>(null);
+  const [saveConfigState, setSaveConfigState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [savedAtLabel, setSavedAtLabel] = useState<string | null>(null);
+
+  const part1ColLayout = React.useMemo(() => getPart1ColumnLayout(template), [template]);
+  const objectiveMaxScore =
+    (template.part1Count > 0 ? template.part1TotalScore : 0) +
+    (template.part2Count > 0 ? template.part2TotalScore : 0) +
+    ((template.part3ShortCount || 0) > 0 ? template.part3ShortTotalScore ?? 2 : 0);
+  const essayMaxScore = template.includePart3Essay ? template.part3MaxScore : 0;
+
+  const handleSaveGradingConfig = async () => {
+    setSaveConfigState('saving');
+    try {
+      if (onSaveConfig) {
+        await onSaveConfig(template);
+      } else {
+        onUpdateTemplate(template);
+      }
+      const now = new Date();
+      setSavedAtLabel(
+        `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+      );
+      setSaveConfigState('saved');
+      setTimeout(() => {
+        setSaveConfigState((s) => (s === 'saved' ? 'idle' : s));
+      }, 3000);
+    } catch {
+      setSaveConfigState('idle');
+    }
+  };
 
   useEffect(() => {
     if (!selectedClassId) {
@@ -250,7 +285,31 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
               Phiên bản {template.templateVersion || 1} (tọa độ v{template.coordinateVersion || 2}) · Khổ {paperSize}
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap justify-end">
+            <button
+              type="button"
+              disabled={saveConfigState === 'saving'}
+              onClick={handleSaveGradingConfig}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors border ${
+                saveConfigState === 'saved'
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
+              }`}
+              title="Lưu toàn bộ cấu hình phiếu & thang điểm chấm thi này lên EduTest"
+            >
+              {saveConfigState === 'saved' ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {saveConfigState === 'saving'
+                  ? 'Đang lưu...'
+                  : saveConfigState === 'saved'
+                  ? `Đã lưu (${savedAtLabel})`
+                  : 'Lưu cấu hình'}
+              </span>
+            </button>
             {onOpenLibrary && (
               <button
                 type="button"
@@ -671,6 +730,22 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
               )}
             </div>
 
+            {part1ColLayout.activeCols > 0 && (
+              <div className="text-[11px] text-slate-600 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-slate-700">
+                  Đồng bộ cột chấm ({part1ColLayout.activeCols} cột × {part1ColLayout.rowsPerCol} câu):
+                </span>
+                {part1ColLayout.columns.map((col) => (
+                  <span
+                    key={`col-prev-${col.colIndex}`}
+                    className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-[10px] font-bold"
+                  >
+                    Cột {col.colIndex + 1}: {col.startQ}–{col.endQ}
+                  </span>
+                ))}
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-0.5 text-[11px]">
               <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 font-medium">
                 <input
@@ -976,18 +1051,23 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
 
       {/* Right Live Preview */}
       <div className="lg:col-span-7 space-y-3">
-        <div className="flex items-center justify-between px-1 text-xs text-slate-600">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-700">
           <span className="font-semibold">
-            Xem trước khổ giấy {paperSize} chuẩn ({paperSize === 'A5' ? '148mm × 210mm' : '210mm × 297mm'} · Font: {template.fontFamily || 'Arial'})
+            Xem trước {paperSize} ({paperSize === 'A5' ? '148×210mm' : '210×297mm'} · {template.fontFamily || 'Arial'})
           </span>
-          <span className="tabular-nums">
-            Tổng thang điểm: {(
-              (template.part1Count > 0 ? template.part1TotalScore : 0) +
-              (template.part2Count > 0 ? template.part2TotalScore : 0) +
-              ((template.part3ShortCount || 0) > 0 ? template.part3ShortTotalScore ?? 2 : 0) +
-              (template.includePart3Essay ? template.part3MaxScore : 0)
-            ).toFixed(2)} đ
-          </span>
+          <div className="flex flex-wrap items-center gap-2 tabular-nums">
+            <span className="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+              Trắc nghiệm: {objectiveMaxScore.toFixed(2)} đ
+            </span>
+            {essayMaxScore > 0 && (
+              <span className="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                Tự luận (nhập sau): {essayMaxScore.toFixed(2)} đ
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-extrabold">
+              Tổng: {(objectiveMaxScore + essayMaxScore).toFixed(2)} đ
+            </span>
+          </div>
         </div>
 
         <div className="bg-slate-200/80 p-3 sm:p-5 rounded-2xl border border-slate-300 overflow-hidden">

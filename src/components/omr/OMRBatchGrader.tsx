@@ -47,8 +47,11 @@ import {
 import {
   computeOMRScoreBreakdown,
   generateOMRSheetGeometry,
+  getObjectiveScoreSummary,
+  getPart1ColumnLayout,
   OMRSheetGeometry,
 } from '../../utils/omrSheetSpec';
+import { OMRColorLegendBar } from './OMRVerificationPanel';
 import {
   buildEffectiveAnswersAndStates,
   buildUnifiedOMRStatistics,
@@ -1940,8 +1943,60 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                 )}
               </div>
 
-              {/* Right: Unified Stats + Verification Inspector + Synchronized Results */}
+              {/* Right: Top MC-First Score Bar + Unified Stats + Verification Inspector + Synchronized Results */}
               <div className="lg:col-span-6 space-y-4 text-xs">
+                {/* Instant MC Score + Optional Essay Score RIGHT AT TOP */}
+                {(() => {
+                  const obj = getObjectiveScoreSummary(inspectingBreakdown);
+                  return (
+                    <div className="p-3 rounded-xl bg-gradient-to-r from-emerald-50 via-white to-amber-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-bold text-emerald-800">
+                          Điểm Trắc nghiệm (tính ngay)
+                        </div>
+                        <div className="text-xl font-black text-emerald-700 tabular-nums leading-tight">
+                          {obj.objectiveScore}{' '}
+                          <span className="text-xs font-semibold text-slate-500">
+                            / {obj.objectiveMax}đ TN
+                          </span>
+                        </div>
+                        {template.includePart3Essay && (
+                          <div className="text-[11px] font-bold text-slate-700 tabular-nums">
+                            Tổng hiện tại (cả TL): {obj.totalScore} / {obj.maxScore}đ
+                          </div>
+                        )}
+                      </div>
+
+                      {template.includePart3Essay && (
+                        <div className="flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-amber-300">
+                          <span className="text-[11px] font-bold text-amber-900">
+                            Tự luận (nhập sau):
+                          </span>
+                          <input
+                            type="number"
+                            step={0.25}
+                            min={0}
+                            max={template.part3MaxScore}
+                            value={inspectingItem.part3Score}
+                            onChange={(e) =>
+                              updateInspectingItemFields({
+                                part3Score: Math.max(
+                                  0,
+                                  Math.min(template.part3MaxScore, Number(e.target.value) || 0)
+                                ),
+                              })
+                            }
+                            className="w-16 px-2 py-1 rounded-lg border border-amber-300 font-extrabold text-right tabular-nums"
+                          />
+                          <span className="text-[11px] text-amber-800 font-semibold">
+                            /{template.part3MaxScore}đ
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* 4 Unified Summary Cards */}
                 <div className="grid grid-cols-4 gap-2 text-center">
                   <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200">
@@ -2056,91 +2111,143 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                   </div>
                 </div>
 
-                {/* Part I Override Grid */}
-                {template.part1Count > 0 && (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between font-bold text-slate-800">
-                      <span>
-                        Phần I: Trắc nghiệm ({inspectingBreakdown.part1Score}/
-                        {inspectingBreakdown.part1Max}đ)
-                      </span>
-                      <span className="text-[11px] font-normal text-slate-500">
-                        Nhấn câu để soi trên ảnh · Viền xanh dương = ĐA chuẩn
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-[220px] overflow-y-auto pr-1">
-                      {inspectingBreakdown.part1Results.map((res) => {
-                        const sem = mapGradeStatusToSemantic(res.status);
-                        const isSelected =
-                          inspectTarget?.section === 'part1' &&
-                          inspectTarget.questionNumber === res.questionNumber;
-                        return (
+                {/* Part I Override Grid — EXACT column layout matching the printed sheet! */}
+                {template.part1Count > 0 && (() => {
+                  const colLayout = getPart1ColumnLayout(template);
+                  const byQ = new Map(
+                    inspectingBreakdown.part1Results.map((r) => [r.questionNumber, r])
+                  );
+                  return (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-800">
+                        <span>
+                          Phần I: Trắc nghiệm ({inspectingBreakdown.part1Score}/
+                          {inspectingBreakdown.part1Max}đ) ·{' '}
+                          <span className="text-emerald-700">
+                            {colLayout.activeCols} cột × {colLayout.rowsPerCol} câu như phiếu in
+                          </span>
+                        </span>
+                        <span className="text-[11px] font-normal text-slate-500">
+                          Nhấn câu để soi ảnh · Viền xanh dương = ĐA chuẩn
+                        </span>
+                      </div>
+
+                      <OMRColorLegendBar />
+
+                      <div
+                        className={`grid gap-2 max-h-[300px] overflow-y-auto pr-1 ${
+                          colLayout.activeCols >= 5
+                            ? 'grid-cols-2 sm:grid-cols-5'
+                            : colLayout.activeCols === 4
+                            ? 'grid-cols-2 sm:grid-cols-4'
+                            : 'grid-cols-1 sm:grid-cols-2'
+                        }`}
+                      >
+                        {colLayout.columns.map((col) => (
                           <div
-                            key={`b-p1-${res.questionNumber}`}
-                            ref={(el) => {
-                              inspectRightRefs.current[`p1:${res.questionNumber}`] = el;
-                            }}
-                            onClick={() => {
-                              setInspectTarget({
-                                section: 'part1',
-                                questionNumber: res.questionNumber,
-                              });
-                              if (inspectZoom === 100) setInspectZoom(150);
-                              setInspectScrollSeq((s) => s + 1);
-                            }}
-                            className={`p-2 rounded-xl border space-y-1 cursor-pointer ${
-                              OMR_COLOR_TOKENS[sem].cardClass
-                            } ${isSelected ? 'ring-2 ring-blue-600' : ''}`}
+                            key={`b-col-${col.colIndex}`}
+                            className="space-y-1.5 bg-slate-50/80 border border-slate-200 rounded-xl p-1.5"
                           >
-                            <div className="flex justify-between font-bold text-[11px]">
-                              <span>Câu {res.questionNumber}</span>
-                              <span className="text-blue-700">
-                                {res.correctOption ? `ĐA: ${res.correctOption}` : ''}
-                              </span>
+                            <div className="text-[10px] font-extrabold text-slate-700 text-center py-0.5 bg-white rounded-lg border border-slate-200/80">
+                              Cột {col.colIndex + 1} (C{col.startQ}–{col.endQ})
                             </div>
-                            <div className="grid grid-cols-4 gap-1">
-                              {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => {
-                                const active = res.selectedOption === opt;
-                                const isKey = res.correctOption === opt;
-                                return (
-                                  <button
-                                    key={opt}
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setInspectTarget({
-                                        section: 'part1',
-                                        questionNumber: res.questionNumber,
-                                      });
-                                      handleBatchVerifyPart1(
-                                        res.questionNumber,
-                                        active ? null : opt,
-                                        'edit'
+
+                            {col.questionNumbers.map((qNum) => {
+                              const res = byQ.get(qNum);
+                              if (!res) return null;
+                              const sem = mapGradeStatusToSemantic(res.status);
+                              const rawReading = inspectingItem.analysis?.part1Readings?.[res.questionNumber];
+                              const rawScannedLabel = rawReading?.value
+                                ? rawReading.value
+                                : rawReading?.state === 'multiple'
+                                ? 'Nhiều'
+                                : rawReading?.state === 'ambiguous'
+                                ? '?'
+                                : '—';
+                              const isSelected =
+                                inspectTarget?.section === 'part1' &&
+                                inspectTarget.questionNumber === res.questionNumber;
+
+                              return (
+                                <div
+                                  key={`b-p1-${res.questionNumber}`}
+                                  ref={(el) => {
+                                    inspectRightRefs.current[`p1:${res.questionNumber}`] = el;
+                                  }}
+                                  onClick={() => {
+                                    setInspectTarget({
+                                      section: 'part1',
+                                      questionNumber: res.questionNumber,
+                                    });
+                                    if (inspectZoom === 100) setInspectZoom(150);
+                                    setInspectScrollSeq((s) => s + 1);
+                                  }}
+                                  className={`p-1.5 rounded-xl border space-y-1 cursor-pointer ${
+                                    OMR_COLOR_TOKENS[sem].cardClass
+                                  } ${isSelected ? 'ring-2 ring-blue-600' : ''}`}
+                                >
+                                  <div className="flex justify-between items-center font-bold text-[11px] gap-1">
+                                    <span>C.{res.questionNumber}</span>
+                                    <span className={`px-1 rounded text-[9px] border ${OMR_COLOR_TOKENS[sem].badgeClass}`}>
+                                      {OMR_COLOR_TOKENS[sem].shortLabel}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between items-center text-[10px]">
+                                    <span className="text-slate-600">
+                                      Quét: <strong className="text-slate-900">{rawScannedLabel}</strong>
+                                    </span>
+                                    {res.correctOption && (
+                                      <span className="text-blue-700 font-bold">
+                                        ĐA: {res.correctOption}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="grid grid-cols-4 gap-0.5">
+                                    {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => {
+                                      const active = res.selectedOption === opt;
+                                      const isKey = res.correctOption === opt;
+                                      return (
+                                        <button
+                                          key={opt}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setInspectTarget({
+                                              section: 'part1',
+                                              questionNumber: res.questionNumber,
+                                            });
+                                            handleBatchVerifyPart1(
+                                              res.questionNumber,
+                                              active ? null : opt,
+                                              'edit'
+                                            );
+                                          }}
+                                          className={`py-0.5 rounded font-bold text-[10px] cursor-pointer ${
+                                            active
+                                              ? sem === 'correct'
+                                                ? 'bg-emerald-700 text-white'
+                                                : sem === 'wrong'
+                                                ? 'bg-rose-700 text-white'
+                                                : 'bg-slate-900 text-white'
+                                              : isKey && sem !== 'correct'
+                                              ? 'bg-blue-50 text-blue-800 border-2 border-blue-600'
+                                              : 'bg-white text-slate-700 border border-slate-200'
+                                          }`}
+                                        >
+                                          {opt}
+                                        </button>
                                       );
-                                    }}
-                                    className={`py-1 rounded font-bold text-[11px] cursor-pointer ${
-                                      active
-                                        ? sem === 'correct'
-                                          ? 'bg-emerald-700 text-white'
-                                          : sem === 'wrong'
-                                          ? 'bg-rose-700 text-white'
-                                          : 'bg-slate-900 text-white'
-                                        : isKey && sem !== 'correct'
-                                        ? 'bg-blue-50 text-blue-800 border-2 border-blue-600'
-                                        : 'bg-white text-slate-700 border border-slate-200'
-                                    }`}
-                                  >
-                                    {opt}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
-                        );
-                      })}
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Part II Override Grid (Independent a, b, c, d sub-items) */}
                 {template.part2Count > 0 && (

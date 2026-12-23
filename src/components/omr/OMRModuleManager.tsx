@@ -63,6 +63,7 @@ import { MauDeTrangOMRStudio } from './MauDeTrangOMRStudio';
 import { OMRTemplateLibraryModal } from './OMRTemplateLibraryModal';
 import { SchoolSettingsModal } from '../common/SchoolSettingsModal';
 import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
+import { getPart1ColumnLayout } from '../../utils/omrSheetSpec';
 import { OMRColorLegendBar } from './OMRVerificationPanel';
 import {
   exportOMRMultiClassWorkbook,
@@ -228,6 +229,19 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
     setActiveTemplate(normalized);
     const saved = await saveOMRTemplate(normalized);
     setTemplates((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
+  };
+
+  const handleSaveConfigExplicit = async (next: OMRTemplateConfig) => {
+    const normalized = ensureVariantKeysCoverCounts({
+      ...next,
+      updatedAt: new Date().toISOString(),
+    });
+    setActiveTemplate(normalized);
+    const saved = await saveOMRTemplate(normalized);
+    setTemplates((prev) => [saved, ...prev.filter((t) => t.id !== saved.id)]);
+    setStatusMessage(
+      `Đã lưu cấu hình chấm thi "${saved.title}" lên EduTest (Phần I: ${saved.part1Count} câu, P.II: ${saved.part2Count} câu, TL ngắn: ${saved.part3ShortCount || 0} câu${saved.includePart3Essay ? `, Tự luận: ${saved.part3MaxScore}đ - nhập sau` : ''}).`
+    );
   };
 
   const handleSaveAsNewTemplate = async (
@@ -688,6 +702,7 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
         <OMRSheetPrintStudio
           template={activeTemplate}
           onUpdateTemplate={handlePersistTemplate}
+          onSaveConfig={handleSaveConfigExplicit}
           onCloneAsCustom={handleDuplicateActiveTemplate}
           onOpenLibrary={() => setShowLibraryModal(true)}
           classes={classes}
@@ -1175,7 +1190,31 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                   Chi tiết bài thi OMR — {inspectingRecord.studentName} (Lớp {inspectingRecord.className})
                 </h4>
                 <p className="text-xs text-slate-300 tabular-nums">
-                  SBD: {inspectingRecord.sbd || '---'} · Mã đề: {inspectingRecord.examCode} · Tổng: {inspectingRecord.totalScore}/{inspectingRecord.maxScore}đ
+                  SBD: {inspectingRecord.sbd || '---'} · Mã đề: {inspectingRecord.examCode} · Trắc nghiệm:{' '}
+                  <strong className="text-emerald-300">
+                    {(
+                      inspectingRecord.part1Score +
+                      inspectingRecord.part2Score +
+                      (inspectingRecord.part3ShortScore || 0)
+                    ).toFixed(2)}
+                    đ
+                  </strong>
+                  {activeTemplate.includePart3Essay && (
+                    <>
+                      {' '}· Tự luận (nhập sau):{' '}
+                      <strong className="text-amber-300">{editEssayScore.toFixed(2)}đ</strong>
+                    </>
+                  )}{' '}
+                  · Tổng:{' '}
+                  <strong className="text-white">
+                    {(
+                      inspectingRecord.part1Score +
+                      inspectingRecord.part2Score +
+                      (inspectingRecord.part3ShortScore || 0) +
+                      (activeTemplate.includePart3Essay ? editEssayScore : 0)
+                    ).toFixed(2)}
+                    /{inspectingRecord.maxScore}đ
+                  </strong>
                 </p>
               </div>
               <button
@@ -1230,31 +1269,68 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                 )}
 
                 <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
-                  {inspectingRecord.part1Results.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="font-bold text-slate-800">Chi tiết Phần I (Trắc nghiệm):</div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {inspectingRecord.part1Results.map((item) => {
-                          const sem = mapGradeStatusToSemantic(item.status);
-                          return (
+                  {inspectingRecord.part1Results.length > 0 && (() => {
+                    const colLayout = getPart1ColumnLayout(activeTemplate);
+                    const byQ = new Map(inspectingRecord.part1Results.map((r) => [r.questionNumber, r]));
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-slate-800">
+                            Chi tiết Phần I (chia đúng {colLayout.activeCols} cột như phiếu chấm):
+                          </span>
+                          <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                            {inspectingRecord.part1Score}đ
+                          </span>
+                        </div>
+                        <div
+                          className={`grid gap-2 ${
+                            colLayout.activeCols >= 5
+                              ? 'grid-cols-2 sm:grid-cols-5'
+                              : colLayout.activeCols === 4
+                              ? 'grid-cols-2 sm:grid-cols-4'
+                              : 'grid-cols-2'
+                          }`}
+                        >
+                          {colLayout.columns.map((col) => (
                             <div
-                              key={`insp-p1-${item.questionNumber}`}
-                              className={`p-2 rounded-lg border ${OMR_COLOR_TOKENS[sem].cardClass}`}
+                              key={`insp-col-${col.colIndex}`}
+                              className="space-y-1.5 bg-slate-50/70 border border-slate-200 rounded-xl p-1.5"
                             >
-                              <div className="font-bold">
-                                C.{item.questionNumber}: {item.selectedOption || (sem === 'needs_review' ? 'Cần KT' : 'Trống')}
+                              <div className="text-[10px] font-bold text-slate-600 text-center pb-1 border-b border-slate-200">
+                                Cột {col.colIndex + 1} (C{col.startQ}–{col.endQ})
                               </div>
-                              {item.correctOption && sem !== 'correct' && (
-                                <div className="text-[10px] font-bold text-blue-700">
-                                  ĐA chuẩn: {item.correctOption}
-                                </div>
-                              )}
+                              {col.questionNumbers.map((qNum) => {
+                                const item = byQ.get(qNum);
+                                if (!item) return null;
+                                const sem = mapGradeStatusToSemantic(item.status);
+                                return (
+                                  <div
+                                    key={`insp-p1-${item.questionNumber}`}
+                                    className={`p-1.5 rounded-lg border ${OMR_COLOR_TOKENS[sem].cardClass}`}
+                                  >
+                                    <div className="flex items-center justify-between font-bold text-[11px] tabular-nums">
+                                      <span>C.{item.questionNumber}</span>
+                                      <span className="text-[10px]">{OMR_COLOR_TOKENS[sem].shortLabel}</span>
+                                    </div>
+                                    <div className="text-[10px] font-semibold mt-0.5 flex items-center justify-between gap-1">
+                                      <span>
+                                        Quét: <strong>{item.selectedOption || (sem === 'needs_review' ? '?' : '—')}</strong>
+                                      </span>
+                                      {item.correctOption && (
+                                        <span className="text-blue-700 font-bold">
+                                          ĐA: {item.correctOption}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          );
-                        })}
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {inspectingRecord.part2Results.length > 0 && (
                     <div className="space-y-1.5 pt-2 border-t border-slate-100">

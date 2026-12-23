@@ -15,7 +15,11 @@ import {
   OMRTemplateConfig,
   OMRTrueFalseValue,
 } from '../../types/omr';
-import { computeOMRScoreBreakdown } from '../../utils/omrSheetSpec';
+import {
+  computeOMRScoreBreakdown,
+  getObjectiveScoreSummary,
+  getPart1ColumnLayout,
+} from '../../utils/omrSheetSpec';
 import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
 import { OMRColorLegendBar } from './OMRVerificationPanel';
 import { getPlickersStudents } from '../../services/db';
@@ -328,39 +332,50 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
           </div>
         </div>
 
-        {/* Live Breakdown Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs pt-1">
-          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-            <span className="text-slate-500 block text-[11px]">Phần I (TN)</span>
-            <strong className="text-slate-900 tabular-nums">
-              {liveBreakdown.part1Score} / {liveBreakdown.part1Max}đ
-            </strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-            <span className="text-slate-500 block text-[11px]">Phần II (Đ/S)</span>
-            <strong className="text-slate-900 tabular-nums">
-              {liveBreakdown.part2Score} / {liveBreakdown.part2Max}đ
-            </strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-            <span className="text-slate-500 block text-[11px]">Phần III (TL ngắn)</span>
-            <strong className="text-slate-900 tabular-nums">
-              {liveBreakdown.part3ShortScore} / {liveBreakdown.part3ShortMax}đ
-            </strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-            <span className="text-slate-500 block text-[11px]">Tự luận</span>
-            <strong className="text-slate-900 tabular-nums">
-              {liveBreakdown.part3EssayScore} / {liveBreakdown.part3Max}đ
-            </strong>
-          </div>
-          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
-            <span className="text-emerald-800 block text-[11px]">Đúng / Sai / Trống</span>
-            <strong className="text-emerald-900 tabular-nums">
-              {liveBreakdown.correctCount} / {liveBreakdown.wrongCount} / {liveBreakdown.blankCount}
-            </strong>
-          </div>
-        </div>
+        {/* Live Breakdown Bar — Instant MC Total First, Essay Optional */}
+        {(() => {
+          const obj = getObjectiveScoreSummary(liveBreakdown);
+          return (
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs pt-1">
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-300">
+                <span className="text-emerald-800 block text-[11px] font-bold">Tổng Trắc nghiệm</span>
+                <strong className="text-emerald-700 text-sm font-black tabular-nums">
+                  {obj.objectiveScore} / {obj.objectiveMax}đ
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-slate-500 block text-[11px]">Phần I (TN)</span>
+                <strong className="text-slate-900 tabular-nums">
+                  {liveBreakdown.part1Score} / {liveBreakdown.part1Max}đ
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-slate-500 block text-[11px]">Phần II (Đ/S)</span>
+                <strong className="text-slate-900 tabular-nums">
+                  {liveBreakdown.part2Score} / {liveBreakdown.part2Max}đ
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <span className="text-slate-500 block text-[11px]">Phần III (TL ngắn)</span>
+                <strong className="text-slate-900 tabular-nums">
+                  {liveBreakdown.part3ShortScore} / {liveBreakdown.part3ShortMax}đ
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                <span className="text-amber-800 block text-[11px]">Tự luận (nhập sau)</span>
+                <strong className="text-amber-900 tabular-nums">
+                  {liveBreakdown.part3EssayScore} / {liveBreakdown.part3Max}đ
+                </strong>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-900 text-white">
+                <span className="text-slate-300 block text-[11px]">Đúng / Sai / Trống</span>
+                <strong className="text-emerald-300 tabular-nums">
+                  {liveBreakdown.correctCount} / {liveBreakdown.wrongCount} / {liveBreakdown.blankCount}
+                </strong>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Part I Entry */}
@@ -395,57 +410,87 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
-            {liveBreakdown.part1Results.map((res) => {
-              const qNum = res.questionNumber;
-              const selected = part1Answers[qNum] ?? null;
-              const correctKey = activeVariant?.part1Keys?.[qNum];
-              const sem = mapGradeStatusToSemantic(res.status);
-              return (
-                <div
-                  key={`man-p1-${qNum}`}
-                  className={`p-2 rounded-xl border text-xs space-y-1.5 ${OMR_COLOR_TOKENS[sem].cardClass}`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold tabular-nums text-slate-900">Câu {qNum}</span>
-                    <span className="text-[10px] font-bold text-blue-700">
-                      {correctKey ? `ĐA: ${correctKey}` : 'Chưa ĐA'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1">
-                    {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => {
-                      const isChosen = selected === opt;
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          onClick={() =>
-                            setPart1Answers((prev) => ({
-                              ...prev,
-                              [qNum]: prev[qNum] === opt ? null : opt,
-                            }))
-                          }
-                          className={`py-1 rounded font-bold cursor-pointer border transition-colors ${
-                            isChosen
-                              ? sem === 'correct'
-                                ? 'bg-emerald-600 text-white border-emerald-700'
-                                : sem === 'wrong'
-                                ? 'bg-rose-600 text-white border-rose-700'
-                                : 'bg-slate-900 text-white border-slate-900'
-                              : correctKey === opt
-                              ? 'bg-blue-50 text-blue-800 border-blue-300 hover:bg-blue-100'
-                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      );
-                    })}
-                  </div>
+          {(() => {
+            const colLayout = getPart1ColumnLayout(template);
+            const byQ = new Map(liveBreakdown.part1Results.map((r) => [r.questionNumber, r]));
+            return (
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-emerald-800">
+                  Bố cục chia đúng {colLayout.activeCols} cột × {colLayout.rowsPerCol} câu khớp với phiếu in:
                 </div>
-              );
-            })}
-          </div>
+                <div
+                  className={`grid gap-2.5 ${
+                    colLayout.activeCols >= 5
+                      ? 'grid-cols-2 sm:grid-cols-5'
+                      : colLayout.activeCols === 4
+                      ? 'grid-cols-2 sm:grid-cols-4'
+                      : 'grid-cols-1 sm:grid-cols-2'
+                  }`}
+                >
+                  {colLayout.columns.map((col) => (
+                    <div
+                      key={`man-col-${col.colIndex}`}
+                      className="space-y-2 bg-slate-50/80 border border-slate-200 rounded-xl p-2"
+                    >
+                      <div className="text-[11px] font-extrabold text-slate-700 text-center py-0.5 bg-white rounded-lg border border-slate-200/80">
+                        Cột {col.colIndex + 1} (C{col.startQ}–{col.endQ})
+                      </div>
+                      {col.questionNumbers.map((qNum) => {
+                        const res = byQ.get(qNum);
+                        if (!res) return null;
+                        const selected = part1Answers[qNum] ?? null;
+                        const correctKey = activeVariant?.part1Keys?.[qNum];
+                        const sem = mapGradeStatusToSemantic(res.status);
+                        return (
+                          <div
+                            key={`man-p1-${qNum}`}
+                            className={`p-2 rounded-xl border text-xs space-y-1.5 ${OMR_COLOR_TOKENS[sem].cardClass}`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold tabular-nums text-slate-900">Câu {qNum}</span>
+                              <span className="text-[10px] font-bold text-blue-700">
+                                {correctKey ? `ĐA: ${correctKey}` : 'Chưa ĐA'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-4 gap-1">
+                              {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => {
+                                const isChosen = selected === opt;
+                                return (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={() =>
+                                      setPart1Answers((prev) => ({
+                                        ...prev,
+                                        [qNum]: prev[qNum] === opt ? null : opt,
+                                      }))
+                                    }
+                                    className={`py-1 rounded font-bold cursor-pointer border transition-colors ${
+                                      isChosen
+                                        ? sem === 'correct'
+                                          ? 'bg-emerald-600 text-white border-emerald-700'
+                                          : sem === 'wrong'
+                                          ? 'bg-rose-600 text-white border-rose-700'
+                                          : 'bg-slate-900 text-white border-slate-900'
+                                        : correctKey === opt
+                                        ? 'bg-blue-50 text-blue-800 border-blue-300 hover:bg-blue-100'
+                                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {opt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
