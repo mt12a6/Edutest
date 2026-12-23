@@ -122,6 +122,29 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
 
   if (!isOpen) return null;
 
+  // Distribute a new global maxPinnedExams cleanly across selected subject columns
+  const applyMaxPinnedExams = (nextMax: number) => {
+    const safeMax = Math.max(1, Math.min(30, nextMax));
+    setSettings(prev => {
+      const selected = prev.pinnedSubjectIds || [];
+      if (selected.length === 0) {
+        return { ...prev, maxPinnedExams: safeMax };
+      }
+      const nextLimits: Record<string, number> = {};
+      const base = Math.floor(safeMax / selected.length);
+      const rem = safeMax % selected.length;
+      selected.forEach((subj, idx) => {
+        nextLimits[subj] = Math.max(1, base + (idx < rem ? 1 : 0));
+      });
+      const total = Object.values(nextLimits).reduce((a, b) => a + b, 0);
+      return {
+        ...prev,
+        pinnedSubjectLimits: nextLimits,
+        maxPinnedExams: total
+      };
+    });
+  };
+
   // Toggle subject selection
   const handleToggleSubject = (subjName: string) => {
     const current = settings.pinnedSubjectIds || [];
@@ -138,19 +161,18 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
     }
     setErrorMsg(null);
     setSettings(prev => {
-      const nextLimits = { ...(prev.pinnedSubjectLimits || {}) };
-      if (!exists && nextLimits[subjName] === undefined) {
-        nextLimits[subjName] = 2;
-      }
-      const totalFromLimits = next.reduce((sum, k) => {
-        const v = nextLimits[k];
-        return sum + (typeof v === 'number' && v > 0 ? v : 0);
-      }, 0);
+      // Remove orphaned keys from pinnedSubjectLimits so deselected subjects never cap counts later
+      const nextLimits: Record<string, number> = {};
+      next.forEach(k => {
+        const existingVal = prev.pinnedSubjectLimits?.[k];
+        nextLimits[k] = typeof existingVal === 'number' && existingVal > 0 ? existingVal : 2;
+      });
+      const totalFromLimits = next.reduce((sum, k) => sum + (nextLimits[k] || 0), 0);
       return {
         ...prev,
         pinnedSubjectIds: next,
         pinnedSubjectLimits: nextLimits,
-        maxPinnedExams: next.length > 0 ? Math.max(prev.maxPinnedExams, totalFromLimits) : prev.maxPinnedExams,
+        maxPinnedExams: next.length > 0 ? totalFromLimits : prev.maxPinnedExams,
       };
     });
   };
@@ -159,11 +181,14 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
   const handleToggleExam = (exam: Exam) => {
     const currentIds = settings.pinnedExamIds || [];
     const isSelected = currentIds.includes(exam.id);
-    const totalFromLimits = (settings.pinnedSubjectIds || []).reduce((sum, k) => {
+    const activeSubjects = settings.pinnedSubjectIds || [];
+    const totalFromLimits = activeSubjects.reduce((sum, k) => {
       const v = settings.pinnedSubjectLimits?.[k];
       return sum + (typeof v === 'number' && v > 0 ? v : 0);
     }, 0);
-    const effectiveMax = Math.max(settings.maxPinnedExams || 0, totalFromLimits) || 4;
+    const effectiveMax = activeSubjects.length > 0 && totalFromLimits > 0
+      ? totalFromLimits
+      : Math.max(1, settings.maxPinnedExams || 4);
 
     if (isSelected) {
       const nextIds = currentIds.filter(id => id !== exam.id);
@@ -176,8 +201,8 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
         return;
       }
       // If subject restriction is enabled, check subject
-      if (settings.pinnedSubjectIds.length > 0 && exam.subjectName) {
-        if (!settings.pinnedSubjectIds.includes(exam.subjectName)) {
+      if (activeSubjects.length > 0 && exam.subjectName) {
+        if (!activeSubjects.includes(exam.subjectName)) {
           setErrorMsg(`Đề thi môn "${exam.subjectName}" không nằm trong danh sách các môn được ghim.`);
           return;
         }
@@ -219,14 +244,20 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
     setIsSaving(true);
     setErrorMsg(null);
     try {
-      const totalFromLimits = (settings.pinnedSubjectIds || []).reduce((sum, k) => {
+      const activeSubjects = settings.pinnedSubjectIds || [];
+      const cleanedLimits: Record<string, number> = {};
+      activeSubjects.forEach(k => {
         const v = settings.pinnedSubjectLimits?.[k];
-        return sum + (typeof v === 'number' && v > 0 ? v : 0);
-      }, 0);
-      const syncedMax = Math.max(settings.maxPinnedExams || 0, totalFromLimits) || 4;
+        if (typeof v === 'number' && v > 0) cleanedLimits[k] = v;
+      });
+      const totalFromLimits = Object.values(cleanedLimits).reduce((sum, v) => sum + v, 0);
+      const syncedMax = activeSubjects.length > 0 && totalFromLimits > 0
+        ? totalFromLimits
+        : Math.max(1, settings.maxPinnedExams || 4);
       const saved = await saveHomepageSettings(
         {
           ...settings,
+          pinnedSubjectLimits: cleanedLimits,
           maxPinnedExams: syncedMax,
           pinnedOrder: orderedSelectedExams.map(e => e.id)
         },
@@ -373,7 +404,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                     <button
                       key={`max-exam-${num}`}
                       type="button"
-                      onClick={() => setSettings(prev => ({ ...prev, maxPinnedExams: num }))}
+                      onClick={() => applyMaxPinnedExams(num)}
                       className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
                         settings.maxPinnedExams === num
                           ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
@@ -392,7 +423,7 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                       onChange={(e) => {
                         const val = parseInt(e.target.value, 10);
                         if (!isNaN(val) && val > 0) {
-                          setSettings(prev => ({ ...prev, maxPinnedExams: val }));
+                          applyMaxPinnedExams(val);
                         }
                       }}
                       className="w-full py-1.5 px-2 text-center text-xs font-bold bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-teal-500 focus:outline-none"
@@ -536,13 +567,14 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
                                   if (!isNaN(val) && val > 0) {
                                     setSettings(prev => {
                                       const nextLimits = { ...(prev.pinnedSubjectLimits || {}), [subjName]: val };
-                                      const totalFromLimits = Object.entries(nextLimits)
-                                        .filter(([k]) => prev.pinnedSubjectIds.includes(k))
-                                        .reduce((sum, [, v]) => sum + v, 0);
+                                      const totalFromLimits = prev.pinnedSubjectIds.reduce((sum, k) => {
+                                        const v = nextLimits[k];
+                                        return sum + (typeof v === 'number' && v > 0 ? v : 0);
+                                      }, 0);
                                       return {
                                         ...prev,
                                         pinnedSubjectLimits: nextLimits,
-                                        maxPinnedExams: Math.max(prev.maxPinnedExams, totalFromLimits)
+                                        maxPinnedExams: Math.max(1, totalFromLimits)
                                       };
                                     });
                                   }
