@@ -235,13 +235,13 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
         )}
 
         {/* Student & Exam Code Identification */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Lớp học:</label>
+        <div className="grid grid-cols-12 gap-2.5 text-xs">
+          <div className="col-span-4 sm:col-span-2 lg:col-span-1">
+            <label className="block font-semibold text-slate-600 mb-1">Lớp:</label>
             <select
               value={selectedClass}
               onChange={(e) => setSelectedClass(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+              className="w-full min-h-[40px] px-2 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
             >
               {classes.length > 0 ? (
                 classes.map((c) => (
@@ -256,13 +256,13 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
             </select>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Chọn nhanh từ danh sách lớp:</label>
+          <div className="col-span-8 sm:col-span-5 lg:col-span-3">
+            <label className="block font-semibold text-slate-600 mb-1">Chọn nhanh từ DS lớp:</label>
             <div className="relative">
               <select
                 value=""
                 onChange={(e) => handleSelectRosterStudent(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-medium"
+                className="w-full min-h-[40px] px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 font-medium"
                 disabled={classStudents.length === 0}
               >
                 <option value="">
@@ -280,30 +280,36 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
             </div>
           </div>
 
-          <div>
+          <div className="col-span-12 sm:col-span-5 lg:col-span-4">
             <label className="block font-semibold text-slate-600 mb-1">Họ và tên thí sinh:</label>
             <input
               type="text"
               value={studentNameInput}
               onChange={(e) => setStudentNameInput(e.target.value)}
-              placeholder="VD: Nguyễn Văn An"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
+              placeholder="VD: Nguyễn Thị Phương Thảo"
+              className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 bg-white font-semibold"
             />
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Số báo danh (SBD):</label>
+          <div className="col-span-7 sm:col-span-6 lg:col-span-2">
+            <label className="block font-semibold text-slate-600 mb-1">Số báo danh:</label>
             <input
               type="text"
+              inputMode="numeric"
               value={sbdInput}
               onChange={(e) => {
                 const val = e.target.value;
                 setSbdInput(val);
                 const hit = findStudentBySbd(val);
-                if (hit) setStudentNameInput(hit.fullName);
+                if (hit) {
+                  setStudentNameInput(hit.fullName);
+                  if (hit.className && classes.some((c) => c.name === hit.className)) {
+                    setSelectedClass(hit.className);
+                  }
+                }
               }}
-              placeholder="VD: 6101"
-              className={`w-full px-3 py-2 rounded-xl border font-mono font-bold ${
+              placeholder="6101"
+              className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border font-mono font-bold ${
                 sbdInput.trim() && !findStudentBySbd(sbdInput)
                   ? 'border-rose-400 bg-rose-50 text-rose-900'
                   : 'border-slate-200 bg-white'
@@ -311,21 +317,21 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
             />
             {sbdInput.trim() && !findStudentBySbd(sbdInput) && (
               <p className="text-[10px] font-bold text-rose-700 mt-1">
-                ⚠️ SBD không có trong danh sách 358 học sinh
+                ⚠️ SBD không có trong DS 358 HS
               </p>
             )}
           </div>
 
-          <div>
+          <div className="col-span-5 sm:col-span-6 lg:col-span-2">
             <label className="block font-semibold text-slate-600 mb-1">Mã đề thi:</label>
             <select
               value={examCodeInput}
               onChange={(e) => setExamCodeInput(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/60 font-mono font-bold text-indigo-900"
+              className="w-full min-h-[40px] px-2 py-2 rounded-xl border border-indigo-200 bg-indigo-50/60 font-mono font-bold text-center text-indigo-900"
             >
               {template.examCodes.map((v) => (
                 <option key={v.code} value={v.code}>
-                  Mã {v.code}
+                  {v.code}
                 </option>
               ))}
             </select>

@@ -21,7 +21,8 @@ import {
   Copy,
   GitBranch,
   ClipboardEdit,
-  QrCode
+  QrCode,
+  Cloud
 } from 'lucide-react';
 import { Exam, Question, SchoolClass } from '../../types';
 import {
@@ -51,7 +52,8 @@ import {
   getOMRSheetImage,
   getOMRTemplates,
   saveOMRGradedResult,
-  saveOMRTemplate
+  saveOMRTemplate,
+  syncAllOMRDataFromCloud
 } from '../../services/omrService';
 import { getExamQuestions } from '../../services/db';
 import { useAuth } from '../../context/AuthContext';
@@ -113,6 +115,9 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   const [editShortEdits, setEditShortEdits] = useState<Record<number, string>>({});
   const [showLibraryModal, setShowLibraryModal] = useState<boolean>(false);
   const [showSchoolSettingsModal, setShowSchoolSettingsModal] = useState<boolean>(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [cloudSyncOk, setCloudSyncOk] = useState<boolean | null>(null);
 
   // Initial Load
   useEffect(() => {
@@ -170,6 +175,55 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
   useEffect(() => {
     setActiveSubTab(initialSubTab);
   }, [initialSubTab]);
+
+  const handleSyncCloud = async (silent = false) => {
+    if (isSyncingCloud) return;
+    setIsSyncingCloud(true);
+    try {
+      const targetId = activeTemplate?.id;
+      const res = await syncAllOMRDataFromCloud(targetId);
+      setTemplates(res.templates);
+      if (targetId) {
+        const refreshedTpl = res.templates.find((t) => t.id === targetId);
+        if (refreshedTpl) setActiveTemplate(refreshedTpl);
+      }
+      setResults(res.results);
+      setCloudSyncOk(res.synced);
+      setLastSyncedAt(
+        new Date(res.syncedAt).toLocaleTimeString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      );
+      if (!silent) {
+        setStatusMessage(
+          res.synced
+            ? `Đã đồng bộ thành công ${res.templates.length} mẫu phiếu và ${res.results.length} bài đã chấm giữa điện thoại & máy tính.`
+            : 'Chưa kết nối được máy chủ đám mây — dữ liệu đang lưu an toàn trên thiết bị.'
+        );
+      }
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeTemplate?.id) return;
+    const onOnline = () => {
+      handleSyncCloud(true);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        handleSyncCloud(true);
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [activeTemplate?.id]);
 
   const handleSelectTemplate = async (tplId: string) => {
     const found = templates.find((t) => t.id === tplId);
@@ -541,99 +595,120 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>Mẫu mới</span>
             </button>
+
+            <button
+              type="button"
+              disabled={isSyncingCloud}
+              onClick={() => handleSyncCloud(false)}
+              className={`px-3 py-2 rounded-xl border font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                cloudSyncOk === false
+                  ? 'bg-amber-50 border-amber-300 text-amber-800'
+                  : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-800'
+              }`}
+              title="Đồng bộ mẫu phiếu và điểm đã chấm giữa điện thoại và máy tính"
+            >
+              <Cloud className={`w-3.5 h-3.5 ${isSyncingCloud ? 'animate-pulse' : ''}`} />
+              <span>
+                {isSyncingCloud
+                  ? 'Đang đồng bộ...'
+                  : lastSyncedAt
+                  ? `Đã đồng bộ (${lastSyncedAt})`
+                  : 'Đồng bộ đám mây'}
+              </span>
+            </button>
           </div>
         </div>
 
-        {/* Clean Segmented Sub-Tab Controls */}
-        <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 rounded-xl">
+        {/* Clean Segmented Sub-Tab Controls — Horizontal scroll on mobile */}
+        <div className="flex flex-nowrap sm:flex-wrap gap-1.5 p-1 bg-slate-100 rounded-xl overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveSubTab('scan')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'scan'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Camera className="w-4 h-4 text-emerald-400" />
+            <Camera className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>Chấm trực tiếp (Camera)</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveSubTab('batch')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'batch'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Layers className="w-4 h-4 text-violet-400" />
+            <Layers className="w-4 h-4 text-violet-400 shrink-0" />
             <span>Chấm thi hàng loạt</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveSubTab('manual')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'manual'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <ClipboardEdit className="w-4 h-4 text-amber-400" />
+            <ClipboardEdit className="w-4 h-4 text-amber-400 shrink-0" />
             <span>Chấm phiếu thường</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveSubTab('maudetrang')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'maudetrang'
                 ? 'bg-teal-700 text-white shadow-2xs'
                 : 'text-teal-800 bg-teal-50/70 hover:bg-teal-100'
             }`}
           >
-            <QrCode className="w-4 h-4 text-teal-300" />
+            <QrCode className="w-4 h-4 text-teal-300 shrink-0" />
             <span>Mẫu gốc (mau de-trang)</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveSubTab('print')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'print'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Printer className="w-4 h-4 text-sky-400" />
+            <Printer className="w-4 h-4 text-sky-400 shrink-0" />
             <span>Tạo &amp; In phiếu A4</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveSubTab('keys')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'keys'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <KeyRound className="w-4 h-4 text-amber-400" />
+            <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
             <span>Đáp án &amp; Mã đề ({activeTemplate.examCodes.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveSubTab('results')}
-            className={`min-h-[40px] flex-1 sm:flex-none px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`min-h-[40px] shrink-0 whitespace-nowrap sm:flex-none px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-colors ${
               activeSubTab === 'results'
                 ? 'bg-slate-900 text-white shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+            <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="tabular-nums">Kết quả &amp; Xuất Excel ({results.length})</span>
           </button>
         </div>
@@ -1097,8 +1172,88 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
               Chưa có bài thi OMR nào phù hợp bộ lọc. Hãy chuyển sang tab Camera để quét phiếu!
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
+            <>
+              {/* Mobile Card View (easy reading on phone without horizontal scrolling) */}
+              <div className="md:hidden space-y-2.5">
+                {filteredResults.map((r) => {
+                  const tnScore = Number(
+                    (r.part1Score + r.part2Score + (r.part3ShortScore || 0)).toFixed(2)
+                  );
+                  return (
+                    <div
+                      key={`mob-${r.id}`}
+                      className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 text-sm leading-snug">
+                            {r.studentName}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-600">
+                            <span className="font-mono font-bold text-slate-800">
+                              SBD: {r.sbd || '---'}
+                            </span>
+                            <span>·</span>
+                            <span>Lớp {r.className}</span>
+                            <span>·</span>
+                            <span className="font-mono font-bold text-indigo-700">
+                              Mã {r.examCode}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="text-base font-black text-emerald-700 leading-none">
+                            {r.totalScore}
+                            <span className="text-[11px] font-semibold text-slate-400">
+                              /{r.maxScore}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-500 mt-0.5">
+                            TN: {tnScore}đ · TL: {r.part3EssayScore}đ
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/70">
+                        {r.needsReview ? (
+                          <span className="inline-flex items-center gap-1 text-amber-800 font-bold text-[11px]">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Cần kiểm tra</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold text-[11px]">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Đã xác nhận</span>
+                          </span>
+                        )}
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleInspectRecord(r)}
+                            className="min-h-[34px] px-3 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Xem / Sửa</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteRecord(r.id)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 cursor-pointer"
+                            title="Xóa kết quả"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table View */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px]">
                     <th className="py-2.5 px-3">SBD</th>
@@ -1174,8 +1329,9 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                     </tr>
                   ))}
                 </tbody>
-              </table>
-            </div>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}

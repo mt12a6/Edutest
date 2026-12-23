@@ -232,34 +232,20 @@ export function analyzeOMRImageData(
   const resolved = resolveBestSheetGeometry(warped, config, geometry);
   const activeGeometry = resolved.geometry;
 
-  // 7. Read SBD, Mã đề, Phần I, Phần II, and Phần III Short Answer with local ring micro-alignment
-  const sbdAllBubbles = activeGeometry.sbdSection.columns.flatMap((c) => c.bubbles);
-  const sbdShift = findLocalRingShift(warped, sbdAllBubbles, 4);
-  const sbdDigits: OMRRowReading<string>[] = activeGeometry.sbdSection.columns.map((col) => {
-    const shifted = applyShiftToBubbles(col.bubbles, sbdShift.dx, sbdShift.dy);
-    const colFineX = findLocalAxisNudge(warped, shifted, 'x', 1.5);
-    return sampleAndClassifyGroup(
-      warped,
-      applyShiftToBubbles(shifted, colFineX, 0),
-      blackRef,
-      { kind: 'vertical_column' }
-    );
-  });
+  // 7. Read SBD & Mã đề with border-anchored vertical grid alignment + per-column X/Y refinement
+  const sbdDigits: OMRRowReading<string>[] = readVerticalDigitGrid(
+    warped,
+    activeGeometry.sbdSection,
+    blackRef
+  );
   const sbdValue = sbdDigits.map((r) => (r.state === 'selected' && r.value ? r.value : '?')).join('');
   const sbdNeedsReview = sbdDigits.some((r) => r.state === 'multiple' || r.state === 'ambiguous');
 
-  const codeAllBubbles = activeGeometry.examCodeSection.columns.flatMap((c) => c.bubbles);
-  const codeShift = findLocalRingShift(warped, codeAllBubbles, 4);
-  const examCodeDigits: OMRRowReading<string>[] = activeGeometry.examCodeSection.columns.map((col) => {
-    const shifted = applyShiftToBubbles(col.bubbles, codeShift.dx, codeShift.dy);
-    const colFineX = findLocalAxisNudge(warped, shifted, 'x', 1.5);
-    return sampleAndClassifyGroup(
-      warped,
-      applyShiftToBubbles(shifted, colFineX, 0),
-      blackRef,
-      { kind: 'vertical_column' }
-    );
-  });
+  const examCodeDigits: OMRRowReading<string>[] = readVerticalDigitGrid(
+    warped,
+    activeGeometry.examCodeSection,
+    blackRef
+  );
   const examCodeValue = examCodeDigits
     .map((r) => (r.state === 'selected' && r.value ? r.value : '?'))
     .join('');
@@ -1627,17 +1613,25 @@ function scoreGeometryAlignment(warped: Uint8Array, geom: OMRSheetGeometry): num
   score += sampleBanner(geom.sbdSection.boxX, geom.sbdSection.boxY, geom.sbdSection.boxW) * 0.12;
   score += sampleBanner(geom.examCodeSection.boxX, geom.examCodeSection.boxY, geom.examCodeSection.boxW) * 0.12;
 
-  // 2. Ring outline alignment across SBD first col + Part I sample bubbles
+  // 2. Ring outline alignment across SBD (top+bottom rows across first & last cols) + Mã đề + Part I samples
   const sampleBubbles: BubbleSpec<string>[] = [];
-  if (geom.sbdSection.columns[0]) {
-    sampleBubbles.push(...geom.sbdSection.columns[0].bubbles.slice(0, 5));
+  if (geom.sbdSection.columns.length > 0) {
+    const cFirst = geom.sbdSection.columns[0];
+    const cLast = geom.sbdSection.columns[geom.sbdSection.columns.length - 1];
+    sampleBubbles.push(...cFirst.bubbles.filter((_, idx) => idx % 2 === 0));
+    if (cLast !== cFirst) {
+      sampleBubbles.push(...cLast.bubbles.filter((_, idx) => idx % 2 === 1));
+    }
+  }
+  if (geom.examCodeSection.columns.length > 0) {
+    sampleBubbles.push(...geom.examCodeSection.columns[0].bubbles.filter((_, idx) => idx % 3 === 0));
   }
   const step = Math.max(1, Math.floor(geom.part1Section.rows.length / 8));
   for (let i = 0; i < geom.part1Section.rows.length; i += step) {
     sampleBubbles.push(...geom.part1Section.rows[i].bubbles);
   }
   if (sampleBubbles.length > 0) {
-    const shift = findLocalRingShift(warped, sampleBubbles, 2.5);
+    const shift = findLocalRingShift(warped, sampleBubbles, 3.5);
     score += evaluateRingContrast(warped, sampleBubbles, shift.dx, shift.dy);
   }
 
@@ -1711,7 +1705,8 @@ function evaluateRingContrast(
 function findLocalRingShift(
   warped: Uint8Array,
   bubbles: BubbleSpec<string>[],
-  maxShift = 4
+  maxShift = 4,
+  penaltyWeight = 0.35
 ): { dx: number; dy: number } {
   if (bubbles.length === 0) return { dx: 0, dy: 0 };
 
@@ -1724,7 +1719,7 @@ function findLocalRingShift(
   for (let dy = -bound; dy <= bound; dy += 2) {
     for (let dx = -bound; dx <= bound; dx += 2) {
       if (dx === 0 && dy === 0) continue;
-      const sc = evaluateRingContrast(warped, bubbles, dx, dy) - 0.35 * (dx * dx + dy * dy);
+      const sc = evaluateRingContrast(warped, bubbles, dx, dy) - penaltyWeight * (dx * dx + dy * dy);
       if (sc > bestScore) {
         bestScore = sc;
         bestDx = dx;
@@ -1739,7 +1734,7 @@ function findLocalRingShift(
   for (let dy = cDy - 1; dy <= cDy + 1; dy += 1) {
     for (let dx = cDx - 1; dx <= cDx + 1; dx += 1) {
       if (Math.abs(dx) > maxShift || Math.abs(dy) > maxShift) continue;
-      const sc = evaluateRingContrast(warped, bubbles, dx, dy) - 0.35 * (dx * dx + dy * dy);
+      const sc = evaluateRingContrast(warped, bubbles, dx, dy) - penaltyWeight * (dx * dx + dy * dy);
       if (sc > bestScore) {
         bestScore = sc;
         bestDx = dx;
@@ -1755,22 +1750,182 @@ function findLocalAxisNudge(
   warped: Uint8Array,
   bubbles: BubbleSpec<string>[],
   axis: 'x' | 'y',
-  maxNudge = 1.5
+  maxNudge = 1.5,
+  penaltyWeight = 0.8
 ): number {
   if (bubbles.length === 0) return 0;
   let bestOffset = 0;
   let bestScore = evaluateRingContrast(warped, bubbles, 0, 0);
-  for (let d = -maxNudge; d <= maxNudge + 1e-6; d += 0.75) {
+  const step = maxNudge >= 2 ? 0.5 : 0.75;
+  for (let d = -maxNudge; d <= maxNudge + 1e-6; d += step) {
     if (Math.abs(d) < 0.1) continue;
     const dx = axis === 'x' ? d : 0;
     const dy = axis === 'y' ? d : 0;
-    const sc = evaluateRingContrast(warped, bubbles, dx, dy) - 0.8 * d * d;
+    const sc = evaluateRingContrast(warped, bubbles, dx, dy) - penaltyWeight * d * d;
     if (sc > bestScore) {
       bestScore = sc;
       bestOffset = d;
     }
   }
   return bestOffset;
+}
+
+/**
+ * Anchors a vertical digit grid (SBD / Mã đề) to its printed dark top title bar & vertical edges
+ * first, then refines with wide ring-contrast search + per-column X/Y micro-nudges.
+ * Eliminates row-offset errors caused by A4 print scaling, slight curl, or filled-bubble skew.
+ */
+function findDigitGridBoxShift(
+  warped: Uint8Array,
+  section: { boxX: number; boxY: number; boxW: number; boxH: number }
+): { dx: number; dy: number } {
+  const bx = section.boxX;
+  const by = section.boxY;
+  const bw = section.boxW;
+
+  // 1. Detect top edge of the dark title banner (y ≈ boxY) by vertical brightness drop
+  let bestYOffset = 0;
+  let bestYGrad = 0;
+  const sampleXs: number[] = [];
+  for (let x = Math.round(bx + 18); x <= Math.round(bx + bw - 18); x += 8) {
+    if (x >= 2 && x < OMR_CANVAS_W - 2) sampleXs.push(x);
+  }
+  if (sampleXs.length >= 4) {
+    for (let dy = -12; dy <= 12; dy++) {
+      const yAbove = Math.round(by + dy - 3);
+      const yInside = Math.round(by + dy + 5);
+      if (yAbove < 2 || yInside >= OMR_CANVAS_H - 2) continue;
+      let diffSum = 0;
+      for (const x of sampleXs) {
+        diffSum += warped[yAbove * OMR_CANVAS_W + x] - warped[yInside * OMR_CANVAS_W + x];
+      }
+      const avgGrad = diffSum / sampleXs.length;
+      const pen = Math.abs(dy) * 1.2;
+      if (avgGrad - pen > bestYGrad) {
+        bestYGrad = avgGrad - pen;
+        bestYOffset = dy;
+      }
+    }
+  }
+  const dyBox = bestYGrad >= 28 ? bestYOffset : 0;
+
+  // 2. Detect left & right vertical edges of the dark title banner (y ≈ boxY + 6..16)
+  let bestXOffset = 0;
+  let bestXGrad = 0;
+  const bandYs = [Math.round(by + dyBox + 6), Math.round(by + dyBox + 11), Math.round(by + dyBox + 16)].filter(
+    (y) => y >= 2 && y < OMR_CANVAS_H - 2
+  );
+  if (bandYs.length > 0) {
+    for (let dx = -12; dx <= 12; dx++) {
+      const lxOut = Math.round(bx + dx - 3);
+      const lxIn = Math.round(bx + dx + 3);
+      const rxIn = Math.round(bx + bw + dx - 3);
+      const rxOut = Math.round(bx + bw + dx + 3);
+      if (lxOut < 2 || rxOut >= OMR_CANVAS_W - 2) continue;
+      let diffSum = 0;
+      for (const y of bandYs) {
+        const row = y * OMR_CANVAS_W;
+        const leftEdge = warped[row + lxOut] - warped[row + lxIn];
+        const rightEdge = warped[row + rxOut] - warped[row + rxIn];
+        diffSum += (leftEdge + rightEdge) * 0.5;
+      }
+      const avgGrad = diffSum / bandYs.length;
+      const pen = Math.abs(dx) * 1.2;
+      if (avgGrad - pen > bestXGrad) {
+        bestXGrad = avgGrad - pen;
+        bestXOffset = dx;
+      }
+    }
+  }
+  const dxBox = bestXGrad >= 28 ? bestXOffset : 0;
+
+  return { dx: dxBox, dy: dyBox };
+}
+
+/**
+ * Measures vertical pitch scale (ratio) inside a digit grid by testing small uniform vertical stretch
+ * around row 0..9 against bubble ring outlines. Handles printer "Fit to printable area" scaling!
+ */
+function findBestVerticalPitchScale(
+  warped: Uint8Array,
+  columns: Array<{ bubbles: BubbleSpec<string>[] }>,
+  baseDx: number,
+  baseDy: number
+): number {
+  if (columns.length === 0 || columns[0].bubbles.length < 10) return 1;
+  const anchorY = columns[0].bubbles[0].cy + baseDy;
+  const evalAtScale = (scaleY: number): number => {
+    const testBubbles: BubbleSpec<string>[] = [];
+    for (const col of columns) {
+      for (let i = 0; i < col.bubbles.length; i += 2) {
+        const b = col.bubbles[i];
+        testBubbles.push({
+          ...b,
+          cx: b.cx + baseDx,
+          cy: anchorY + (b.cy + baseDy - anchorY) * scaleY,
+        });
+      }
+    }
+    return evaluateRingContrast(warped, testBubbles, 0, 0) - 220 * (scaleY - 1) * (scaleY - 1);
+  };
+
+  let bestScale = 1;
+  let bestScore = evalAtScale(1);
+  for (let s = 0.94; s <= 1.061; s += 0.015) {
+    if (Math.abs(s - 1) < 0.005) continue;
+    const sc = evalAtScale(s);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestScale = s;
+    }
+  }
+  return bestScale;
+}
+
+function readVerticalDigitGrid(
+  warped: Uint8Array,
+  section: {
+    boxX: number;
+    boxY: number;
+    boxW: number;
+    boxH: number;
+    columns: Array<{ colIndex: number; boxX: number; boxY: number; bubbles: BubbleSpec<string>[] }>;
+  },
+  blackRef: number
+): OMRRowReading<string>[] {
+  if (section.columns.length === 0) return [];
+
+  // Step A: Lock onto dark title header box border
+  const boxShift = findDigitGridBoxShift(warped, section);
+  const allBubblesBoxShifted = section.columns.flatMap((c) =>
+    applyShiftToBubbles(c.bubbles, boxShift.dx, boxShift.dy)
+  );
+
+  // Step B: Wide ring-contrast refinement around box-locked position (gentle penalty so 3-7px curl snaps cleanly)
+  const ringShift = findLocalRingShift(warped, allBubblesBoxShifted, 7, 0.08);
+  const baseDx = boxShift.dx + ringShift.dx;
+  const baseDy = boxShift.dy + ringShift.dy;
+
+  // Step C: Auto-compensate minor vertical print scaling ("Fit to page" / A4 shrink)
+  const scaleY = findBestVerticalPitchScale(warped, section.columns, baseDx, baseDy);
+  const anchorY = section.columns[0].bubbles[0].cy + baseDy;
+
+  // Step D: Per-column independent X & Y fine alignment + ring-safe sampling
+  return section.columns.map((col) => {
+    const preAligned = col.bubbles.map((b) => ({
+      ...b,
+      cx: b.cx + baseDx,
+      cy: anchorY + (b.cy + baseDy - anchorY) * scaleY,
+    }));
+    const colFineX = findLocalAxisNudge(warped, preAligned, 'x', 2.5, 0.25);
+    const shiftedX = applyShiftToBubbles(preAligned, colFineX, 0);
+    const colFineY = findLocalAxisNudge(warped, shiftedX, 'y', 2.0, 0.30);
+    const finalBubbles = applyShiftToBubbles(shiftedX, 0, colFineY);
+
+    return sampleAndClassifyGroup(warped, finalBubbles, blackRef, {
+      kind: 'vertical_column',
+    });
+  });
 }
 
 function applyShiftToBubbles<T extends string>(
@@ -1886,8 +2041,12 @@ function sampleAndClassifyGroup<T extends string>(
     const darkPixelCutoff = localPaperWhite - dynamicRange * 0.30;
 
     // Keep coreR strictly inside the printed black circle border (r - 1.1) and sample
-    // symmetrically using continuous bilinear interpolation to prevent subpixel aliasing
-    const coreR = Math.max(2.2, Math.min(b.r - 1.1, b.r * 0.62));
+    // symmetrically using continuous bilinear interpolation to prevent subpixel aliasing.
+    // For vertical digit columns (smaller 7.6px SBD/Mã đề circles touching header box border), stay slightly tighter.
+    const isVertCol = _opts.kind === 'vertical_column';
+    const coreR = isVertCol
+      ? Math.max(2.0, Math.min(b.r - 1.4, b.r * 0.56))
+      : Math.max(2.2, Math.min(b.r - 1.1, b.r * 0.62));
     let sumVal = 0;
     let darkCount = 0;
     const coreVals: number[] = [];
@@ -1915,15 +2074,20 @@ function sampleAndClassifyGroup<T extends string>(
     const normMedianDarkness = Math.max(0, Math.min(1, (localPaperWhite - medianVal) / dynamicRange));
     const normP68Darkness = Math.max(0, Math.min(1, (localPaperWhite - p68Val) / dynamicRange));
     const coreDarkRatio = darkCount / coreVals.length;
-    // p52 + p68 reject thin printed interior letters (A,B,C,D,Đ,S,0..9) even in tiny P3S bubbles while boosting pencil/pen fills
+    // p52 + p68 reject thin printed interior letters (A,B,C,D,Đ,S,0..9) even in tiny P3S/SBD bubbles while boosting pencil/pen fills
     const fillScore = Math.max(
       0,
       Math.min(
         1,
-        0.30 * normMeanDarkness +
-          0.35 * normMedianDarkness +
-          0.20 * normP68Darkness +
-          0.15 * coreDarkRatio
+        isVertCol
+          ? 0.25 * normMeanDarkness +
+              0.38 * normMedianDarkness +
+              0.22 * normP68Darkness +
+              0.15 * coreDarkRatio
+          : 0.30 * normMeanDarkness +
+              0.35 * normMedianDarkness +
+              0.20 * normP68Darkness +
+              0.15 * coreDarkRatio
       )
     );
 
@@ -1944,10 +2108,12 @@ function sampleAndClassifyGroup<T extends string>(
   const minScore = sorted[sorted.length - 1].fillScore;
 
   // Estimate unfilled baseline in this specific row/column:
-  // For 10/12-bubble columns use median unfilled (~45% from top); for 4-bubble rows use 3rd-highest; for 2-bubble use lower.
+  // For 10/12-bubble columns use 60th-percentile-from-top unfilled (immune to 1-2 erased/smudged marks);
+  // for 4-bubble rows use 3rd-highest; for 2-bubble use lower.
+  const isVertCol = _opts.kind === 'vertical_column';
   const baseline =
     sorted.length >= 8
-      ? sorted[Math.floor(sorted.length * 0.50)].fillScore
+      ? sorted[Math.floor(sorted.length * 0.60)].fillScore
       : sorted.length >= 4
       ? sorted[Math.floor(sorted.length * 0.72)].fillScore
       : minScore;
@@ -1955,10 +2121,10 @@ function sampleAndClassifyGroup<T extends string>(
   const excess1 = top1.fillScore - baseline;
   const excess2 = top2 ? top2.fillScore - baseline : 0;
 
-  const MARKED_HIGH = 0.27;
-  const MARKED_LOW = 0.165;
-  const MIN_EXCESS = 0.13;
-  const MIN_GAP = 0.11;
+  const MARKED_HIGH = isVertCol ? 0.24 : 0.27;
+  const MARKED_LOW = isVertCol ? 0.145 : 0.165;
+  const MIN_EXCESS = isVertCol ? 0.11 : 0.13;
+  const MIN_GAP = isVertCol ? 0.095 : 0.11;
 
   // For 2-bubble groups (Đ/S), if BOTH are strongly filled, minScore itself is >= 0.40
   if (sorted.length <= 2 && minScore >= 0.40) {

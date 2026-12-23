@@ -13,7 +13,7 @@ import {
 import { analyzeOMRImageData, compressSheetCanvasToJpeg } from './omrVisionEngine';
 import { decodeImageBlobToUnifiedPayload } from './omrImagePreprocess';
 import { computeOMRScoreBreakdown } from './omrSheetSpec';
-import { findStudentBySbd } from '../data/students2026Roster';
+import { findStudentBySbd, STUDENTS_2026_ROSTER, RosterStudentRecord } from '../data/students2026Roster';
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -61,6 +61,57 @@ export async function decodeImageBlobToPayload(
     imageData: decoded.imageData,
     previewImage: decoded.previewImage,
   };
+}
+
+/**
+ * Given a raw scanned 4-digit SBD (may contain '?' or a wrong digit) and per-column
+ * vision readings, returns up to `limit` closest students from the official 358-student roster.
+ * Never fabricates names — strictly filters/ranks against STUDENTS_2026_ROSTER.
+ */
+export function suggestOfficialStudentsForSbd(
+  rawSbd: string,
+  sbdDigits?: Array<{ state: string; value: string | null; candidates?: string[] }>,
+  limit = 4
+): RosterStudentRecord[] {
+  const cleaned = (rawSbd || '').trim();
+  if (!cleaned && (!sbdDigits || sbdDigits.length === 0)) return [];
+
+  const pattern = (cleaned.length >= 4 ? cleaned.slice(0, 4) : cleaned.padEnd(4, '?'));
+  const digitCount = (pattern.match(/\d/g) || []).length;
+  if (digitCount < 2) return [];
+
+  const scored: Array<{ stu: RosterStudentRecord; score: number }> = [];
+  for (const stu of STUDENTS_2026_ROSTER) {
+    const code = stu.sbd;
+    if (code.length !== 4) continue;
+    let exact = 0;
+    let candHit = 0;
+    let mismatch = 0;
+    for (let i = 0; i < 4; i++) {
+      const ch = pattern[i];
+      if (ch === code[i]) {
+        exact++;
+      } else if (ch === '?') {
+        const col = sbdDigits?.[i];
+        if (col?.candidates?.includes(code[i])) {
+          candHit++;
+        }
+      } else {
+        mismatch++;
+      }
+    }
+    // Accept only exact matches on >= 3 digits, or 2 exact + candidate hits on remaining digits
+    if (mismatch === 0 && exact >= 2) {
+      scored.push({ stu, score: exact * 10 + candHit * 4 });
+    } else if (mismatch === 1 && exact === 3) {
+      const col = sbdDigits?.[pattern.split('').findIndex((c, idx) => c !== code[idx])];
+      const boost = col?.candidates?.includes(code[pattern.split('').findIndex((c, idx) => c !== code[idx])]) ? 3 : 0;
+      scored.push({ stu, score: exact * 8 + boost });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.stu.sbd.localeCompare(b.stu.sbd));
+  return scored.slice(0, limit).map((x) => x.stu);
 }
 
 export interface UnifiedOMRProcessOutput {
@@ -387,6 +438,7 @@ export async function renderAndProcessSinglePdfPage(
     graderName: string;
     rosterStudents?: PlickersStudent[];
     sourceLabel?: string;
+    generateWarpedPreview?: boolean;
   }
 ): Promise<{
   output: UnifiedOMRProcessOutput;
@@ -397,7 +449,7 @@ export async function renderAndProcessSinglePdfPage(
 
   try {
     const baseViewport = page.getViewport({ scale: 1 });
-    const targetMaxSide = 1550; // Crisp ~185 DPI A4 for fast & reliable bullseye + bubble detection
+    const targetMaxSide = context.generateWarpedPreview ? 1650 : 1550; // Crisp ~195 DPI A4
     const scale = Math.max(
       1.0,
       Math.min(3.0, targetMaxSide / Math.max(baseViewport.width, baseViewport.height))
@@ -421,7 +473,13 @@ export async function renderAndProcessSinglePdfPage(
     }).promise;
 
     const raw = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const previewImage = compressSheetCanvasToJpeg(canvas, canvas.width, canvas.height, 960, 0.72);
+    const previewImage = compressSheetCanvasToJpeg(
+      canvas,
+      canvas.width,
+      canvas.height,
+      context.generateWarpedPreview ? 1280 : 960,
+      context.generateWarpedPreview ? 0.8 : 0.72
+    );
 
     const output = processImageDataThroughUnifiedOMR(
       { data: raw.data, width: raw.width, height: raw.height },
@@ -429,6 +487,7 @@ export async function renderAndProcessSinglePdfPage(
       {
         ...context,
         hasPreviewImage: Boolean(previewImage.dataUrl),
+        generateWarpedPreview: Boolean(context.generateWarpedPreview),
       }
     );
 

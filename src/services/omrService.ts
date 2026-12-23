@@ -37,6 +37,12 @@ function writeLocalJson<T>(key: string, val: T): void {
 
 // ==================== OMR TEMPLATES ====================
 
+function pickNewerByTime<T extends { updatedAt?: string; createdAt?: string }>(a: T, b: T): T {
+  const ta = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+  const tb = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
+  return tb >= ta ? b : a;
+}
+
 export async function getOMRTemplates(): Promise<OMRTemplateConfig[]> {
   const local = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
   try {
@@ -44,7 +50,10 @@ export async function getOMRTemplates(): Promise<OMRTemplateConfig[]> {
     const remote = snap.docs.map((d) => ({ ...d.data(), id: d.id } as OMRTemplateConfig));
     const map = new Map<string, OMRTemplateConfig>();
     local.forEach((t) => map.set(t.id, t));
-    remote.forEach((t) => map.set(t.id, t));
+    remote.forEach((t) => {
+      const existing = map.get(t.id);
+      map.set(t.id, existing ? pickNewerByTime(existing, t) : t);
+    });
     const combined = Array.from(map.values()).sort(
       (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
     );
@@ -104,7 +113,10 @@ export async function getOMRResults(templateId?: string): Promise<OMRGradedRecor
 
     const map = new Map<string, OMRGradedRecord>();
     localFiltered.forEach((r) => map.set(r.id, r));
-    remote.forEach((r) => map.set(r.id, r));
+    remote.forEach((r) => {
+      const existing = map.get(r.id);
+      map.set(r.id, existing ? pickNewerByTime(existing, r) : r);
+    });
 
     const combined = Array.from(map.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -113,7 +125,10 @@ export async function getOMRResults(templateId?: string): Promise<OMRGradedRecor
     // Keep full local cache synced
     const allMap = new Map<string, OMRGradedRecord>();
     localAll.forEach((r) => allMap.set(r.id, r));
-    combined.forEach((r) => allMap.set(r.id, r));
+    combined.forEach((r) => {
+      const existing = allMap.get(r.id);
+      allMap.set(r.id, existing ? pickNewerByTime(existing, r) : r);
+    });
     writeLocalJson(
       LS_RESULTS_KEY,
       Array.from(allMap.values()).sort(
@@ -125,6 +140,93 @@ export async function getOMRResults(templateId?: string): Promise<OMRGradedRecor
   } catch (err) {
     console.warn('getOMRResults Firestore fallback to local:', err);
     return localFiltered;
+  }
+}
+
+/**
+ * Bidirectional sync helper for phone <-> desktop workflow:
+ * pushes any locally cached templates/results that are missing or newer, then pulls fresh cloud state.
+ */
+export async function syncAllOMRDataFromCloud(templateId?: string): Promise<{
+  templates: OMRTemplateConfig[];
+  results: OMRGradedRecord[];
+  synced: boolean;
+  syncedAt: string;
+}> {
+  const syncedAt = new Date().toISOString();
+  try {
+    // 1. Fetch remote templates and push any newer local templates
+    const localTemplates = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
+    const tplSnap = await getDocs(collection(db, 'omrTemplates'));
+    const remoteTplMap = new Map<string, OMRTemplateConfig>();
+    tplSnap.docs.forEach((d) => {
+      remoteTplMap.set(d.id, { ...d.data(), id: d.id } as OMRTemplateConfig);
+    });
+
+    const mergedTplMap = new Map<string, OMRTemplateConfig>(remoteTplMap);
+    for (const lt of localTemplates) {
+      const rt = remoteTplMap.get(lt.id);
+      const ltTime = new Date(lt.updatedAt || lt.createdAt || 0).getTime() || 0;
+      const rtTime = rt ? new Date(rt.updatedAt || rt.createdAt || 0).getTime() || 0 : -1;
+      if (!rt || ltTime > rtTime) {
+        mergedTplMap.set(lt.id, lt);
+        await setDoc(doc(db, 'omrTemplates', lt.id), sanitizeForFirestore(lt), { merge: true });
+      }
+    }
+    const templates = Array.from(mergedTplMap.values()).sort(
+      (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
+    );
+    writeLocalJson(LS_TEMPLATES_KEY, templates);
+
+    // 2. Fetch remote results and push any newer local results
+    const localResults = readLocalJson<OMRGradedRecord[]>(LS_RESULTS_KEY, []);
+    const colRef = collection(db, 'omrResults');
+    const q = templateId
+      ? query(colRef, where('templateId', '==', templateId))
+      : query(colRef, orderBy('createdAt', 'desc'));
+    const resSnap = await getDocs(q);
+    const remoteResMap = new Map<string, OMRGradedRecord>();
+    resSnap.docs.forEach((d) => {
+      remoteResMap.set(d.id, { ...d.data(), id: d.id } as OMRGradedRecord);
+    });
+
+    const scopedLocal = templateId
+      ? localResults.filter((r) => r.templateId === templateId)
+      : localResults;
+    const mergedResMap = new Map<string, OMRGradedRecord>(remoteResMap);
+    for (const lr of scopedLocal) {
+      const rr = remoteResMap.get(lr.id);
+      const lrTime = new Date(lr.updatedAt || lr.createdAt || 0).getTime() || 0;
+      const rrTime = rr ? new Date(rr.updatedAt || rr.createdAt || 0).getTime() || 0 : -1;
+      if (!rr || lrTime > rrTime) {
+        mergedResMap.set(lr.id, lr);
+        await setDoc(doc(db, 'omrResults', lr.id), sanitizeForFirestore(lr), { merge: true });
+      }
+    }
+    const results = Array.from(mergedResMap.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    const allMap = new Map<string, OMRGradedRecord>();
+    localResults.forEach((r) => allMap.set(r.id, r));
+    results.forEach((r) => {
+      const existing = allMap.get(r.id);
+      allMap.set(r.id, existing ? pickNewerByTime(existing, r) : r);
+    });
+    writeLocalJson(
+      LS_RESULTS_KEY,
+      Array.from(allMap.values()).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )
+    );
+
+    return { templates, results, synced: true, syncedAt };
+  } catch (err) {
+    console.warn('syncAllOMRDataFromCloud note:', err);
+    const localTemplates = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
+    const localAll = readLocalJson<OMRGradedRecord[]>(LS_RESULTS_KEY, []);
+    const results = templateId ? localAll.filter((r) => r.templateId === templateId) : localAll;
+    return { templates: localTemplates, results, synced: false, syncedAt };
   }
 }
 
@@ -316,9 +418,12 @@ async function syncOMRToExamResults(
     attemptId: record.id,
     examId: record.examId,
     studentId: record.sbd || `omr_${record.id}`,
+    studentSbd: record.sbd || undefined,
+    studentCode: record.sbd || undefined,
     studentName: record.studentName || `Thí sinh SBD ${record.sbd || '---'}`,
     studentEmail: record.sbd ? `SBD: ${record.sbd}` : 'Chấm OMR trực tiếp',
     classId: record.className || 'Khác',
+    className: record.className || 'Khác',
     score: record.totalScore,
     maxScore: record.maxScore,
     correctCount: record.correctCount,

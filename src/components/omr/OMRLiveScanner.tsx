@@ -17,6 +17,10 @@ import {
   Check,
   XCircle,
   ShieldCheck,
+  ChevronLeft,
+  ChevronRight,
+  Layers,
+  X,
 } from 'lucide-react';
 import { PlickersStudent, SchoolClass } from '../../types';
 import { findStudentBySbd } from '../../data/students2026Roster';
@@ -37,7 +41,14 @@ import {
   decodeImageBlobToUnifiedPayload,
   extractVideoFrameToUnifiedPayload,
 } from '../../utils/omrImagePreprocess';
-import { processImageDataThroughUnifiedOMR } from '../../utils/omrBatchProcessor';
+import {
+  classifySupportedFile,
+  closePdfDocumentForOMR,
+  openPdfDocumentForOMR,
+  processImageDataThroughUnifiedOMR,
+  renderAndProcessSinglePdfPage,
+  suggestOfficialStudentsForSbd,
+} from '../../utils/omrBatchProcessor';
 import {
   computeOMRScoreBreakdown,
   generateOMRSheetGeometry,
@@ -76,6 +87,27 @@ interface OMRLiveScannerProps {
   ) => Promise<void>;
 }
 
+interface ScanQueueItem {
+  id: string;
+  label: string;
+  analysis: OMRScanAnalysis;
+  image: { dataUrl: string; width: number; height: number } | null;
+  className: string;
+  sbd: string;
+  studentName: string;
+  examCode: string;
+  part1Edits: Record<number, OMROptionLetter | null>;
+  part2Edits: Record<number, Record<OMRSubKey, OMRTrueFalseValue | null>>;
+  part3ShortEdits: Record<number, string>;
+  part3EssayScore: number;
+  notes: string;
+  verificationMap: OMRVerificationMap;
+  changeLogs: OMRChangeLogEntry[];
+  saved: boolean;
+  isBlankPage: boolean;
+  needsReview: boolean;
+}
+
 export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   template,
   classes,
@@ -110,6 +142,15 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   const [showRecognitionRegions, setShowRecognitionRegions] = useState<boolean>(true);
   const [zoomLevel, setZoomLevel] = useState<OMRZoomLevel>(100);
   const [isUploadingFile, setIsUploadingFile] = useState<boolean>(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    done: number;
+    total: number;
+    label: string;
+  } | null>(null);
+  const [scanQueue, setScanQueue] = useState<ScanQueueItem[]>([]);
+  const [activeQueueIndex, setActiveQueueIndex] = useState<number>(-1);
+  const [queueFilter, setQueueFilter] = useState<'ALL' | 'unsaved' | 'needs_review' | 'saved'>('ALL');
+  const [isSavingAll, setIsSavingAll] = useState<boolean>(false);
 
   // Editable teacher-verified fields
   const [selectedClass, setSelectedClass] = useState<string>(classes[0]?.name || 'Khác');
@@ -330,10 +371,13 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     setSbdInput(analysis.sbdValue.includes('?') ? analysis.sbdValue : detectedSbd);
 
     // Auto lookup student by SBD against official 358-student roster (cross-class) & selected class
-    if (detectedSbd) {
+    if (detectedSbd && !analysis.sbdValue.includes('?')) {
       const official = findStudentBySbd(detectedSbd);
       if (official) {
         setStudentNameInput(official.fullName);
+        if (official.className && classes.some((c) => c.name === official.className)) {
+          setSelectedClass(official.className);
+        }
       } else if (classStudents.length > 0) {
         const found = classStudents.find(
           (st) =>
@@ -344,6 +388,8 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           setStudentNameInput(found.displayName);
         }
       }
+    } else {
+      setStudentNameInput('');
     }
 
     if (analysis.examCodeValue && !analysis.examCodeValue.includes('?')) {
@@ -632,36 +678,258 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     populateReviewFromAnalysis(unified.analysis, payload.previewImage);
   };
 
+  const buildQueueItemFromOutput = (
+    id: string,
+    label: string,
+    unified: ReturnType<typeof processImageDataThroughUnifiedOMR>,
+    previewImage: { dataUrl: string; width: number; height: number } | null
+  ): ScanQueueItem => {
+    const official =
+      unified.sbd && !unified.sbd.includes('?') ? findStudentBySbd(unified.sbd) : null;
+    const resolvedClass =
+      official?.className && classes.some((c) => c.name === official.className)
+        ? official.className
+        : selectedClass;
+    const resolvedName = official
+      ? official.fullName
+      : unified.studentName && unified.studentName !== 'Chưa xác định'
+      ? unified.studentName
+      : '';
+    return {
+      id,
+      label,
+      analysis: unified.analysis,
+      image: previewImage,
+      className: resolvedClass,
+      sbd: unified.sbd || unified.analysis.sbdValue || '',
+      studentName: resolvedName,
+      examCode:
+        unified.examCode ||
+        (unified.analysis.examCodeValue && !unified.analysis.examCodeValue.includes('?')
+          ? unified.analysis.examCodeValue
+          : template.examCodes[0]?.code || '101'),
+      part1Edits: unified.part1Edits,
+      part2Edits: unified.part2Edits,
+      part3ShortEdits: unified.part3ShortEdits,
+      part3EssayScore: 0,
+      notes: '',
+      verificationMap: {},
+      changeLogs: [],
+      saved: false,
+      isBlankPage: unified.isBlankPage,
+      needsReview: unified.status === 'needs_review',
+    };
+  };
+
+  const applyQueueItemToEditor = (item: ScanQueueItem) => {
+    setLockedAnalysis(item.analysis);
+    setCapturedImage(item.image);
+    setSelectedClass(item.className);
+    setSbdInput(item.sbd);
+    setStudentNameInput(item.studentName);
+    setExamCodeInput(item.examCode);
+    setPart1Edits(item.part1Edits);
+    setPart2Edits(item.part2Edits);
+    setPart3ShortEdits(item.part3ShortEdits);
+    setPart3ScoreInput(item.part3EssayScore);
+    setNotesInput(item.notes);
+    setVerificationMap(item.verificationMap);
+    setChangeLogs(item.changeLogs);
+    setResultFilter('ALL');
+    setZoomLevel(100);
+    setShowRecognitionRegions(true);
+    setSelectedTarget(null);
+    setPreviewMode(item.analysis.annotatedOverlayDataUrl ? 'overlay' : 'original');
+  };
+
+  const syncCurrentEditorToQueue = (baseQueue: ScanQueueItem[], idx: number): ScanQueueItem[] => {
+    if (idx < 0 || idx >= baseQueue.length || !lockedAnalysis) return baseQueue;
+    return baseQueue.map((it, i) =>
+      i !== idx
+        ? it
+        : {
+            ...it,
+            className: selectedClass,
+            sbd: sbdInput,
+            studentName: studentNameInput,
+            examCode: examCodeInput,
+            part1Edits,
+            part2Edits,
+            part3ShortEdits,
+            part3EssayScore: part3ScoreInput,
+            notes: notesInput,
+            verificationMap,
+            changeLogs,
+          }
+    );
+  };
+
+  const handleSelectQueueItem = (targetIdx: number) => {
+    if (targetIdx < 0 || targetIdx >= scanQueue.length) return;
+    if (targetIdx === activeQueueIndex) return;
+    const synced = syncCurrentEditorToQueue(scanQueue, activeQueueIndex);
+    setScanQueue(synced);
+    setActiveQueueIndex(targetIdx);
+    applyQueueItemToEditor(synced[targetIdx]);
+  };
+
+  const handleClearQueue = () => {
+    setScanQueue([]);
+    setActiveQueueIndex(-1);
+    setQueueFilter('ALL');
+    handleResetScan();
+  };
+
   const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
+    if (fileList.length === 0) return;
 
     setCameraError(null);
+    setSaveBanner(null);
     setIsUploadingFile(true);
     stopCamera();
 
     try {
-      const payload = await decodeImageBlobToUnifiedPayload(file, 1600);
-      const unified = processImageDataThroughUnifiedOMR(payload.imageData, template, {
-        recordId: `omr_${Date.now()}`,
-        defaultClassName: selectedClass,
-        graderName,
-        rosterStudents: classStudents,
-        hasPreviewImage: Boolean(payload.previewImage.dataUrl),
-        sourceLabel: file.name,
-        generateWarpedPreview: true,
-      });
+      // Single non-PDF image: keep ultra-fast direct single-sheet review
+      if (fileList.length === 1 && classifySupportedFile(fileList[0].name, fileList[0].type) === 'image') {
+        const file = fileList[0];
+        const payload = await decodeImageBlobToUnifiedPayload(file, 1600);
+        const unified = processImageDataThroughUnifiedOMR(payload.imageData, template, {
+          recordId: `omr_${Date.now()}`,
+          defaultClassName: selectedClass,
+          graderName,
+          rosterStudents: classStudents,
+          hasPreviewImage: Boolean(payload.previewImage.dataUrl),
+          sourceLabel: file.name,
+          generateWarpedPreview: true,
+        });
 
-      if (unified.analysis.detected) {
-        playBeep();
+        if (unified.analysis.detected) {
+          playBeep();
+        }
+        setScanQueue([]);
+        setActiveQueueIndex(-1);
+        setPreviewMode(unified.analysis.annotatedOverlayDataUrl ? 'overlay' : 'original');
+        populateReviewFromAnalysis(unified.analysis, payload.previewImage);
+        return;
       }
-      setPreviewMode(unified.analysis.annotatedOverlayDataUrl ? 'overlay' : 'original');
-      populateReviewFromAnalysis(unified.analysis, payload.previewImage);
+
+      // Multiple images and/or multi-page PDF(s): process into interactive class queue
+      const newItems: ScanQueueItem[] = [];
+      let totalTasks = 0;
+      const pdfDocs: Array<{ file: File; doc: Awaited<ReturnType<typeof openPdfDocumentForOMR>>['pdfDoc']; numPages: number }> = [];
+
+      for (const f of fileList) {
+        const kind = classifySupportedFile(f.name, f.type);
+        if (kind === 'pdf') {
+          setUploadProgress({ done: 0, total: 1, label: `Đang mở PDF "${f.name}"...` });
+          const opened = await openPdfDocumentForOMR(f);
+          pdfDocs.push({ file: f, doc: opened.pdfDoc, numPages: opened.numPages });
+          totalTasks += opened.numPages;
+        } else if (kind === 'image') {
+          totalTasks += 1;
+        }
+      }
+
+      if (totalTasks === 0) {
+        setCameraError('Không tìm thấy file ảnh (.jpg, .png, .webp) hoặc .pdf hợp lệ.');
+        return;
+      }
+
+      let doneCount = 0;
+      const pdfMap = new Map(pdfDocs.map((p) => [p.file, p]));
+
+      for (const f of fileList) {
+        const kind = classifySupportedFile(f.name, f.type);
+        if (kind === 'pdf') {
+          const entry = pdfMap.get(f);
+          if (!entry) continue;
+          try {
+            for (let pageNo = 1; pageNo <= entry.numPages; pageNo++) {
+              setUploadProgress({
+                done: doneCount,
+                total: totalTasks,
+                label: `Đang chấm trang ${pageNo}/${entry.numPages} (${f.name})...`,
+              });
+              // Yield briefly so mobile browser stays responsive
+              await new Promise((r) => setTimeout(r, 0));
+              const { output, previewImage } = await renderAndProcessSinglePdfPage(
+                entry.doc,
+                pageNo,
+                template,
+                {
+                  recordId: `omr_${Date.now()}_${doneCount}`,
+                  defaultClassName: selectedClass,
+                  graderName,
+                  rosterStudents: classStudents,
+                  sourceLabel: `${f.name} · Tr.${pageNo}`,
+                  generateWarpedPreview: true,
+                }
+              );
+              if (!output.isBlankPage) {
+                newItems.push(
+                  buildQueueItemFromOutput(
+                    `q_${Date.now()}_${doneCount}_${Math.random().toString(36).slice(2, 5)}`,
+                    `Tr.${pageNo}`,
+                    output,
+                    previewImage
+                  )
+                );
+              }
+              doneCount += 1;
+            }
+          } finally {
+            await closePdfDocumentForOMR(entry.doc);
+          }
+        } else if (kind === 'image') {
+          setUploadProgress({
+            done: doneCount,
+            total: totalTasks,
+            label: `Đang chấm ảnh ${doneCount + 1}/${totalTasks} (${f.name})...`,
+          });
+          await new Promise((r) => setTimeout(r, 0));
+          const payload = await decodeImageBlobToUnifiedPayload(f, 1600);
+          const unified = processImageDataThroughUnifiedOMR(payload.imageData, template, {
+            recordId: `omr_${Date.now()}_${doneCount}`,
+            defaultClassName: selectedClass,
+            graderName,
+            rosterStudents: classStudents,
+            hasPreviewImage: Boolean(payload.previewImage.dataUrl),
+            sourceLabel: f.name,
+            generateWarpedPreview: true,
+          });
+          newItems.push(
+            buildQueueItemFromOutput(
+              `q_${Date.now()}_${doneCount}_${Math.random().toString(36).slice(2, 5)}`,
+              f.name.replace(/\.[^/.]+$/, '').slice(0, 16),
+              unified,
+              payload.previewImage
+            )
+          );
+          doneCount += 1;
+        }
+      }
+
+      if (newItems.length === 0) {
+        setCameraError('Tất cả các trang trong file đều là trang trắng hoặc không hợp lệ.');
+        return;
+      }
+
+      playBeep();
+      setScanQueue(newItems);
+      setQueueFilter('ALL');
+      setActiveQueueIndex(0);
+      applyQueueItemToEditor(newItems[0]);
+      const reviewCnt = newItems.filter((i) => i.needsReview).length;
+      setSaveBanner(
+        `Đã quét xong ${newItems.length} bài thi (${newItems.length - reviewCnt} bài hợp lệ · ${reviewCnt} bài cần kiểm tra). Chạm từng bài để xem hoặc nhấn "Lưu tất cả bài hợp lệ".`
+      );
     } catch (err: any) {
-      setCameraError(err?.message || 'Không thể xử lý ảnh phiếu OMR.');
+      setCameraError(err?.message || 'Không thể xử lý ảnh / PDF phiếu OMR.');
     } finally {
       setIsUploadingFile(false);
+      setUploadProgress(null);
     }
   };
 
@@ -897,12 +1165,133 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       };
 
       await onSaveResult(record, capturedImage);
-      setSaveBanner(`Đã lưu bài của ${record.studentName} (${record.totalScore}/${record.maxScore}đ). Sẵn sàng quét phiếu tiếp theo!`);
-      handleResetScan();
+
+      if (scanQueue.length > 0 && activeQueueIndex >= 0) {
+        const synced = syncCurrentEditorToQueue(scanQueue, activeQueueIndex).map((it, idx) =>
+          idx === activeQueueIndex ? { ...it, saved: true, needsReview: false } : it
+        );
+        setScanQueue(synced);
+        const nextUnsavedIdx = synced.findIndex((it, idx) => !it.saved && idx > activeQueueIndex);
+        const fallbackUnsavedIdx =
+          nextUnsavedIdx >= 0 ? nextUnsavedIdx : synced.findIndex((it) => !it.saved);
+
+        if (fallbackUnsavedIdx >= 0) {
+          setSaveBanner(
+            `Đã lưu bài của ${record.studentName} (${record.totalScore}/${record.maxScore}đ). Chuyển sang bài ${fallbackUnsavedIdx + 1}/${synced.length}!`
+          );
+          setActiveQueueIndex(fallbackUnsavedIdx);
+          applyQueueItemToEditor(synced[fallbackUnsavedIdx]);
+        } else {
+          setSaveBanner(
+            `Đã lưu xong tất cả ${synced.length} bài thi! Bài cuối: ${record.studentName} (${record.totalScore}/${record.maxScore}đ).`
+          );
+        }
+      } else {
+        setSaveBanner(
+          `Đã lưu bài của ${record.studentName} (${record.totalScore}/${record.maxScore}đ). Sẵn sàng quét phiếu tiếp theo!`
+        );
+        handleResetScan();
+      }
     } catch (err: any) {
       setCameraError(err?.message || 'Lỗi khi lưu kết quả OMR.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleSaveAllValidQueueItems = async () => {
+    if (scanQueue.length === 0) return;
+    setIsSavingAll(true);
+    setCameraError(null);
+    try {
+      const synced = syncCurrentEditorToQueue(scanQueue, activeQueueIndex);
+      const targets = synced
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => !item.saved && !item.needsReview && item.analysis.detected);
+
+      if (targets.length === 0) {
+        setCameraError(
+          'Chưa có bài hợp lệ (không cần kiểm tra) nào để lưu tự động. Hãy kiểm tra và lưu từng bài cần rà soát.'
+        );
+        return;
+      }
+
+      const savedIdSet = new Set<string>();
+      for (let i = 0; i < targets.length; i++) {
+        const { item } = targets[i];
+        const eff = buildEffectiveAnswersAndStates({
+          template,
+          analysis: item.analysis,
+          locked: true,
+          part1Edits: item.part1Edits,
+          part2Edits: item.part2Edits,
+          part3ShortEdits: item.part3ShortEdits,
+          verificationMap: item.verificationMap,
+        });
+        const bd = computeOMRScoreBreakdown({
+          template,
+          examCode: item.examCode,
+          part1Answers: eff.part1Answers,
+          part2Answers: eff.part2Answers,
+          part1States: eff.part1States,
+          part2States: eff.part2States,
+          part3ShortAnswers: eff.part3ShortAnswers,
+          part3ShortReadings: eff.part3ShortReadings,
+          part3EssayScore: item.part3EssayScore,
+        });
+        const now = new Date().toISOString();
+        const record: OMRGradedRecord = {
+          id: `omr_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          templateId: template.id,
+          templateTitle: template.title,
+          examId: template.linkedExamId,
+          studentName: item.studentName.trim() || `Thí sinh SBD ${item.sbd || '---'}`,
+          sbd: item.sbd.trim(),
+          className: item.className,
+          examCode: item.examCode.trim(),
+          part1Results: bd.part1Results,
+          part2Results: bd.part2Results,
+          part3ShortResults: bd.part3ShortResults,
+          part1Score: bd.part1Score,
+          part1Max: bd.part1Max,
+          part2Score: bd.part2Score,
+          part2Max: bd.part2Max,
+          part3ShortScore: bd.part3ShortScore,
+          part3ShortMax: bd.part3ShortMax,
+          part3EssayScore: bd.part3EssayScore,
+          part3Max: bd.part3Max,
+          totalScore: bd.totalScore,
+          maxScore: bd.maxScore,
+          correctCount: bd.correctCount,
+          wrongCount: bd.wrongCount,
+          blankCount: bd.blankCount,
+          multipleCount: bd.multipleCount,
+          ambiguousCount: bd.ambiguousCount,
+          needsReview: bd.needsReview,
+          hasImage: Boolean(item.image?.dataUrl),
+          gradedBy: graderName,
+          notes: item.notes.trim() || `Quét PDF/Nhiều ảnh (${item.label})`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await onSaveResult(record, item.image);
+        savedIdSet.add(item.id);
+      }
+
+      const nextQueue = synced.map((it) =>
+        savedIdSet.has(it.id) ? { ...it, saved: true } : it
+      );
+      setScanQueue(nextQueue);
+      setSaveBanner(`Đã lưu thành công ${savedIdSet.size} bài hợp lệ lên hệ thống & đồng bộ đám mây!`);
+      const firstUnsaved = nextQueue.findIndex((it) => !it.saved);
+      if (firstUnsaved >= 0) {
+        setActiveQueueIndex(firstUnsaved);
+        applyQueueItemToEditor(nextQueue[firstUnsaved]);
+      }
+    } catch (err: any) {
+      setCameraError(err?.message || 'Lỗi khi lưu hàng loạt kết quả OMR.');
+    } finally {
+      setIsSavingAll(false);
     }
   };
 
@@ -942,15 +1331,23 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
               type="button"
               disabled={isUploadingFile}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-60 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
+              title="Chọn 1 ảnh, nhiều ảnh cùng lúc, hoặc 1 file PDF chứa tất cả bài thi của lớp"
             >
-              <Upload className="w-4 h-4 text-indigo-600" />
-              <span>{isUploadingFile ? 'Đang xử lý ảnh...' : 'Tải ảnh phiếu'}</span>
+              <Upload className="w-4 h-4 shrink-0" />
+              <span>
+                {isUploadingFile
+                  ? uploadProgress
+                    ? `Đang chấm ${uploadProgress.done}/${uploadProgress.total}...`
+                    : 'Đang xử lý...'
+                  : 'Tải ảnh / Nhiều ảnh / PDF'}
+              </span>
             </button>
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,application/pdf,.pdf"
+              multiple
               onChange={handleImageFileUpload}
               className="hidden"
             />
@@ -1026,20 +1423,200 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
         )}
 
         {saveBanner && (
-          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>{saveBanner}</span>
             </div>
             <button
               type="button"
               onClick={() => setSaveBanner(null)}
-              className="text-emerald-700 hover:text-emerald-950 font-bold cursor-pointer"
+              className="text-emerald-700 hover:text-emerald-950 font-bold cursor-pointer shrink-0"
             >
               Đóng
             </button>
           </div>
         )}
+
+        {/* Batch Processing Progress Bar (PDF / Multi-Image) */}
+        {uploadProgress && (
+          <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 font-bold text-indigo-900">
+              <span className="inline-flex items-center gap-2 truncate">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-600 shrink-0" />
+                <span className="truncate">{uploadProgress.label}</span>
+              </span>
+              <span className="tabular-nums shrink-0">
+                {uploadProgress.done}/{uploadProgress.total}
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-indigo-200/70 overflow-hidden">
+              <div
+                className="h-full bg-indigo-600 rounded-full transition-all"
+                style={{
+                  width: `${
+                    uploadProgress.total > 0
+                      ? Math.min(100, Math.round((uploadProgress.done / uploadProgress.total) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Multi-Sheet Class Queue Navigator (Mobile-First Touch Targets) */}
+        {scanQueue.length > 0 && (() => {
+          const savedCnt = scanQueue.filter((i) => i.saved).length;
+          const validUnsavedCnt = scanQueue.filter(
+            (i) => !i.saved && !i.needsReview && i.analysis.detected
+          ).length;
+          const reviewCnt = scanQueue.filter((i) => !i.saved && i.needsReview).length;
+          const filteredQueue = scanQueue
+            .map((item, idx) => ({ item, idx }))
+            .filter(({ item }) => {
+              if (queueFilter === 'unsaved') return !item.saved;
+              if (queueFilter === 'needs_review') return item.needsReview && !item.saved;
+              if (queueFilter === 'saved') return item.saved;
+              return true;
+            });
+
+          return (
+            <div className="p-3 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-extrabold text-slate-900">
+                  <Layers className="w-4 h-4 text-indigo-600" />
+                  <span>
+                    Danh sách quét ({scanQueue.length} bài)
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
+                    · Đã lưu {savedCnt}
+                  </span>
+                  {reviewCnt > 0 && (
+                    <span className="text-[11px] font-semibold text-amber-700 tabular-nums">
+                      · Cần KT {reviewCnt}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {validUnsavedCnt > 0 && (
+                    <button
+                      type="button"
+                      disabled={isSavingAll}
+                      onClick={handleSaveAllValidQueueItems}
+                      className="min-h-[34px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>
+                        {isSavingAll ? 'Đang lưu...' : `Lưu tất cả hợp lệ (${validUnsavedCnt})`}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearQueue}
+                    className="min-h-[34px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                    title="Đóng danh sách quét hàng loạt"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Đóng</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Prev / Position / Next row */}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={activeQueueIndex <= 0}
+                  onClick={() => handleSelectQueueItem(activeQueueIndex - 1)}
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>Trước</span>
+                </button>
+                <div className="text-center min-w-0">
+                  <span className="font-extrabold text-slate-900 tabular-nums">
+                    Bài {activeQueueIndex + 1} / {scanQueue.length}
+                  </span>
+                  {scanQueue[activeQueueIndex] && (
+                    <span className="block text-[11px] text-slate-500 truncate">
+                      {scanQueue[activeQueueIndex].label}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={activeQueueIndex >= scanQueue.length - 1}
+                  onClick={() => handleSelectQueueItem(activeQueueIndex + 1)}
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Tiếp</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Quick filter chips */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {([
+                  { id: 'ALL', label: `Tất cả (${scanQueue.length})` },
+                  { id: 'unsaved', label: `Chưa lưu (${scanQueue.length - savedCnt})` },
+                  { id: 'needs_review', label: `Cần KT (${reviewCnt})` },
+                  { id: 'saved', label: `Đã lưu (${savedCnt})` },
+                ] as const).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setQueueFilter(chip.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                      queueFilter === chip.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Horizontal scrollable sheet strip */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                {filteredQueue.map(({ item, idx }) => {
+                  const isActive = idx === activeQueueIndex;
+                  const cls = item.saved
+                    ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                    : item.needsReview
+                    ? 'bg-amber-50 border-amber-400 text-amber-900'
+                    : 'bg-white border-slate-200 text-slate-800';
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectQueueItem(idx)}
+                      className={`shrink-0 px-2.5 py-1.5 rounded-xl border text-left transition-all cursor-pointer min-w-[88px] max-w-[140px] ${cls} ${
+                        isActive ? 'ring-2 ring-indigo-600 shadow-xs' : 'hover:border-slate-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-bold tabular-nums">
+                        <span>#{idx + 1}</span>
+                        <span>
+                          {item.saved ? 'Đã lưu' : item.needsReview ? 'KT' : 'OK'}
+                        </span>
+                      </div>
+                      <div className="font-mono font-bold text-[11px] truncate">
+                        {item.sbd || '---'}
+                      </div>
+                      <div className="text-[10px] truncate opacity-80">
+                        {item.studentName || item.label}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Left Scanned Sheet Viewer (Interactive 5-Color Overlay + Zoom + Scroll) vs Live Camera Viewfinder */}
         {lockedAnalysis && capturedImage?.dataUrl ? (
@@ -1154,7 +1731,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       </div>
 
       {/* Right Zone: Live / Locked Result Verification & Edit Panel */}
-      <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-5 space-y-4 shadow-xs">
+      <div className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-3.5 sm:p-5 space-y-4 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
           <div>
             <h3 className="text-base font-bold text-slate-900">
@@ -1321,93 +1898,148 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
           />
         )}
 
-        {/* Student Metadata Inputs */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Lớp</label>
-            <select
-              value={selectedClass}
-              onChange={(e) => setSelectedClass(e.target.value)}
-              className="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-semibold bg-white"
-            >
-              {classes.map((c) => (
-                <option key={c.id} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-              <option value="Khác">Khác</option>
-            </select>
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">
-              SBD {activeAnalysis?.sbdNeedsReview ? '(Cần KT)' : ''}
-            </label>
-            <input
-              type="text"
-              value={lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setSbdInput(val);
-                const hit = findStudentBySbd(val);
-                if (hit) setStudentNameInput(hit.fullName);
-              }}
-              placeholder="6101"
-              className={`w-full px-2.5 py-2 rounded-xl border font-mono font-bold ${
-                activeAnalysis?.sbdNeedsReview
-                  ? 'border-amber-400 bg-amber-50'
-                  : (lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).trim() &&
-                    !(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).includes('?') &&
-                    !findStudentBySbd(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput)
-                  ? 'border-rose-400 bg-rose-50 text-rose-900'
-                  : 'border-slate-200'
-              }`}
-            />
-            {(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).trim() &&
-              !(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).includes('?') &&
-              !findStudentBySbd(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput) && (
-                <p className="text-[10px] font-bold text-rose-700 mt-1">
-                  ⚠️ SBD không có trong DS 358 HS
+        {/* Student Metadata Inputs — Compact Mã đề, WIDE Họ tên học sinh, Mobile-Friendly */}
+        {(() => {
+          const currentSbdVal = lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput;
+          const currentSbdTrim = currentSbdVal.trim();
+          const hasUnknownChar = currentSbdTrim.includes('?');
+          const exactOfficial =
+            currentSbdTrim && !hasUnknownChar ? findStudentBySbd(currentSbdTrim) : null;
+          const showNotInRoster = Boolean(
+            currentSbdTrim && !hasUnknownChar && !exactOfficial
+          );
+          const sbdSuggestions =
+            currentSbdTrim && !exactOfficial
+              ? suggestOfficialStudentsForSbd(currentSbdTrim, activeAnalysis?.sbdDigits, 4)
+              : [];
+
+          return (
+            <div className="space-y-2">
+              <div className="grid grid-cols-12 gap-2 text-xs">
+                {/* Lớp: compact */}
+                <div className="col-span-4 sm:col-span-2">
+                  <label className="block font-semibold text-slate-600 mb-1">Lớp</label>
+                  <select
+                    value={selectedClass}
+                    onChange={(e) => setSelectedClass(e.target.value)}
+                    className="w-full min-h-[40px] px-2 py-2 rounded-xl border border-slate-200 font-semibold bg-white"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                    <option value="Khác">Khác</option>
+                  </select>
+                </div>
+
+                {/* SBD: compact-medium */}
+                <div className="col-span-4 sm:col-span-3">
+                  <label className="block font-semibold text-slate-600 mb-1 truncate">
+                    SBD {activeAnalysis?.sbdNeedsReview ? '(KT)' : ''}
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={currentSbdVal}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSbdInput(val);
+                      const hit = findStudentBySbd(val);
+                      if (hit) {
+                        setStudentNameInput(hit.fullName);
+                        if (hit.className && classes.some((c) => c.name === hit.className)) {
+                          setSelectedClass(hit.className);
+                        }
+                      }
+                    }}
+                    placeholder="6101"
+                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border font-mono font-bold text-center sm:text-left ${
+                      activeAnalysis?.sbdNeedsReview || hasUnknownChar
+                        ? 'border-amber-400 bg-amber-50'
+                        : showNotInRoster
+                        ? 'border-rose-400 bg-rose-50 text-rose-900'
+                        : exactOfficial
+                        ? 'border-emerald-400 bg-emerald-50/40'
+                        : 'border-slate-200'
+                    }`}
+                  />
+                </div>
+
+                {/* Mã đề: compact fit for 3 digits */}
+                <div className="col-span-4 sm:col-span-2">
+                  <label className="block font-semibold text-slate-600 mb-1 truncate">
+                    Mã đề {activeAnalysis?.examCodeNeedsReview ? '(KT)' : ''}
+                  </label>
+                  <select
+                    value={
+                      lockedAnalysis
+                        ? examCodeInput
+                        : activeAnalysis?.examCodeValue && !activeAnalysis.examCodeValue.includes('?')
+                        ? activeAnalysis.examCodeValue
+                        : examCodeInput
+                    }
+                    onChange={(e) => setExamCodeInput(e.target.value)}
+                    className={`w-full min-h-[40px] px-2 py-2 rounded-xl border font-mono font-bold text-center bg-white ${
+                      !breakdown.matchedVariant ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
+                    }`}
+                  >
+                    {template.examCodes.map((v) => (
+                      <option key={v.code} value={v.code}>
+                        {v.code}
+                      </option>
+                    ))}
+                    {!breakdown.matchedVariant && examCodeInput && (
+                      <option value={examCodeInput}>{examCodeInput}</option>
+                    )}
+                  </select>
+                </div>
+
+                {/* Họ tên học sinh: FULL WIDTH on mobile, WIDE 5-col on desktop */}
+                <div className="col-span-12 sm:col-span-5">
+                  <label className="block font-semibold text-slate-600 mb-1">
+                    Họ tên học sinh
+                  </label>
+                  <input
+                    type="text"
+                    value={studentNameInput}
+                    onChange={(e) => setStudentNameInput(e.target.value)}
+                    placeholder="Tự khớp theo SBD hoặc nhập họ tên..."
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 font-semibold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {showNotInRoster && (
+                <p className="text-[11px] font-bold text-rose-700">
+                  ⚠️ SBD "{currentSbdTrim}" không có trong danh sách 358 học sinh chính thức.
                 </p>
               )}
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">
-              Mã đề {activeAnalysis?.examCodeNeedsReview ? '(Cần KT)' : ''}
-            </label>
-            <select
-              value={
-                lockedAnalysis
-                  ? examCodeInput
-                  : activeAnalysis?.examCodeValue && !activeAnalysis.examCodeValue.includes('?')
-                  ? activeAnalysis.examCodeValue
-                  : examCodeInput
-              }
-              onChange={(e) => setExamCodeInput(e.target.value)}
-              className={`w-full px-2.5 py-2 rounded-xl border font-mono font-bold bg-white ${
-                !breakdown.matchedVariant ? 'border-rose-400 bg-rose-50' : 'border-slate-200'
-              }`}
-            >
-              {template.examCodes.map((v) => (
-                <option key={v.code} value={v.code}>
-                  {v.code}
-                </option>
-              ))}
-              {!breakdown.matchedVariant && examCodeInput && (
-                <option value={examCodeInput}>{examCodeInput} (Chưa có ĐA)</option>
+
+              {sbdSuggestions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 rounded-xl bg-amber-50/80 border border-amber-200 text-[11px]">
+                  <span className="font-bold text-amber-900">Gợi ý SBD gần đúng (chạm chọn):</span>
+                  {sbdSuggestions.map((stu) => (
+                    <button
+                      key={stu.sbd}
+                      type="button"
+                      onClick={() => {
+                        setSbdInput(stu.sbd);
+                        setStudentNameInput(stu.fullName);
+                        if (stu.className && classes.some((c) => c.name === stu.className)) {
+                          setSelectedClass(stu.className);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 font-bold text-slate-800 cursor-pointer"
+                    >
+                      <span className="font-mono text-indigo-700">{stu.sbd}</span> · {stu.fullName} ({stu.className})
+                    </button>
+                  ))}
+                </div>
               )}
-            </select>
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-600 mb-1">Họ tên học sinh</label>
-            <input
-              type="text"
-              value={studentNameInput}
-              onChange={(e) => setStudentNameInput(e.target.value)}
-              placeholder="Nhập hoặc tự khớp SBD"
-              className="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-semibold"
-            />
-          </div>
-        </div>
+            </div>
+          );
+        })()}
 
         {!breakdown.matchedVariant && (
           <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">

@@ -2048,67 +2048,71 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                   }}
                 />
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Lớp</label>
-                    <select
-                      value={inspectingItem.className}
-                      onChange={(e) => updateInspectingItemFields({ className: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-semibold bg-white"
-                    >
-                      {classes.map((c) => (
-                        <option key={c.id} value={c.name}>
-                          {c.name}
-                        </option>
-                      ))}
-                      <option value="Khác">Khác</option>
-                    </select>
-                  </div>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-12 gap-2">
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">Lớp</label>
+                      <select
+                        value={inspectingItem.className}
+                        onChange={(e) => updateInspectingItemFields({ className: e.target.value })}
+                        className="w-full min-h-[40px] px-2 py-2 rounded-xl border border-slate-200 font-semibold bg-white"
+                      >
+                        {classes.map((c) => (
+                          <option key={c.id} value={c.name}>
+                            {c.name}
+                          </option>
+                        ))}
+                        <option value="Khác">Khác</option>
+                      </select>
+                    </div>
 
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Số báo danh</label>
-                    <input
-                      type="text"
-                      value={inspectingItem.sbd}
-                      onChange={(e) => updateInspectingItemFields({ sbd: e.target.value })}
-                      className={`w-full px-2.5 py-2 rounded-xl border font-mono font-bold ${
-                        inspectingItem.sbd.trim() && !inspectingItem.sbd.includes('?') && !findStudentBySbd(inspectingItem.sbd)
-                          ? 'border-rose-400 bg-rose-50 text-rose-900'
-                          : 'border-slate-200'
-                      }`}
-                    />
-                    {inspectingItem.sbd.trim() && !inspectingItem.sbd.includes('?') && !findStudentBySbd(inspectingItem.sbd) && (
-                      <p className="text-[10px] font-bold text-rose-700 mt-1">
-                        ⚠️ SBD không có trong danh sách 358 học sinh
-                      </p>
-                    )}
-                  </div>
+                    <div className="col-span-4 sm:col-span-3">
+                      <label className="block font-semibold text-slate-600 mb-1 truncate">SBD</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={inspectingItem.sbd}
+                        onChange={(e) => updateInspectingItemFields({ sbd: e.target.value })}
+                        className={`w-full min-h-[40px] px-2.5 py-2 rounded-xl border font-mono font-bold text-center sm:text-left ${
+                          inspectingItem.sbd.trim() && !inspectingItem.sbd.includes('?') && !findStudentBySbd(inspectingItem.sbd)
+                            ? 'border-rose-400 bg-rose-50 text-rose-900'
+                            : 'border-slate-200'
+                        }`}
+                      />
+                    </div>
 
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Mã đề</label>
-                    <select
-                      value={inspectingItem.examCode}
-                      onChange={(e) => updateInspectingItemFields({ examCode: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono font-bold bg-white"
-                    >
-                      <option value="">-- Chọn mã đề --</option>
-                      {template.examCodes.map((v) => (
-                        <option key={v.code} value={v.code}>
-                          {v.code}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                    <div className="col-span-4 sm:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1 truncate">Mã đề</label>
+                      <select
+                        value={inspectingItem.examCode}
+                        onChange={(e) => updateInspectingItemFields({ examCode: e.target.value })}
+                        className="w-full min-h-[40px] px-2 py-2 rounded-xl border border-slate-200 font-mono font-bold text-center bg-white"
+                      >
+                        <option value="">--</option>
+                        {template.examCodes.map((v) => (
+                          <option key={v.code} value={v.code}>
+                            {v.code}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                  <div>
-                    <label className="block font-semibold text-slate-600 mb-1">Họ tên học sinh</label>
-                    <input
-                      type="text"
-                      value={inspectingItem.studentName}
-                      onChange={(e) => updateInspectingItemFields({ studentName: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-semibold"
-                    />
+                    <div className="col-span-12 sm:col-span-5">
+                      <label className="block font-semibold text-slate-600 mb-1">Họ tên học sinh</label>
+                      <input
+                        type="text"
+                        value={inspectingItem.studentName}
+                        onChange={(e) => updateInspectingItemFields({ studentName: e.target.value })}
+                        placeholder="Tự khớp SBD hoặc nhập họ tên..."
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-slate-200 font-semibold text-slate-900"
+                      />
+                    </div>
                   </div>
+                  {inspectingItem.sbd.trim() && !inspectingItem.sbd.includes('?') && !findStudentBySbd(inspectingItem.sbd) && (
+                    <p className="text-[11px] font-bold text-rose-700">
+                      ⚠️ SBD "{inspectingItem.sbd.trim()}" không có trong danh sách 358 học sinh
+                    </p>
+                  )}
                 </div>
 
                 {/* Part I Override Grid — EXACT column layout matching the printed sheet! */}

@@ -1502,82 +1502,85 @@ export const MauDeTrangOMRStudio: React.FC<MauDeTrangOMRStudioProps> = ({
               {activePair && activeEdit && activeCalc && (
                 <div className="xl:col-span-8 bg-white border border-slate-200 rounded-2xl p-4 space-y-4 shadow-2xs">
                   {/* Top student metadata + AI OCR button */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                    <label className="space-y-1">
-                      <span className="font-semibold text-slate-600">Họ và tên</span>
-                      <input
-                        value={activeEdit.studentName}
-                        onChange={(e) =>
-                          setEditsByPair((prev) => ({
-                            ...prev,
-                            [activePair.pairId]: { ...activeEdit, studentName: e.target.value },
-                          }))
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold"
-                        placeholder="Nhập họ tên..."
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-semibold text-slate-600">Lớp</span>
-                      <input
-                        value={activeEdit.className}
-                        onChange={(e) =>
-                          setEditsByPair((prev) => ({
-                            ...prev,
-                            [activePair.pairId]: { ...activeEdit, className: e.target.value },
-                          }))
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold"
-                      />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-semibold text-slate-600">SBD</span>
-                      <input
-                        value={activeEdit.sbd}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const hit = findStudentBySbd(val);
-                          setEditsByPair((prev) => ({
-                            ...prev,
-                            [activePair.pairId]: {
-                              ...activeEdit,
-                              sbd: val,
-                              ...(hit ? { studentName: hit.fullName, className: hit.className } : {}),
-                            },
-                          }));
-                        }}
-                        className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold ${
-                          activeEdit.sbd.trim() && !findStudentBySbd(activeEdit.sbd)
-                            ? 'border-rose-400 bg-rose-50 text-rose-900'
-                            : 'border-slate-200'
-                        }`}
-                        placeholder="6101..9327"
-                      />
-                      {activeEdit.sbd.trim() && !findStudentBySbd(activeEdit.sbd) && (
-                        <span className="block text-[10px] font-bold text-rose-700">
-                          ⚠️ SBD không có trong danh sách 358 học sinh
-                        </span>
-                      )}
-                    </label>
-                    <label className="space-y-1">
-                      <span className="font-semibold text-slate-600">Mã đề</span>
-                      <select
-                        value={activeEdit.examCode}
-                        onChange={(e) =>
-                          setEditsByPair((prev) => ({
-                            ...prev,
-                            [activePair.pairId]: { ...activeEdit, examCode: e.target.value },
-                          }))
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-bold bg-white"
-                      >
-                        {template.examCodes.map((v) => (
-                          <option key={v.code} value={v.code}>
-                            {v.code}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                  <div className="space-y-1.5 text-xs">
+                    <div className="grid grid-cols-12 gap-2">
+                      <label className="col-span-12 sm:col-span-5 space-y-1">
+                        <span className="font-semibold text-slate-600">Họ và tên</span>
+                        <input
+                          value={activeEdit.studentName}
+                          onChange={(e) =>
+                            setEditsByPair((prev) => ({
+                              ...prev,
+                              [activePair.pairId]: { ...activeEdit, studentName: e.target.value },
+                            }))
+                          }
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-slate-200 font-semibold"
+                          placeholder="Nhập họ tên..."
+                        />
+                      </label>
+                      <label className="col-span-4 sm:col-span-2 space-y-1">
+                        <span className="font-semibold text-slate-600">Lớp</span>
+                        <input
+                          value={activeEdit.className}
+                          onChange={(e) =>
+                            setEditsByPair((prev) => ({
+                              ...prev,
+                              [activePair.pairId]: { ...activeEdit, className: e.target.value },
+                            }))
+                          }
+                          className="w-full min-h-[38px] px-2 py-1.5 rounded-lg border border-slate-200 font-semibold text-center"
+                        />
+                      </label>
+                      <label className="col-span-4 sm:col-span-3 space-y-1">
+                        <span className="font-semibold text-slate-600">SBD</span>
+                        <input
+                          inputMode="numeric"
+                          value={activeEdit.sbd}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const hit = findStudentBySbd(val);
+                            setEditsByPair((prev) => ({
+                              ...prev,
+                              [activePair.pairId]: {
+                                ...activeEdit,
+                                sbd: val,
+                                ...(hit ? { studentName: hit.fullName, className: hit.className } : {}),
+                              },
+                            }));
+                          }}
+                          className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border font-mono font-bold text-center sm:text-left ${
+                            activeEdit.sbd.trim() && !findStudentBySbd(activeEdit.sbd)
+                              ? 'border-rose-400 bg-rose-50 text-rose-900'
+                              : 'border-slate-200'
+                          }`}
+                          placeholder="6101..9327"
+                        />
+                      </label>
+                      <label className="col-span-4 sm:col-span-2 space-y-1">
+                        <span className="font-semibold text-slate-600">Mã đề</span>
+                        <select
+                          value={activeEdit.examCode}
+                          onChange={(e) =>
+                            setEditsByPair((prev) => ({
+                              ...prev,
+                              [activePair.pairId]: { ...activeEdit, examCode: e.target.value },
+                            }))
+                          }
+                          className="w-full min-h-[38px] px-2 py-1.5 rounded-lg border border-slate-200 font-mono font-bold text-center bg-white"
+                        >
+                          {template.examCodes.map((v) => (
+                            <option key={v.code} value={v.code}>
+                              {v.code}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    {activeEdit.sbd.trim() && !findStudentBySbd(activeEdit.sbd) && (
+                      <span className="block text-[11px] font-bold text-rose-700">
+                        ⚠️ SBD "{activeEdit.sbd.trim()}" không có trong danh sách 358 học sinh
+                      </span>
+                    )}
                   </div>
 
                   {/* Warnings / Review Reasons */}
