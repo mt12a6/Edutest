@@ -716,7 +716,7 @@ export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({
                           <td className="p-2">{subMap['c'] ? 'ĐÚNG' : 'SAI'}</td>
                           <td className="p-2">{subMap['d'] ? 'ĐÚNG' : 'SAI'}</td>
                           <td className="p-2 text-[11px] text-slate-600 font-normal">
-                            1 ý: 0.1đ • 2 ý: 0.25đ • 3 ý: 0.5đ • 4 ý: 1.0đ
+                            Mỗi ý đúng: 0.25đ (1 ý: 0.25đ • 2 ý: 0.50đ • 3 ý: 0.75đ • 4 ý: 1.00đ)
                           </td>
                         </tr>
                       );

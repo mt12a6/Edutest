@@ -34,8 +34,12 @@ import {
   logSystemAction,
   bulkDeleteUsers,
   bulkUpdateUserClass,
-  bulkToggleUserStatus
+  bulkToggleUserStatus,
+  syncOfficial358Students,
+  getRosterSyncMeta,
+  type StudentRosterSyncResult
 } from '../../services/db';
+import { OFFICIAL_CLASS_LIST, OFFICIAL_STUDENT_COUNT } from '../../data/students2026Roster';
 import { useAuth } from '../../context/AuthContext';
 import { BulkUserUploadModal } from './BulkUserUploadModal';
 
@@ -53,8 +57,11 @@ export const UserManager: React.FC = () => {
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState<boolean>(false);
   const [showBulkClassModal, setShowBulkClassModal] = useState<boolean>(false);
-  const [bulkClassInput, setBulkClassInput] = useState<string>('10A1');
+  const [bulkClassInput, setBulkClassInput] = useState<string>('6A');
   const [isBulkBusy, setIsBulkBusy] = useState<boolean>(false);
+  const [isSyncingRoster, setIsSyncingRoster] = useState<boolean>(false);
+  const [rosterSyncResult, setRosterSyncResult] = useState<StudentRosterSyncResult | null>(() => getRosterSyncMeta());
+  const [showSyncConfirm, setShowSyncConfirm] = useState<boolean>(false);
 
   // Modals state
   const [showAddEditModal, setShowAddEditModal] = useState<boolean>(false);
@@ -215,10 +222,33 @@ export const UserManager: React.FC = () => {
     }
   };
 
+  const handleSyncOfficial358Roster = async () => {
+    setShowSyncConfirm(false);
+    setIsSyncingRoster(true);
+    try {
+      const res = await syncOfficial358Students({ force: true });
+      setRosterSyncResult(res);
+      showSuccessMsg(
+        `Đã xóa ${res.deletedFirestoreOldStudents + res.deletedLocalOldStudents > 0 ? `${Math.max(res.deletedFirestoreOldStudents, res.deletedLocalOldStudents)} HS cũ` : 'HS cũ'} và đồng bộ chính xác ${res.createdStudents} học sinh (0 trùng SBD). Đã bảo toàn ${res.preservedStaffCount} tài khoản Admin/GV.`
+      );
+      await fetchUsers();
+    } catch (err: any) {
+      showErrorMsg('Lỗi khi đồng bộ danh sách 358 HS: ' + (err?.message || 'Không xác định'));
+    } finally {
+      setIsSyncingRoster(false);
+    }
+  };
+
   const filteredUsers = users.filter(u => {
-    const matchesSearch = (u.displayName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          (u.username || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          (u.email || '').toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch = !q ||
+                          (u.displayName || '').toLowerCase().includes(q) ||
+                          (u.username || '').toLowerCase().includes(q) ||
+                          (u.email || '').toLowerCase().includes(q) ||
+                          (u.sbd || '').toLowerCase().includes(q) ||
+                          (u.studentCode || '').toLowerCase().includes(q) ||
+                          (u.className || '').toLowerCase().includes(q) ||
+                          (u.plickersLabel || '').toLowerCase().includes(q);
     const matchesRole = roleFilter === 'all' || u.role === roleFilter;
     return matchesSearch && matchesRole;
   });
@@ -326,6 +356,16 @@ export const UserManager: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setShowSyncConfirm(true)}
+            disabled={isSyncingRoster}
+            className="text-xs font-bold px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
+            title="Xóa toàn bộ tài khoản học sinh cũ và đồng bộ lại 358 học sinh chuẩn 2026-2027 (giữ nguyên Admin/GV/Đề thi)"
+          >
+            <Users className="w-4 h-4" />
+            <span>{isSyncingRoster ? 'Đang đồng bộ 358 HS...' : `Đồng bộ ${OFFICIAL_STUDENT_COUNT} HS (2026-2027)`}</span>
+          </button>
+
+          <button
             onClick={fetchUsers}
             className="text-xs font-semibold px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-colors cursor-pointer"
           >
@@ -333,6 +373,57 @@ export const UserManager: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {showSyncConfirm && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-950 space-y-2.5 animate-in fade-in">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">Xác nhận reset danh sách học sinh sang 358 HS chính thức (2026-2027)?</p>
+              <p className="text-amber-800">
+                Thao tác này sẽ <strong>xóa toàn bộ tài khoản học sinh cũ</strong>, tạo mới đúng <strong>358 học sinh</strong> (SBD 6101–9327, 11 lớp 6A–9C) và đồng bộ sang Plickers &amp; OMR. <strong>Tất cả Admin, Giáo viên, Đề thi và Cấu hình đều được giữ nguyên.</strong>
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 justify-end">
+            <button
+              type="button"
+              onClick={() => setShowSyncConfirm(false)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncOfficial358Roster}
+              className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+            >
+              Đồng bộ ngay 358 HS
+            </button>
+          </div>
+        </div>
+      )}
+
+      {rosterSyncResult && (
+        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-[11px] text-slate-700 flex flex-col gap-1.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="font-bold text-slate-900 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+              Nguồn chuẩn 2026-2027: {rosterSyncResult.verification.totalStudents} học sinh · {rosterSyncResult.verification.uniqueSbdCount} SBD duy nhất · {rosterSyncResult.verification.duplicateSbds.length} trùng lặp
+            </span>
+            <span className={`font-semibold px-2 py-0.5 rounded-md ${rosterSyncResult.firestoreSynced ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+              {rosterSyncResult.firestoreSynced ? 'Đã đồng bộ Firestore' : 'Đã đồng bộ cục bộ'}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {OFFICIAL_CLASS_LIST.map((cls) => (
+              <span key={cls.id} className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono text-[10px]">
+                {cls.name}: <strong>{rosterSyncResult.verification.classCounts[cls.name] ?? 0}</strong>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {actionSuccess && (
         <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs flex items-center gap-2 animate-in fade-in">
@@ -355,7 +446,7 @@ export const UserManager: React.FC = () => {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Tìm theo tên, username, email..."
+              placeholder="Tìm theo SBD, tên, mã HS, lớp, email..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 bg-white"
@@ -502,10 +593,17 @@ export const UserManager: React.FC = () => {
                             </div>
                           )}
                           <div>
-                            <span className="block font-bold">{u.displayName || 'Người dùng'}</span>
+                            <span className="block font-bold" title={u.plickersLabel || u.displayName}>
+                              {u.displayName || 'Người dùng'}
+                              {u.sbd && (
+                                <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  SBD {u.sbd}
+                                </span>
+                              )}
+                            </span>
                             {u.password && (
                               <span className="text-[10px] text-slate-400 font-mono">
-                                Pass: •••••• ({u.password})
+                                Pass: •••••• ({u.password}){u.studentCode ? ` · Mã HS: ${u.studentCode}` : ''}
                               </span>
                             )}
                           </div>
@@ -518,10 +616,11 @@ export const UserManager: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-slate-600">
                         <span className="font-mono font-semibold text-slate-900 block">{u.username || u.id}</span>
-                        <span className="text-[11px] text-slate-400">{u.email}</span>
+                        <span className="text-[11px] text-slate-400">{u.plickersLabel || u.email}</span>
                       </td>
                       <td className="py-3 px-4 text-slate-700 font-semibold">
                         {u.className || u.classIds?.[0] || '--'}
+                        {u.stt ? <span className="block text-[10px] font-normal text-slate-400">STT {u.stt}</span> : null}
                       </td>
                       <td className="py-3 px-4">
                         {u.role === 'admin' && (

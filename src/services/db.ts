@@ -42,6 +42,36 @@ import {
 } from '../utils/grading';
 import { performanceTracker } from '../utils/performanceMetrics';
 import { slugifyVietnamese, ensureUniqueSlug } from '../utils/slugUtils';
+import {
+  OFFICIAL_ROSTER_VERSION,
+  OFFICIAL_SCHOOL_YEAR,
+  OFFICIAL_CLASS_LIST,
+  STUDENTS_2026_ROSTER,
+  STUDENT_BY_SBD,
+  findStudentBySbd,
+  getOfficialStudentsByClass,
+  getOfficialStudentUserId,
+  rosterToUserProfile,
+  buildRosterVerificationReport,
+  type RosterVerificationReport
+} from '../data/students2026Roster';
+
+const STORAGE_ROSTER_SYNC_KEY = 'edutest_students_roster_sync_version';
+const STORAGE_ROSTER_SYNC_META_KEY = 'edutest_students_roster_sync_meta';
+
+export interface StudentRosterSyncResult {
+  version: string;
+  deletedLocalOldStudents: number;
+  deletedFirestoreOldStudents: number;
+  createdStudents: number;
+  preservedStaffCount: number;
+  updatedClassesCount: number;
+  syncedPlickersStudentsCount: number;
+  firestoreSynced: boolean;
+  firestoreError?: string;
+  verification: RosterVerificationReport;
+  syncedAt: string;
+}
 
 // Utility to recursively strip undefined keys so Firebase never throws Unsupported field value: undefined
 export function sanitizeForFirestore<T extends Record<string, any>>(obj: T): T {
@@ -403,18 +433,6 @@ export function getDefaultUsers(): UserProfile[] {
       role: 'teacher',
       status: 'active',
       createdAt: '2024-09-01T08:00:00.000Z'
-    },
-    {
-      id: 'u_hocsinh',
-      username: 'hocsinh',
-      email: 'hocsinh@edutest.edu.vn',
-      password: '123456',
-      displayName: 'Nguyễn Văn An',
-      role: 'student',
-      status: 'active',
-      className: '10A1',
-      classIds: ['10A1'],
-      createdAt: '2024-09-01T08:00:00.000Z'
     }
   ];
 }
@@ -451,14 +469,280 @@ export function removeDeletedUserId(id: string) {
   }
 }
 
+export function getRosterSyncMeta(): StudentRosterSyncResult | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_ROSTER_SYNC_META_KEY);
+    return raw ? (JSON.parse(raw) as StudentRosterSyncResult) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isOfficialRosterSyncedLocally(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_ROSTER_SYNC_KEY) === OFFICIAL_ROSTER_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Xây dựng mảng PlickersStudent chuẩn từ danh sách 358 học sinh cho 1 lớp.
+ */
+function buildOfficialPlickersStudentsForClass(className: string, nowIso: string): PlickersStudent[] {
+  return getOfficialStudentsByClass(className).map((s) => ({
+    id: getOfficialStudentUserId(s.sbd),
+    studentCode: s.sbd,
+    sbd: s.sbd,
+    grade: s.grade,
+    stt: s.stt,
+    plickersLabel: s.plickersLabel,
+    displayName: s.fullName,
+    classId: s.className,
+    className: s.className,
+    cardId: s.stt,
+    status: 'active',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }));
+}
+
+/**
+ * Xóa toàn bộ tài khoản học sinh cũ (role === 'student'), bảo toàn tuyệt đối Admin/Giáo viên/Đề thi/Cấu hình,
+ * và tạo lại chính xác 358 tài khoản học sinh + 11 lớp học + danh sách Plickers theo SBD 4 chữ số.
+ * Không gọi bất kỳ API AI nào.
+ */
+export async function syncOfficial358Students(options?: {
+  force?: boolean;
+  skipFirestore?: boolean;
+}): Promise<StudentRosterSyncResult> {
+  const force = Boolean(options?.force);
+  const skipFirestore = Boolean(options?.skipFirestore);
+  const nowIso = new Date().toISOString();
+  const verification = buildRosterVerificationReport();
+
+  if (!force && isOfficialRosterSyncedLocally()) {
+    const cached = getRosterSyncMeta();
+    if (cached) return cached;
+  }
+
+  const officialUserIds = new Set(STUDENTS_2026_ROSTER.map((s) => getOfficialStudentUserId(s.sbd)));
+  const officialProfiles = STUDENTS_2026_ROSTER.map((s) => rosterToUserProfile(s, nowIso));
+
+  // 1. Clean deleted IDs so none of the 358 official student IDs are blocked
+  try {
+    const deleted = getDeletedUserIds().filter((id) => !officialUserIds.has(id));
+    localStorage.setItem(STORAGE_DELETED_USERS_KEY, JSON.stringify(deleted));
+  } catch (e) {
+    console.warn('Clear deleted IDs note:', e);
+  }
+
+  // 2. Wipe old student accounts in localStorage, strictly preserving Admin & Teacher accounts
+  const currentLocal = getLocalUsers();
+  const preservedStaff = currentLocal.filter((u) => u.role !== 'student');
+  const deletedLocalOldStudents = currentLocal.length - preservedStaff.length;
+
+  // Ensure default admin/teacher accounts exist if local cache had none
+  const staffMap = new Map<string, UserProfile>();
+  for (const def of getDefaultUsers()) {
+    if (def.role !== 'student') staffMap.set(def.id, def);
+  }
+  for (const s of preservedStaff) {
+    staffMap.set(s.id, s);
+  }
+  const finalStaffList = Array.from(staffMap.values());
+  saveLocalUsers([...finalStaffList, ...officialProfiles]);
+  try {
+    localStorage.setItem('edutest_users_initialized', 'true');
+  } catch {}
+
+  // Clear cached credential session ONLY if it belongs to a removed old student
+  try {
+    const sessionRaw = localStorage.getItem('edutest_active_user_session');
+    if (sessionRaw) {
+      const sessUser = JSON.parse(sessionRaw) as UserProfile;
+      if (sessUser.role === 'student' && (!sessUser.sbd || !STUDENT_BY_SBD[sessUser.sbd])) {
+        localStorage.removeItem('edutest_active_user_session');
+        localStorage.removeItem('edutest_session_token');
+      }
+    }
+  } catch {}
+
+  // 3. Upsert the 11 official classes (6A..9C) with exact student counts, keeping any custom classes intact if desired
+  const existingClasses = getLocalClasses();
+  const officialClassMap = new Map<string, SchoolClass>();
+  for (const c of OFFICIAL_CLASS_LIST) {
+    officialClassMap.set(c.id, {
+      id: c.id,
+      name: c.name,
+      grade: c.grade,
+      schoolYear: OFFICIAL_SCHOOL_YEAR,
+      studentCount: c.studentCount,
+      description: `Khối ${c.grade} - Trường TH và THCS Nguyễn Văn Trỗi`,
+      createdAt: nowIso,
+    });
+  }
+  // Remove old dummy default classes, keep custom non-conflicting classes only if force is false?
+  // Wait: keep official 11 classes first so dropdowns show exact 6A..9C
+  const mergedClasses = Array.from(officialClassMap.values());
+  for (const oldCls of existingClasses) {
+    const isOldDummy = ['c_1a', 'c_2a', 'c_3a', 'c_4a', 'c_5a', 'c_6a', 'c_6a2', 'c_7a', 'c_8a', 'c_9a', 'c_10a1', 'c_10a2', 'c_11b1', 'c_12a3'].includes(oldCls.id);
+    if (!officialClassMap.has(oldCls.id) && !officialClassMap.has(oldCls.name) && !isOldDummy) {
+      mergedClasses.push(oldCls);
+    }
+  }
+  saveLocalClasses(mergedClasses);
+  // Clear any deleted class IDs that conflict with 6A..9C
+  try {
+    const delCls = getDeletedClassIds().filter((id) => !officialClassMap.has(id));
+    localStorage.setItem(STORAGE_DELETED_CLASSES_KEY, JSON.stringify(delCls));
+  } catch {}
+  invalidateMetadataCache();
+
+  // 4. Sync local Plickers rosters for all 11 official classes (NO fake students!)
+  let syncedPlickersStudentsCount = 0;
+  for (const cls of OFFICIAL_CLASS_LIST) {
+    const plickersList = buildOfficialPlickersStudentsForClass(cls.name, nowIso);
+    saveLocalPlickersStudents(cls.name, plickersList);
+    syncedPlickersStudentsCount += plickersList.length;
+  }
+
+  // 5. Sync Firestore (chunked writeBatch <= 400 ops per batch)
+  let deletedFirestoreOldStudents = 0;
+  let firestoreSynced = false;
+  let firestoreError: string | undefined;
+
+  if (!skipFirestore) {
+    try {
+      // 5a. Fetch existing users and delete ONLY role === 'student' docs
+      const usersSnap = await getDocs(collection(db, 'users'));
+      const oldStudentDocRefs: ReturnType<typeof doc>[] = [];
+      usersSnap.forEach((d) => {
+        const data = d.data() as Partial<UserProfile>;
+        if (data.role === 'student' && !officialUserIds.has(d.id)) {
+          oldStudentDocRefs.push(doc(db, 'users', d.id));
+        }
+      });
+
+      const BATCH_LIMIT = 400;
+      for (let i = 0; i < oldStudentDocRefs.length; i += BATCH_LIMIT) {
+        const chunk = oldStudentDocRefs.slice(i, i + BATCH_LIMIT);
+        const b = writeBatch(db);
+        chunk.forEach((ref) => b.delete(ref));
+        await b.commit();
+        deletedFirestoreOldStudents += chunk.length;
+      }
+
+      // 5b. Write all 358 official student profiles
+      for (let i = 0; i < officialProfiles.length; i += BATCH_LIMIT) {
+        const chunk = officialProfiles.slice(i, i + BATCH_LIMIT);
+        const b = writeBatch(db);
+        chunk.forEach((profile) => {
+          b.set(doc(db, 'users', profile.id), sanitizeForFirestore(profile), { merge: true });
+        });
+        await b.commit();
+      }
+
+      // 5c. Write the 11 official classes
+      const classBatch = writeBatch(db);
+      for (const c of officialClassMap.values()) {
+        classBatch.set(doc(db, 'classes', c.id), sanitizeForFirestore(c), { merge: true });
+      }
+      await classBatch.commit();
+
+      // 5d. Clean old Firestore Plickers `students` docs and write 358 official students
+      try {
+        const oldStuSnap = await getDocs(collection(db, 'students'));
+        const toDeleteRefs: ReturnType<typeof doc>[] = [];
+        oldStuSnap.forEach((d) => {
+          if (!officialUserIds.has(d.id)) {
+            toDeleteRefs.push(doc(db, 'students', d.id));
+          }
+        });
+        for (let i = 0; i < toDeleteRefs.length; i += BATCH_LIMIT) {
+          const b = writeBatch(db);
+          toDeleteRefs.slice(i, i + BATCH_LIMIT).forEach((ref) => b.delete(ref));
+          await b.commit();
+        }
+
+        const allOfficialPlickers = OFFICIAL_CLASS_LIST.flatMap((cls) =>
+          buildOfficialPlickersStudentsForClass(cls.name, nowIso)
+        );
+        for (let i = 0; i < allOfficialPlickers.length; i += BATCH_LIMIT) {
+          const b = writeBatch(db);
+          allOfficialPlickers.slice(i, i + BATCH_LIMIT).forEach((ps) => {
+            b.set(doc(db, 'students', ps.id), sanitizeForFirestore(ps), { merge: true });
+          });
+          await b.commit();
+        }
+      } catch (stuErr) {
+        console.warn('Plickers students collection sync note:', stuErr);
+      }
+
+      // 5e. Record sync meta
+      await setDoc(
+        doc(db, 'siteSettings', 'studentRosterMeta'),
+        sanitizeForFirestore({
+          version: OFFICIAL_ROSTER_VERSION,
+          totalStudents: verification.totalStudents,
+          uniqueSbdCount: verification.uniqueSbdCount,
+          classCounts: verification.classCounts,
+          deletedOldStudents: deletedFirestoreOldStudents,
+          syncedAt: nowIso,
+        }),
+        { merge: true }
+      );
+
+      firestoreSynced = true;
+    } catch (err: any) {
+      firestoreError = err?.message || 'Không thể đồng bộ trực tiếp lên Firestore (đã lưu sẵn dữ liệu chuẩn cục bộ).';
+      console.warn('syncOfficial358Students Firestore note:', err);
+    }
+  }
+
+  const result: StudentRosterSyncResult = {
+    version: OFFICIAL_ROSTER_VERSION,
+    deletedLocalOldStudents,
+    deletedFirestoreOldStudents,
+    createdStudents: officialProfiles.length,
+    preservedStaffCount: finalStaffList.length,
+    updatedClassesCount: officialClassMap.size,
+    syncedPlickersStudentsCount,
+    firestoreSynced,
+    firestoreError,
+    verification,
+    syncedAt: nowIso,
+  };
+
+  try {
+    localStorage.setItem(STORAGE_ROSTER_SYNC_KEY, OFFICIAL_ROSTER_VERSION);
+    localStorage.setItem(STORAGE_ROSTER_SYNC_META_KEY, JSON.stringify(result));
+  } catch {}
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('edutest:students_updated', { detail: { version: OFFICIAL_ROSTER_VERSION } }));
+  }
+
+  return result;
+}
+
 export async function getAllUsers(): Promise<UserProfile[]> {
   const collectionPath = 'users';
   const deletedIds = getDeletedUserIds();
   let localList = getLocalUsers().filter(u => !deletedIds.includes(u.id));
-  
-  // Seed default users ONLY once if local list is genuinely empty
+
+  // Ensure official 358-student roster is synced locally once
+  if (!isOfficialRosterSyncedLocally()) {
+    await syncOfficial358Students({ skipFirestore: false });
+    localList = getLocalUsers().filter(u => !deletedIds.includes(u.id));
+  }
+
+  // Seed default admin/teacher users ONLY once if local list is genuinely empty
   if (localList.length === 0 && !localStorage.getItem('edutest_users_initialized')) {
-    localList = getDefaultUsers().filter(u => !deletedIds.includes(u.id));
+    localList = [
+      ...getDefaultUsers().filter(u => !deletedIds.includes(u.id)),
+      ...STUDENTS_2026_ROSTER.map(s => rosterToUserProfile(s)),
+    ];
     saveLocalUsers(localList);
     localStorage.setItem('edutest_users_initialized', 'true');
   }
@@ -469,14 +753,21 @@ export async function getAllUsers(): Promise<UserProfile[]> {
     const firestoreUsers = snap.docs
       .map(d => ({ ...d.data(), id: d.id } as UserProfile))
       .filter(u => !deletedIds.includes(u.id));
-    
-    // Merge firestore and local users by ID without resurrecting deleted users
+
+    const officialUserIds = new Set(STUDENTS_2026_ROSTER.map(s => getOfficialStudentUserId(s.sbd)));
+    // Merge firestore and local users by ID without resurrecting deleted users or stale pre-2026 demo students
     const mergedMap = new Map<string, UserProfile>();
     localList.forEach(u => {
-      if (!deletedIds.includes(u.id)) mergedMap.set(u.id, u);
+      if (!deletedIds.includes(u.id)) {
+        if (u.role === 'student' && !officialUserIds.has(u.id) && !u.sbd) return;
+        mergedMap.set(u.id, u);
+      }
     });
     firestoreUsers.forEach(u => {
-      if (!deletedIds.includes(u.id)) mergedMap.set(u.id, u);
+      if (!deletedIds.includes(u.id)) {
+        if (u.role === 'student' && !officialUserIds.has(u.id) && !u.sbd) return;
+        mergedMap.set(u.id, u);
+      }
     });
 
     const combined = Array.from(mergedMap.values());
@@ -688,22 +979,69 @@ export async function bulkToggleUserStatus(userIds: string[], status: 'active' |
 }
 
 export async function loginWithUsernamePassword(identifier: string, password: string): Promise<UserProfile | null> {
-  const clean = identifier.trim().toLowerCase();
+  const cleanRaw = identifier.trim();
+  const clean = cleanRaw.toLowerCase();
   const inputPass = password.trim();
+  const isFourDigitSbd = /^\d{4}$/.test(cleanRaw);
 
-  // 1. Query Firestore first for real-time cross-device sync (machine A to machine B)
+  // 0. Fast-path O(1) Firestore lookup for 4-digit student SBD (single doc read instead of full collection scan!)
+  if (isFourDigitSbd) {
+    const officialStudent = findStudentBySbd(cleanRaw);
+    const officialDocId = getOfficialStudentUserId(cleanRaw);
+
+    try {
+      const snap = await getDoc(doc(db, 'users', officialDocId));
+      if (snap.exists()) {
+        const data = snap.data() as UserProfile;
+        if (data.status === 'disabled') return null;
+        const uPass = data.password ? data.password.trim() : cleanRaw;
+        if (uPass === inputPass) {
+          const matchedUser = { ...data, id: snap.id, password: uPass };
+          const currentLocal = getLocalUsers();
+          saveLocalUsers([...currentLocal.filter(x => x.id !== snap.id), matchedUser]);
+          return matchedUser;
+        }
+        // Admin explicitly changed password in Firestore -> reject wrong password
+        return null;
+      }
+    } catch (err) {
+      console.warn('Firestore SBD direct lookup note, checking local/static roster:', err);
+    }
+
+    // Check local cache for any custom password / status override
+    const localHit = getLocalUsers().find(
+      u => u.id === officialDocId || u.sbd === cleanRaw || (u.username && u.username.trim() === cleanRaw)
+    );
+    if (localHit) {
+      if (localHit.status === 'disabled') return null;
+      const uPass = localHit.password ? localHit.password.trim() : cleanRaw;
+      if (uPass === inputPass) return localHit;
+      return null;
+    }
+
+    // Instant Single-Source-of-Truth fallback for the 358 official students (works offline too!)
+    if (officialStudent && inputPass === officialStudent.password) {
+      return rosterToUserProfile(officialStudent);
+    }
+
+    // Reject unknown 4-digit SBDs (unless matched by admin/teacher below)
+    return null;
+  }
+
+  // 1. Query Firestore first for Admin / Teacher accounts (real-time cross-device sync)
   try {
     const snap = await getDocs(collection(db, 'users'));
     for (const d of snap.docs) {
       const data = d.data() as UserProfile;
       const matchIdentifier = (data.username && data.username.trim().toLowerCase() === clean) ||
                               (data.email && data.email.trim().toLowerCase() === clean) ||
+                              (data.sbd && data.sbd.trim().toLowerCase() === clean) ||
                               (d.id.toLowerCase() === clean);
       if (matchIdentifier) {
+        if (data.status === 'disabled') return null;
         const uPass = data.password ? data.password.trim() : '123456';
         if (uPass === inputPass || (!data.password && inputPass === '123456')) {
           const matchedUser = { ...data, id: d.id, password: uPass };
-          // Cache to local list so future lookups are instantaneous
           const currentLocal = getLocalUsers();
           saveLocalUsers([...currentLocal.filter(x => x.id !== d.id), matchedUser]);
           return matchedUser;
@@ -713,7 +1051,7 @@ export async function loginWithUsernamePassword(identifier: string, password: st
   } catch (err) {
     console.warn('Firestore live user check note, checking local cache:', err);
   }
-  
+
   // 2. Check local users fallback (in case offline or local cache)
   let localList = getLocalUsers();
   if (localList.length === 0) {
@@ -724,8 +1062,10 @@ export async function loginWithUsernamePassword(identifier: string, password: st
   for (const u of localList) {
     const matchId = (u.username && u.username.trim().toLowerCase() === clean) ||
                     (u.email && u.email.trim().toLowerCase() === clean) ||
+                    (u.sbd && u.sbd.trim().toLowerCase() === clean) ||
                     (u.id.toLowerCase() === clean);
     if (matchId) {
+      if (u.status === 'disabled') return null;
       const uPass = (u.password ? u.password.trim() : '123456');
       if (uPass === inputPass || (!u.password && inputPass === '123456')) {
         return u;
@@ -733,9 +1073,9 @@ export async function loginWithUsernamePassword(identifier: string, password: st
     }
   }
 
-  // 3. Check default hardcoded accounts as safe fallback
+  // 3. Check default hardcoded Admin/Teacher accounts as safe fallback
   for (const def of getDefaultUsers()) {
-    const matchDef = (def.username && def.username.trim().toLowerCase() === clean) || 
+    const matchDef = (def.username && def.username.trim().toLowerCase() === clean) ||
                      (def.email && def.email.trim().toLowerCase() === clean) ||
                      (def.id.toLowerCase() === clean);
     if (matchDef && (def.password === inputPass || (!def.password && inputPass === '123456'))) {
@@ -1795,6 +2135,9 @@ export async function submitExamAttempt(
   const breakdown = calculateExamSubmissionBreakdown(exam, questions, answers);
   const nowStr = new Date().toISOString();
 
+  const resolvedSbd = student.sbd || (student.username && /^\d{4}$/.test(student.username) ? student.username : undefined);
+  const resolvedClass = student.className || student.classIds?.[0] || '6A';
+
   const result: ExamResult = {
     id: attemptId,
     attemptId,
@@ -1802,7 +2145,10 @@ export async function submitExamAttempt(
     studentId: student.id,
     studentName: student.displayName,
     studentEmail: student.email,
-    classId: student.classIds?.[0] || '10A1',
+    studentSbd: resolvedSbd,
+    studentCode: student.studentCode || resolvedSbd,
+    classId: resolvedClass,
+    className: resolvedClass,
     score: breakdown.scaledScore,
     maxScore: exam.maxScore || 10,
     correctCount: breakdown.correctCount,
@@ -1846,7 +2192,10 @@ export async function submitExamAttempt(
           studentId: student.id,
           studentEmail: student.email,
           studentName: student.displayName,
-          classId: student.classIds?.[0] || '10A1',
+          studentSbd: resolvedSbd,
+          studentCode: student.studentCode || resolvedSbd,
+          classId: resolvedClass,
+          className: resolvedClass,
           status: 'submitted',
           submittedAt: nowStr,
           answers,
@@ -1871,7 +2220,10 @@ export async function submitExamAttempt(
         studentId: student.id,
         studentEmail: student.email,
         studentName: student.displayName,
-        classId: student.classIds?.[0] || '10A1',
+        studentSbd: resolvedSbd,
+        studentCode: student.studentCode || resolvedSbd,
+        classId: resolvedClass,
+        className: resolvedClass,
         status: 'submitted',
         submittedAt: nowStr,
         answers,
@@ -1896,7 +2248,10 @@ export async function submitExamAttempt(
       studentId: student.id,
       studentName: student.displayName,
       studentEmail: student.email,
-      classId: student.classIds?.[0] || '10A1',
+      studentSbd: resolvedSbd,
+      studentCode: student.studentCode || resolvedSbd,
+      classId: resolvedClass,
+      className: resolvedClass,
       status: 'submitted',
       submittedAt: nowStr,
       answers,
@@ -2467,24 +2822,16 @@ export async function getSystemLogs(maxCount = 50): Promise<SystemLog[]> {
 // ==================== DEFAULT INITIAL SEEDING ====================
 
 export function getDefaultClasses(): SchoolClass[] {
-  return [
-    // Tiểu học
-    { id: 'c_1a', name: '1A1', grade: '1', schoolYear: '2024 - 2025', studentCount: 32, description: 'Khối 1 - Tiểu học', createdAt: new Date().toISOString() },
-    { id: 'c_2a', name: '2A1', grade: '2', schoolYear: '2024 - 2025', studentCount: 33, description: 'Khối 2 - Tiểu học', createdAt: new Date().toISOString() },
-    { id: 'c_3a', name: '3A1', grade: '3', schoolYear: '2024 - 2025', studentCount: 30, description: 'Khối 3 - Tiểu học', createdAt: new Date().toISOString() },
-    { id: 'c_4a', name: '4A1', grade: '4', schoolYear: '2024 - 2025', studentCount: 35, description: 'Khối 4 - Tiểu học', createdAt: new Date().toISOString() },
-    { id: 'c_5a', name: '5A1', grade: '5', schoolYear: '2024 - 2025', studentCount: 34, description: 'Khối 5 - Tiểu học', createdAt: new Date().toISOString() },
-    // THCS
-    { id: 'c_6a2', name: '6A2', grade: '6', schoolYear: '2024 - 2025', studentCount: 38, description: 'Khối 6 - THCS', createdAt: new Date().toISOString() },
-    { id: 'c_7a', name: '7A1', grade: '7', schoolYear: '2024 - 2025', studentCount: 36, description: 'Khối 7 - THCS', createdAt: new Date().toISOString() },
-    { id: 'c_8a', name: '8A1', grade: '8', schoolYear: '2024 - 2025', studentCount: 35, description: 'Khối 8 - THCS', createdAt: new Date().toISOString() },
-    { id: 'c_9a', name: '9A1', grade: '9', schoolYear: '2024 - 2025', studentCount: 40, description: 'Khối 9 - Ôn thi vào 10', createdAt: new Date().toISOString() },
-    // THPT
-    { id: 'c_10a1', name: '10A1', grade: '10', schoolYear: '2024 - 2025', studentCount: 35, description: 'Lớp chuyên Tự nhiên', createdAt: new Date().toISOString() },
-    { id: 'c_10a2', name: '10A2', grade: '10', schoolYear: '2024 - 2025', studentCount: 36, description: 'Lớp cơ bản', createdAt: new Date().toISOString() },
-    { id: 'c_11b1', name: '11B1', grade: '11', schoolYear: '2024 - 2025', studentCount: 34, description: 'Lớp chuyên Toán - Tin', createdAt: new Date().toISOString() },
-    { id: 'c_12a3', name: '12A3', grade: '12', schoolYear: '2024 - 2025', studentCount: 38, description: 'Lớp luyện thi Tốt nghiệp THPT', createdAt: new Date().toISOString() }
-  ];
+  const nowIso = new Date().toISOString();
+  return OFFICIAL_CLASS_LIST.map((c) => ({
+    id: c.id,
+    name: c.name,
+    grade: c.grade,
+    schoolYear: OFFICIAL_SCHOOL_YEAR,
+    studentCount: c.studentCount,
+    description: `Khối ${c.grade} - Trường TH và THCS Nguyễn Văn Trỗi`,
+    createdAt: nowIso,
+  }));
 }
 
 export function getDefaultSubjects(): Subject[] {
@@ -2509,6 +2856,14 @@ export const GEOMETRY_TRIANGLE_IMAGE = `data:image/svg+xml;utf8,<svg xmlns="http
 export const PARABOLA_GRAPH_IMAGE = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="360" height="200" viewBox="0 0 360 200"><rect width="100%" height="100%" fill="%23f8fafc" rx="12"/><line x1="30" y1="140" x2="330" y2="140" stroke="%2364748b" stroke-width="1.5"/><line x1="120" y1="180" x2="120" y2="20" stroke="%2364748b" stroke-width="1.5"/><path d="M 50 20 Q 180 260 310 20" fill="none" stroke="%232563eb" stroke-width="3"/><circle cx="180" cy="165" r="4" fill="%23dc2626"/><text x="190" y="175" font-family="sans-serif" font-size="11" font-weight="bold" fill="%23dc2626">Đỉnh I(2; -1)</text><text x="335" y="145" font-family="sans-serif" font-size="12" fill="%23334155">x</text><text x="110" y="20" font-family="sans-serif" font-size="12" fill="%23334155">y</text><text x="210" y="50" font-family="sans-serif" font-size="12" font-weight="bold" fill="%231e40af">y = x² - 4x + 3</text></svg>`;
 
 export async function checkAndSeedInitialData(): Promise<void> {
+  // Always ensure the official 358-student roster migration runs once per browser/version
+  // (independently of legacy edutest_initial_seeded_done flag)
+  if (typeof window !== 'undefined' && !isOfficialRosterSyncedLocally()) {
+    syncOfficial358Students().catch((err) => {
+      console.warn('Auto sync 358 students note:', err);
+    });
+  }
+
   // FAST-PATH: If initial seeding was already completed on this browser session, return immediately in 0ms!
   // This eliminates 40+ sequential network writes to Firestore on page refresh.
   if (typeof window !== 'undefined' && localStorage.getItem('edutest_initial_seeded_done') === 'true') {
@@ -4735,62 +5090,62 @@ export async function completePlickersSessionAndCalculateResults(
 
 // ==================== PLICKERS CLASSROOM STUDENT & CARD ASSIGNMENT SERVICES ====================
 
-export function getLocalPlickersStudents(classId: string, minCount: number = 45): PlickersStudent[] {
+export function getLocalPlickersStudents(classId: string, _minCount: number = 0): PlickersStudent[] {
+  const officialForClass = getOfficialStudentsByClass(classId);
+  const nowIso = new Date().toISOString();
+
+  // Official class (6A..9C): ALWAYS use Single Source of Truth (no fake students ever!)
+  if (officialForClass.length > 0) {
+    try {
+      const raw = localStorage.getItem(`${STORAGE_PLICKERS_STUDENTS_KEY}_${classId}`);
+      if (raw) {
+        const parsed: PlickersStudent[] = JSON.parse(raw);
+        const bySbd = new Map<string, PlickersStudent>();
+        parsed.forEach((p) => {
+          const key = p.sbd || p.studentCode;
+          if (key) bySbd.set(key, p);
+        });
+        const merged = officialForClass.map((s) => {
+          const existing = bySbd.get(s.sbd);
+          return {
+            id: getOfficialStudentUserId(s.sbd),
+            studentCode: s.sbd,
+            sbd: s.sbd,
+            grade: s.grade,
+            stt: s.stt,
+            plickersLabel: s.plickersLabel,
+            displayName: s.fullName,
+            classId: s.className,
+            className: s.className,
+            cardId: existing?.cardId || s.stt,
+            seatLabel: existing?.seatLabel,
+            seatRow: existing?.seatRow,
+            seatCol: existing?.seatCol,
+            qrToken: existing?.qrToken,
+            status: existing?.status || 'active',
+            createdAt: existing?.createdAt || nowIso,
+            updatedAt: nowIso,
+          } as PlickersStudent;
+        });
+        saveLocalPlickersStudents(classId, merged);
+        return merged;
+      }
+    } catch {}
+
+    const officialList = buildOfficialPlickersStudentsForClass(classId, nowIso);
+    saveLocalPlickersStudents(classId, officialList);
+    return officialList;
+  }
+
+  // Custom non-official class: return stored list only (never fabricate fake students)
   try {
     const raw = localStorage.getItem(`${STORAGE_PLICKERS_STUDENTS_KEY}_${classId}`);
     if (raw) {
       const parsed: PlickersStudent[] = JSON.parse(raw);
-      if (parsed.length >= minCount) return parsed;
-      // If cached roster has fewer than requested (e.g. 35 instead of 45), fill the remaining
-      const existingCodes = new Set(parsed.map(s => s.cardId));
-      const lastNames = ['Nguyễn', 'Trần', 'Lê', 'Phạm', 'Hoàng', 'Vũ', 'Phan', 'Đỗ', 'Bùi', 'Đặng'];
-      const middleNames = ['Văn', 'Thị', 'Đình', 'Thanh', 'Hữu', 'Ngọc', 'Quang', 'Minh', 'Đức', 'Phương'];
-      const firstNames = ['An', 'Bình', 'Cường', 'Dũng', 'Đạt', 'Giang', 'Hà', 'Hải', 'Huy', 'Khoa', 'Linh', 'Long', 'Mai', 'Nam', 'Nhi', 'Phong', 'Quân', 'Sơn', 'Tâm', 'Thảo', 'Trang', 'Tuấn', 'Tùng', 'Vy', 'Yến'];
-      for (let i = 1; i <= minCount; i++) {
-        if (!existingCodes.has(i)) {
-          const ln = lastNames[(i * 3) % lastNames.length];
-          const mn = middleNames[(i * 7) % middleNames.length];
-          const fn = firstNames[(i * 11) % firstNames.length];
-          parsed.push({
-            id: `std_${classId}_${i}`,
-            studentCode: `HS${String(i).padStart(2, '0')}`,
-            displayName: `${ln} ${mn} ${fn}`,
-            classId,
-            cardId: i,
-            status: 'active',
-            createdAt: new Date().toISOString()
-          });
-        }
-      }
-      parsed.sort((a, b) => a.cardId - b.cardId);
-      saveLocalPlickersStudents(classId, parsed);
-      return parsed;
+      return Array.isArray(parsed) ? parsed : [];
     }
   } catch {}
-
-  // Auto-generate roster for class if none stored yet
-  const defaultRoster: PlickersStudent[] = [];
-  const lastNames = ['Nguyễn', 'Trần', 'Lê', 'Phạm', 'Hoàng', 'Vũ', 'Phan', 'Đỗ', 'Bùi', 'Đặng'];
-  const middleNames = ['Văn', 'Thị', 'Đình', 'Thanh', 'Hữu', 'Ngọc', 'Quang', 'Minh', 'Đức', 'Phương'];
-  const firstNames = ['An', 'Bình', 'Cường', 'Dũng', 'Đạt', 'Giang', 'Hà', 'Hải', 'Huy', 'Khoa', 'Linh', 'Long', 'Mai', 'Nam', 'Nhi', 'Phong', 'Quân', 'Sơn', 'Tâm', 'Thảo', 'Trang', 'Tuấn', 'Tùng', 'Vy', 'Yến'];
-
-  const countToGenerate = Math.max(45, minCount);
-  for (let i = 1; i <= countToGenerate; i++) {
-    const ln = lastNames[(i * 3) % lastNames.length];
-    const mn = middleNames[(i * 7) % middleNames.length];
-    const fn = firstNames[(i * 11) % firstNames.length];
-    defaultRoster.push({
-      id: `std_${classId}_${i}`,
-      studentCode: `HS${String(i).padStart(2, '0')}`,
-      displayName: `${ln} ${mn} ${fn}`,
-      classId,
-      cardId: i, // card # equals roll number by default
-      status: 'active',
-      createdAt: new Date().toISOString()
-    });
-  }
-  saveLocalPlickersStudents(classId, defaultRoster);
-  return defaultRoster;
+  return [];
 }
 
 export function saveLocalPlickersStudents(classId: string, students: PlickersStudent[]): void {
@@ -4802,6 +5157,7 @@ export function saveLocalPlickersStudents(classId: string, students: PlickersStu
 }
 
 export async function getPlickersStudents(classId: string): Promise<PlickersStudent[]> {
+  const officialForClass = getOfficialStudentsByClass(classId);
   const local = getLocalPlickersStudents(classId);
   try {
     const q = query(collection(db, 'students'), where('classId', '==', classId));
@@ -4809,6 +5165,39 @@ export async function getPlickersStudents(classId: string): Promise<PlickersStud
     if (!snap.empty) {
       const remote: PlickersStudent[] = [];
       snap.forEach(d => remote.push({ ...d.data(), id: d.id } as PlickersStudent));
+
+      if (officialForClass.length > 0) {
+        const remoteBySbd = new Map<string, PlickersStudent>();
+        remote.forEach((r) => {
+          const key = r.sbd || r.studentCode;
+          if (key) remoteBySbd.set(key, r);
+        });
+        const merged = officialForClass.map((s) => {
+          const existing = remoteBySbd.get(s.sbd);
+          return {
+            id: getOfficialStudentUserId(s.sbd),
+            studentCode: s.sbd,
+            sbd: s.sbd,
+            grade: s.grade,
+            stt: s.stt,
+            plickersLabel: s.plickersLabel,
+            displayName: s.fullName,
+            classId: s.className,
+            className: s.className,
+            cardId: existing?.cardId || s.stt,
+            seatLabel: existing?.seatLabel,
+            seatRow: existing?.seatRow,
+            seatCol: existing?.seatCol,
+            qrToken: existing?.qrToken,
+            status: existing?.status || 'active',
+            createdAt: existing?.createdAt || new Date().toISOString(),
+            updatedAt: existing?.updatedAt || new Date().toISOString(),
+          } as PlickersStudent;
+        });
+        saveLocalPlickersStudents(classId, merged);
+        return merged;
+      }
+
       saveLocalPlickersStudents(classId, remote);
       return remote;
     }

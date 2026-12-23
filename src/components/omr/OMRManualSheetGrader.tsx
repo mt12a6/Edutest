@@ -19,6 +19,7 @@ import { computeOMRScoreBreakdown } from '../../utils/omrSheetSpec';
 import { mapGradeStatusToSemantic, OMR_COLOR_TOKENS } from '../../utils/omrGradingUIUtils';
 import { OMRColorLegendBar } from './OMRVerificationPanel';
 import { getPlickersStudents } from '../../services/db';
+import { findStudentBySbd } from '../../data/students2026Roster';
 
 interface OMRManualSheetGraderProps {
   template: OMRTemplateConfig;
@@ -291,10 +292,24 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
             <input
               type="text"
               value={sbdInput}
-              onChange={(e) => setSbdInput(e.target.value)}
-              placeholder="VD: 0123"
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono font-bold"
+              onChange={(e) => {
+                const val = e.target.value;
+                setSbdInput(val);
+                const hit = findStudentBySbd(val);
+                if (hit) setStudentNameInput(hit.fullName);
+              }}
+              placeholder="VD: 6101"
+              className={`w-full px-3 py-2 rounded-xl border font-mono font-bold ${
+                sbdInput.trim() && !findStudentBySbd(sbdInput)
+                  ? 'border-rose-400 bg-rose-50 text-rose-900'
+                  : 'border-slate-200 bg-white'
+              }`}
             />
+            {sbdInput.trim() && !findStudentBySbd(sbdInput) && (
+              <p className="text-[10px] font-bold text-rose-700 mt-1">
+                ⚠️ SBD không có trong danh sách 358 học sinh
+              </p>
+            )}
           </div>
 
           <div>

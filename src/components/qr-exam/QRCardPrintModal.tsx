@@ -48,22 +48,32 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
   if (organizationMode === 'class') {
     const currentClass = classes.find(c => c.id === selectedClassId);
     const className = currentClass?.name || selectedClassId;
-    const effectiveCount = Math.max(cardCount, classStudents.length, currentClass?.studentCount || 45);
 
-    // Map existing students by cardId to prevent duplicates or skips
-    const studentByCardId = new Map<number, PlickersStudent>();
-    classStudents.forEach(s => studentByCardId.set(s.cardId, s));
+    if (classStudents.length > 0 && classStudents.some(s => Boolean(s.sbd))) {
+      cardItems = [...classStudents]
+        .sort((a, b) => (a.cardId || a.stt || 0) - (b.cardId || b.stt || 0))
+        .map((s) => ({
+          cardId: s.cardId || s.stt || 0,
+          studentName: s.plickersLabel || s.displayName,
+          studentCode: s.sbd || s.studentCode,
+          className: s.className || className,
+        }));
+    } else {
+      const effectiveCount = Math.max(cardCount, classStudents.length, currentClass?.studentCount || 0);
+      const studentByCardId = new Map<number, PlickersStudent>();
+      classStudents.forEach(s => studentByCardId.set(s.cardId, s));
 
-    cardItems = Array.from({ length: effectiveCount }, (_, i) => {
-      const cardNum = i + 1;
-      const existing = studentByCardId.get(cardNum);
-      return {
-        cardId: cardNum,
-        studentName: existing?.displayName || `Học sinh số ${cardNum}`,
-        studentCode: existing?.studentCode || `HS${String(cardNum).padStart(2, '0')}`,
-        className
-      };
-    });
+      cardItems = Array.from({ length: effectiveCount }, (_, i) => {
+        const cardNum = i + 1;
+        const existing = studentByCardId.get(cardNum);
+        return {
+          cardId: cardNum,
+          studentName: existing?.plickersLabel || existing?.displayName || `Học sinh số ${cardNum}`,
+          studentCode: existing?.sbd || existing?.studentCode || `HS${String(cardNum).padStart(2, '0')}`,
+          className
+        };
+      });
+    }
   } else {
     // Free mode
     const lines = freeStudentText

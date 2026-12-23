@@ -39,9 +39,20 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [gradingEnabled, setGradingEnabled] = useState<boolean>(() => getLocalGradingUtilityConfig().enabled);
 
-  // Filters
-  const [selectedGrade, setSelectedGrade] = useState<string>('all');
+  // Filters — auto-select student's own grade (e.g. "6", "7", "8", "9") when available
+  const studentGrade =
+    profile?.role === 'student'
+      ? profile.grade || (profile.className ? profile.className.match(/^\d+/)?.[0] : undefined) || 'all'
+      : 'all';
+  const [selectedGrade, setSelectedGrade] = useState<string>(studentGrade);
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
+
+  useEffect(() => {
+    if (profile?.role === 'student') {
+      const g = profile.grade || (profile.className ? profile.className.match(/^\d+/)?.[0] : undefined);
+      if (g) setSelectedGrade(g);
+    }
+  }, [profile?.role, profile?.grade, profile?.className]);
 
   useEffect(() => {
     let mounted = true;
@@ -100,11 +111,15 @@ export const StudentExamList: React.FC<StudentExamListProps> = ({
   const allGrades = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
 
   // Published exams with filter
+  const studentClass = profile?.role === 'student' ? (profile.className || profile.classIds?.[0]) : undefined;
   const publishedExams = exams.filter(e => {
     if (!e.isPublished || e.isHidden) return false;
     const matchGrade = selectedGrade === 'all' || e.grade === selectedGrade;
     const matchSubject = selectedSubject === 'all' || e.subjectId === selectedSubject;
-    return matchGrade && matchSubject;
+    const assignedToSpecificClasses = Array.isArray(e.classIds) && e.classIds.length > 0 && !e.classIds.includes('all');
+    const isOfficialClassAssigned = assignedToSpecificClasses && e.classIds.some(c => /^[6-9][A-C]$/i.test(c));
+    const matchClass = !isOfficialClassAssigned || !studentClass || e.classIds.some(c => c.toUpperCase() === studentClass.toUpperCase());
+    return matchGrade && matchSubject && matchClass;
   });
 
   // Extract unique subjects

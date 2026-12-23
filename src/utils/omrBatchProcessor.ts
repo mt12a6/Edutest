@@ -13,6 +13,7 @@ import {
 import { analyzeOMRImageData, compressSheetCanvasToJpeg } from './omrVisionEngine';
 import { decodeImageBlobToUnifiedPayload } from './omrImagePreprocess';
 import { computeOMRScoreBreakdown } from './omrSheetSpec';
+import { findStudentBySbd } from '../data/students2026Roster';
 
 if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -180,14 +181,19 @@ export function processImageDataThroughUnifiedOMR(
     ? template.examCodes[0].code
     : '';
 
+  const officialMatch = hasValidSbd ? findStudentBySbd(rawSbd) : null;
   const matchedStudent =
     hasValidSbd && context.rosterStudents
       ? context.rosterStudents.find(
-          (st) => (st.studentCode || '').trim() === rawSbd.trim()
+          (st) => (st.sbd || st.studentCode || '').trim() === rawSbd.trim()
         )
       : undefined;
 
-  const studentName = matchedStudent
+  const isUnknownOfficialSbd = hasValidSbd && !officialMatch && !matchedStudent;
+
+  const studentName = officialMatch
+    ? officialMatch.fullName
+    : matchedStudent
     ? matchedStudent.displayName
     : hasValidSbd
     ? `Thí sinh SBD ${rawSbd}`
@@ -219,6 +225,10 @@ export function processImageDataThroughUnifiedOMR(
     if (!isAISheet16 && !hasValidSbd) {
       reviewReasons.push(
         `SBD chưa rõ (${analysis.sbdValue || 'trống'}) — giáo viên kiểm tra lại.`
+      );
+    } else if (!isAISheet16 && isUnknownOfficialSbd) {
+      reviewReasons.push(
+        `CẢNH BÁO: SBD "${rawSbd}" không có trong danh sách 358 học sinh chính thức.`
       );
     }
     if (!resolvedExamCode) {

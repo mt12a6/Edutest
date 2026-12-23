@@ -34,6 +34,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { GOOGLE_DRIVE_OMR_SCOPES } from '../../lib/firebase';
 import { getPlickersStudents } from '../../services/db';
+import { findStudentBySbd } from '../../data/students2026Roster';
 import {
   classifySupportedFile,
   closePdfDocumentForOMR,
@@ -932,11 +933,15 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
     const activeVMap =
       overrideVerificationMap || batchVerificationMaps[inspectingItem.id] || {};
 
-    // Auto-match student name if SBD changed and name wasn't manually overridden or matches old pattern
+    // Auto-match student name & class if SBD changed (official 358-student roster first)
     if (patch.sbd !== undefined) {
       const clean = patch.sbd.trim();
-      const matched = classStudents.find((st) => (st.studentCode || '').trim() === clean);
-      if (matched) {
+      const official = findStudentBySbd(clean);
+      const matched = classStudents.find((st) => (st.sbd || st.studentCode || '').trim() === clean);
+      if (official) {
+        nextItem.studentName = official.fullName;
+        nextItem.className = official.className;
+      } else if (matched) {
         nextItem.studentName = matched.displayName;
       }
     }
@@ -2011,8 +2016,17 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
                       type="text"
                       value={inspectingItem.sbd}
                       onChange={(e) => updateInspectingItemFields({ sbd: e.target.value })}
-                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 font-mono font-bold"
+                      className={`w-full px-2.5 py-2 rounded-xl border font-mono font-bold ${
+                        inspectingItem.sbd.trim() && !inspectingItem.sbd.includes('?') && !findStudentBySbd(inspectingItem.sbd)
+                          ? 'border-rose-400 bg-rose-50 text-rose-900'
+                          : 'border-slate-200'
+                      }`}
                     />
+                    {inspectingItem.sbd.trim() && !inspectingItem.sbd.includes('?') && !findStudentBySbd(inspectingItem.sbd) && (
+                      <p className="text-[10px] font-bold text-rose-700 mt-1">
+                        ⚠️ SBD không có trong danh sách 358 học sinh
+                      </p>
+                    )}
                   </div>
 
                   <div>

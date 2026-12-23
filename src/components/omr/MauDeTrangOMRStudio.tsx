@@ -24,6 +24,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { Exam, Question, SchoolClass } from '../../types';
+import { findStudentBySbd } from '../../data/students2026Roster';
 import {
   OMRGradedRecord,
   OMROptionLetter,
@@ -270,9 +271,10 @@ export const MauDeTrangOMRStudio: React.FC<MauDeTrangOMRStudioProps> = ({
         essayQuestionsMeta.forEach((eq) => {
           essayScores[eq.number] = 0;
         });
+        const official = p.sbd ? findStudentBySbd(p.sbd) : null;
         next[p.pairId] = {
-          studentName: p.sbd ? `Thí sinh SBD ${p.sbd}` : '',
-          className: selectedClass,
+          studentName: official ? official.fullName : (p.sbd ? `Thí sinh SBD ${p.sbd}` : ''),
+          className: official ? official.className : selectedClass,
           sbd: p.sbd || '',
           examCode: p.examCode || template.examCodes[0]?.code || '101',
           mcEdits,
@@ -1532,14 +1534,30 @@ export const MauDeTrangOMRStudio: React.FC<MauDeTrangOMRStudioProps> = ({
                       <span className="font-semibold text-slate-600">SBD</span>
                       <input
                         value={activeEdit.sbd}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const hit = findStudentBySbd(val);
                           setEditsByPair((prev) => ({
                             ...prev,
-                            [activePair.pairId]: { ...activeEdit, sbd: e.target.value },
-                          }))
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono font-bold"
+                            [activePair.pairId]: {
+                              ...activeEdit,
+                              sbd: val,
+                              ...(hit ? { studentName: hit.fullName, className: hit.className } : {}),
+                            },
+                          }));
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-lg border font-mono font-bold ${
+                          activeEdit.sbd.trim() && !findStudentBySbd(activeEdit.sbd)
+                            ? 'border-rose-400 bg-rose-50 text-rose-900'
+                            : 'border-slate-200'
+                        }`}
+                        placeholder="6101..9327"
                       />
+                      {activeEdit.sbd.trim() && !findStudentBySbd(activeEdit.sbd) && (
+                        <span className="block text-[10px] font-bold text-rose-700">
+                          ⚠️ SBD không có trong danh sách 358 học sinh
+                        </span>
+                      )}
                     </label>
                     <label className="space-y-1">
                       <span className="font-semibold text-slate-600">Mã đề</span>

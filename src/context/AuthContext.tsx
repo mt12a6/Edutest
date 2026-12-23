@@ -356,8 +356,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setError(null);
     try {
       const { getDefaultUsers, sanitizeForFirestore } = await import('../services/db');
+      const { STUDENTS_2026_ROSTER, rosterToUserProfile } = await import('../data/students2026Roster');
       const defaultUsers = getDefaultUsers();
-      const matched = defaultUsers.find(u => u.role === targetRole) || defaultUsers[0];
+      const matched = targetRole === 'student'
+        ? rosterToUserProfile(STUDENTS_2026_ROSTER[0])
+        : (defaultUsers.find(u => u.role === targetRole) || defaultUsers[0]);
 
       const sessionToken = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
       localStorage.setItem(STORAGE_SESSION_TOKEN_KEY, sessionToken);

@@ -19,6 +19,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { PlickersStudent, SchoolClass } from '../../types';
+import { findStudentBySbd } from '../../data/students2026Roster';
 import {
   OMRGradedRecord,
   OMROptionLetter,
@@ -325,15 +326,20 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
     const detectedSbd = analysis.sbdValue.replace(/\?/g, '');
     setSbdInput(analysis.sbdValue.includes('?') ? analysis.sbdValue : detectedSbd);
 
-    // Auto lookup student by SBD or card number in selected class
-    if (detectedSbd && classStudents.length > 0) {
-      const found = classStudents.find(
-        (st) =>
-          st.studentCode?.trim() === detectedSbd ||
-          String(st.cardId).padStart(template.sbdDigits, '0') === detectedSbd
-      );
-      if (found) {
-        setStudentNameInput(found.displayName);
+    // Auto lookup student by SBD against official 358-student roster (cross-class) & selected class
+    if (detectedSbd) {
+      const official = findStudentBySbd(detectedSbd);
+      if (official) {
+        setStudentNameInput(official.fullName);
+      } else if (classStudents.length > 0) {
+        const found = classStudents.find(
+          (st) =>
+            (st.sbd || st.studentCode)?.trim() === detectedSbd ||
+            String(st.cardId).padStart(template.sbdDigits, '0') === detectedSbd
+        );
+        if (found) {
+          setStudentNameInput(found.displayName);
+        }
       }
     }
 
@@ -1304,14 +1310,30 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
             <input
               type="text"
               value={lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput}
-              onChange={(e) => setSbdInput(e.target.value)}
-              placeholder="0001"
+              onChange={(e) => {
+                const val = e.target.value;
+                setSbdInput(val);
+                const hit = findStudentBySbd(val);
+                if (hit) setStudentNameInput(hit.fullName);
+              }}
+              placeholder="6101"
               className={`w-full px-2.5 py-2 rounded-xl border font-mono font-bold ${
                 activeAnalysis?.sbdNeedsReview
                   ? 'border-amber-400 bg-amber-50'
+                  : (lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).trim() &&
+                    !(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).includes('?') &&
+                    !findStudentBySbd(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput)
+                  ? 'border-rose-400 bg-rose-50 text-rose-900'
                   : 'border-slate-200'
               }`}
             />
+            {(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).trim() &&
+              !(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput).includes('?') &&
+              !findStudentBySbd(lockedAnalysis ? sbdInput : activeAnalysis?.sbdValue || sbdInput) && (
+                <p className="text-[10px] font-bold text-rose-700 mt-1">
+                  ⚠️ SBD không có trong DS 358 HS
+                </p>
+              )}
           </div>
           <div>
             <label className="block font-semibold text-slate-600 mb-1">

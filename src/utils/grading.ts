@@ -220,10 +220,10 @@ export function isFillBlankCorrect(
 }
 
 /**
- * Evaluates True/False questions according to the official Vietnamese MOET standard:
- * 1 ý đúng = 0.1
- * 2 ý đúng = 0.25
- * 3 ý đúng = 0.50
+ * Evaluates True/False questions using the default equal scoring rule (0.25 × số ý đúng):
+ * 1 ý đúng = 0.25
+ * 2 ý đúng = 0.50
+ * 3 ý đúng = 0.75
  * 4 ý đúng = 1.00
  */
 export function evaluateTrueFalseQuestion(

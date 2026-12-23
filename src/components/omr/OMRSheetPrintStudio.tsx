@@ -480,8 +480,8 @@ export const OMRSheetPrintStudio: React.FC<OMRSheetPrintStudioProps> = ({
                     }
                     className="w-full px-2 py-1.5 rounded-lg border border-slate-200 font-medium bg-white"
                   >
+                    <option value="equal">Mặc định: Chia đều (0.25đ mỗi ý)</option>
                     <option value="moet_2025">Chuẩn Bộ GD (0.1/0.25/0.5/1)</option>
-                    <option value="equal">Chia đều (0.25 mỗi ý)</option>
                   </select>
                 </div>
               </div>

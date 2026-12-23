@@ -300,8 +300,8 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
           detectedCards.forEach(card => {
             // Find student mapped to this cardId
             const student = students.find(s => s.cardId === card.cardId);
-            const studentName = student?.displayName || `Học sinh #${card.cardId}`;
-            const studentCode = student?.studentCode || `HS${String(card.cardId).padStart(2, '0')}`;
+            const studentName = student?.plickersLabel || student?.displayName || `Học sinh #${card.cardId}`;
+            const studentCode = student?.sbd || student?.studentCode || `HS${String(card.cardId).padStart(2, '0')}`;
             const studentId = student?.id || `std_card_${card.cardId}`;
 
             const isCorrect = Boolean(currentQ?.correctOption && currentQ.correctOption === card.answer);

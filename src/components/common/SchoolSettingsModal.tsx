@@ -171,7 +171,7 @@ export const SchoolSettingsModal: React.FC<SchoolSettingsModalProps> = ({
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Đúng / Sai (4 ý a,b,c,d)
+                  Đúng / Sai (4 ý — mặc định 0.25đ/ý = 1đ/câu)
                 </label>
                 <input
                   type="number"

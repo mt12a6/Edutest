@@ -525,14 +525,17 @@ export const ClassStudentManager: React.FC<ClassStudentManagerProps> = ({
                       </span>
                     </td>
 
-                    {/* Student Code */}
+                    {/* Student Code / SBD */}
                     <td className="p-3.5 font-mono font-bold text-slate-700">
-                      {std.studentCode}
+                      {std.sbd || std.studentCode}
                     </td>
 
                     {/* Display Name */}
                     <td className="p-3.5 font-bold text-slate-900 text-sm">
-                      {std.displayName}
+                      <div>{std.displayName}</div>
+                      {std.plickersLabel && (
+                        <div className="text-[10px] font-normal text-slate-500 mt-0.5">{std.plickersLabel}</div>
+                      )}
                     </td>
 
                     {/* Class */}

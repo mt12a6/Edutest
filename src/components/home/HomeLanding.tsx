@@ -131,7 +131,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
 
   // Load Homepage Settings from DB
   useEffect(() => {
-    getHomepageSettings().then(st => {
+    getHomepageSettings(true).then(st => {
       setHomepageSettings(st);
     }).catch(err => {
       console.warn('Load homepage settings note:', err);
@@ -183,43 +183,125 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
   // =========================================================================
   // PINNED EXAMS CALCULATION (Strict adherence to Firestore HomepageSettings)
   // =========================================================================
-  const { pinnedExams, pinnedExamIdSet } = useMemo(() => {
+  const { pinnedExams, pinnedExamIdSet, effectiveMaxTotal } = useMemo(() => {
     if (!homepageSettings.pinnedEnabled) {
-      return { pinnedExams: [], pinnedExamIdSet: new Set<string>() };
+      return { pinnedExams: [], pinnedExamIdSet: new Set<string>(), effectiveMaxTotal: 0 };
     }
 
-    // 1. Candidate pool: exams explicitly selected in pinnedExamIds OR marked isPinned === true
-    const explicitIds = new Set(homepageSettings.pinnedExamIds || []);
-    let candidates = visibleExams.filter(e => {
-      // Must be pinned explicitly or via isPinned flag
-      const isMarked = explicitIds.has(e.id) || Boolean(e.isPinned);
-      if (!isMarked) return false;
-
-      // Published check
+    const nowMs = Date.now();
+    const isEligibleForViewer = (e: Exam): boolean => {
       if (homepageSettings.publishedOnly && !e.isPublished && !canManageExam(e)) {
         return false;
       }
-
-      // Hide expired check
       if (homepageSettings.hideExpired && e.closeTime) {
-        const isExpired = new Date(e.closeTime).getTime() < Date.now();
+        const isExpired = new Date(e.closeTime).getTime() < nowMs;
         if (isExpired) return false;
       }
+      return true;
+    };
 
-      // Subject filter check if pinnedSubjectIds is set
-      if (homepageSettings.pinnedSubjectIds && homepageSettings.pinnedSubjectIds.length > 0) {
-        if (!homepageSettings.pinnedSubjectIds.includes(e.subjectName || '')) {
-          return false;
+    const orderMap = new Map<string, number>();
+    (homepageSettings.pinnedOrder || []).forEach((id, idx) => orderMap.set(id, idx));
+
+    const sortCandidates = (list: Exam[]) => {
+      return [...list].sort((a, b) => {
+        const idxA = orderMap.has(a.id) ? orderMap.get(a.id)! : 9999;
+        const idxB = orderMap.has(b.id) ? orderMap.get(b.id)! : 9999;
+        if (idxA !== idxB) return idxA - idxB;
+
+        const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (tA !== tB) return tB - tA;
+
+        const gA = parseGradeNumber(a.grade);
+        const gB = parseGradeNumber(b.grade);
+        if (gA !== gB) return gA - gB;
+
+        return (a.subjectName || '').localeCompare(b.subjectName || '', 'vi');
+      });
+    };
+
+    const selectedSubjects = homepageSettings.pinnedSubjectIds || [];
+    const subjectLimits = homepageSettings.pinnedSubjectLimits || {};
+    const explicitIds = new Set(homepageSettings.pinnedExamIds || []);
+
+    // Per-subject configured mode: honor each subject's exact limit and never let a stale
+    // global maxPinnedExams cut columns short (e.g. 2/4 đề when two columns each want 4).
+    if (selectedSubjects.length > 0) {
+      const allowedSubjects =
+        homepageSettings.maxPinnedSubjects > 0
+          ? selectedSubjects.slice(0, homepageSettings.maxPinnedSubjects)
+          : selectedSubjects;
+
+      const sumConfiguredLimits = allowedSubjects.reduce((sum, sName) => {
+        const lim = subjectLimits[sName];
+        return sum + (typeof lim === 'number' && lim > 0 ? lim : 0);
+      }, 0);
+      const effectiveMax = Math.max(homepageSettings.maxPinnedExams || 0, sumConfiguredLimits) || 4;
+
+      const picked: Exam[] = [];
+      const pickedIds = new Set<string>();
+
+      for (const sName of allowedSubjects) {
+        const customLimit =
+          typeof subjectLimits[sName] === 'number' && subjectLimits[sName] > 0
+            ? subjectLimits[sName]
+            : undefined;
+        const subjCap = customLimit ?? Math.max(1, Math.ceil(effectiveMax / allowedSubjects.length));
+
+        const eligibleInSubj = visibleExams.filter(
+          (e) => (e.subjectName || '') === sName && isEligibleForViewer(e)
+        );
+        const pinnedInSubj = sortCandidates(
+          eligibleInSubj.filter((e) => explicitIds.has(e.id) || Boolean(e.isPinned))
+        );
+
+        const chosenForSubj: Exam[] = [];
+        for (const ex of pinnedInSubj) {
+          if (chosenForSubj.length >= subjCap) break;
+          if (!pickedIds.has(ex.id)) {
+            chosenForSubj.push(ex);
+            pickedIds.add(ex.id);
+          }
         }
+
+        // If fewer explicitly pinned exams are visible to the student than the configured
+        // column limit (e.g. draft/expired pinned items or unpinned slots), auto-fill the
+        // remaining slots with published, non-expired exams of the same subject.
+        if (customLimit && chosenForSubj.length < subjCap) {
+          const fillPool = sortCandidates(
+            eligibleInSubj.filter(
+              (e) => !pickedIds.has(e.id) && e.isPublished
+            )
+          );
+          for (const ex of fillPool) {
+            if (chosenForSubj.length >= subjCap) break;
+            chosenForSubj.push(ex);
+            pickedIds.add(ex.id);
+          }
+        }
+
+        picked.push(...chosenForSubj);
       }
 
-      return true;
+      const capped = picked.slice(0, effectiveMax);
+      return {
+        pinnedExams: capped,
+        pinnedExamIdSet: new Set<string>(capped.map((e) => e.id)),
+        effectiveMaxTotal: effectiveMax,
+      };
+    }
+
+    // Default mode (no subject filter configured): strictly explicitly pinned exams
+    let candidates = visibleExams.filter((e) => {
+      const isMarked = explicitIds.has(e.id) || Boolean(e.isPinned);
+      if (!isMarked) return false;
+      return isEligibleForViewer(e);
     });
 
-    // 2. Limit number of unique subjects to maxPinnedSubjects
     if (homepageSettings.maxPinnedSubjects > 0) {
       const allowedSubjectSet = new Set<string>();
-      candidates = candidates.filter(e => {
+      candidates = candidates.filter((e) => {
         const sName = e.subjectName || 'Chung';
         if (allowedSubjectSet.has(sName)) return true;
         if (allowedSubjectSet.size < homepageSettings.maxPinnedSubjects) {
@@ -230,27 +312,10 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       });
     }
 
-    // 3. Sort candidates according to pinnedOrder, or ascending grade (THCS 6-9 -> THPT 10-12)
-    const orderMap = new Map<string, number>();
-    (homepageSettings.pinnedOrder || []).forEach((id, idx) => orderMap.set(id, idx));
+    candidates = sortCandidates(candidates);
 
-    candidates.sort((a, b) => {
-      const idxA = orderMap.has(a.id) ? orderMap.get(a.id)! : 9999;
-      const idxB = orderMap.has(b.id) ? orderMap.get(b.id)! : 9999;
-      if (idxA !== idxB) return idxA - idxB;
-
-      // Fallback: Grade ascending 6, 7, 8, 9, 10, 11, 12
-      const gA = parseGradeNumber(a.grade);
-      const gB = parseGradeNumber(b.grade);
-      if (gA !== gB) return gA - gB;
-
-      return (a.subjectName || '').localeCompare(b.subjectName || '', 'vi');
-    });
-
-    // 4. Apply optional per-subject exam limits (pinnedSubjectLimits)
-    const subjectLimits = homepageSettings.pinnedSubjectLimits || {};
     const subjectCounts = new Map<string, number>();
-    const limitedBySubject = candidates.filter(e => {
+    const limitedBySubject = candidates.filter((e) => {
       const sName = e.subjectName || 'Khác';
       const customLimit = subjectLimits[sName];
       if (typeof customLimit === 'number' && customLimit > 0) {
@@ -261,11 +326,15 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
       return true;
     });
 
-    // 5. Cap to maxPinnedExams
-    const capped = limitedBySubject.slice(0, homepageSettings.maxPinnedExams || 4);
-    const idSet = new Set<string>(capped.map(e => e.id));
+    const sumLimits = Object.values(subjectLimits).reduce(
+      (sum, v) => sum + (typeof v === 'number' && v > 0 ? v : 0),
+      0
+    );
+    const effectiveMax = Math.max(homepageSettings.maxPinnedExams || 0, sumLimits) || 4;
+    const capped = limitedBySubject.slice(0, effectiveMax);
+    const idSet = new Set<string>(capped.map((e) => e.id));
 
-    return { pinnedExams: capped, pinnedExamIdSet: idSet };
+    return { pinnedExams: capped, pinnedExamIdSet: idSet, effectiveMaxTotal: effectiveMax };
   }, [visibleExams, homepageSettings, canManageExam]);
 
   // Group pinned exams by Subject (preserving configured pinnedSubjectIds order for Left/Right columns)
@@ -737,7 +806,7 @@ export const HomeLanding: React.FC<HomeLandingProps> = ({
                     Ưu tiên
                   </span>
                   <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
-                    ({pinnedExams.length}/{homepageSettings.maxPinnedExams} đề)
+                    ({pinnedExams.length}/{effectiveMaxTotal} đề)
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">

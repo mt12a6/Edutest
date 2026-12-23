@@ -137,13 +137,33 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
       next = [...current, subjName];
     }
     setErrorMsg(null);
-    setSettings(prev => ({ ...prev, pinnedSubjectIds: next }));
+    setSettings(prev => {
+      const nextLimits = { ...(prev.pinnedSubjectLimits || {}) };
+      if (!exists && nextLimits[subjName] === undefined) {
+        nextLimits[subjName] = 2;
+      }
+      const totalFromLimits = next.reduce((sum, k) => {
+        const v = nextLimits[k];
+        return sum + (typeof v === 'number' && v > 0 ? v : 0);
+      }, 0);
+      return {
+        ...prev,
+        pinnedSubjectIds: next,
+        pinnedSubjectLimits: nextLimits,
+        maxPinnedExams: next.length > 0 ? Math.max(prev.maxPinnedExams, totalFromLimits) : prev.maxPinnedExams,
+      };
+    });
   };
 
   // Toggle individual exam selection
   const handleToggleExam = (exam: Exam) => {
     const currentIds = settings.pinnedExamIds || [];
     const isSelected = currentIds.includes(exam.id);
+    const totalFromLimits = (settings.pinnedSubjectIds || []).reduce((sum, k) => {
+      const v = settings.pinnedSubjectLimits?.[k];
+      return sum + (typeof v === 'number' && v > 0 ? v : 0);
+    }, 0);
+    const effectiveMax = Math.max(settings.maxPinnedExams || 0, totalFromLimits) || 4;
 
     if (isSelected) {
       const nextIds = currentIds.filter(id => id !== exam.id);
@@ -151,8 +171,8 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
       setSettings(prev => ({ ...prev, pinnedExamIds: nextIds, pinnedOrder: nextOrder }));
       setErrorMsg(null);
     } else {
-      if (currentIds.length >= settings.maxPinnedExams) {
-        setErrorMsg(`Đã đạt giới hạn tối đa ${settings.maxPinnedExams} đề thi được ghim. Hãy tăng số lượng tối đa hoặc bỏ chọn bớt đề khác.`);
+      if (currentIds.length >= effectiveMax) {
+        setErrorMsg(`Đã đạt giới hạn tối đa ${effectiveMax} đề thi được ghim. Hãy tăng số lượng tối đa hoặc bỏ chọn bớt đề khác.`);
         return;
       }
       // If subject restriction is enabled, check subject
@@ -164,7 +184,12 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
       }
       const nextIds = [...currentIds, exam.id];
       const nextOrder = [...(settings.pinnedOrder || []), exam.id];
-      setSettings(prev => ({ ...prev, pinnedExamIds: nextIds, pinnedOrder: nextOrder }));
+      setSettings(prev => ({
+        ...prev,
+        pinnedExamIds: nextIds,
+        pinnedOrder: nextOrder,
+        maxPinnedExams: effectiveMax,
+      }));
       setErrorMsg(null);
     }
   };
@@ -194,9 +219,15 @@ export const PinnedExamsConfigModal: React.FC<PinnedExamsConfigModalProps> = ({
     setIsSaving(true);
     setErrorMsg(null);
     try {
+      const totalFromLimits = (settings.pinnedSubjectIds || []).reduce((sum, k) => {
+        const v = settings.pinnedSubjectLimits?.[k];
+        return sum + (typeof v === 'number' && v > 0 ? v : 0);
+      }, 0);
+      const syncedMax = Math.max(settings.maxPinnedExams || 0, totalFromLimits) || 4;
       const saved = await saveHomepageSettings(
         {
           ...settings,
+          maxPinnedExams: syncedMax,
           pinnedOrder: orderedSelectedExams.map(e => e.id)
         },
         {

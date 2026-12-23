@@ -908,12 +908,12 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
                 </div>
 
                 <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1.5 text-slate-600">
-                  <p className="font-bold text-slate-800">Quy tắc tính điểm chuẩn Phần II (Đúng/Sai):</p>
+                  <p className="font-bold text-slate-800">Quy tắc tính điểm mặc định Phần II (Đúng/Sai — 0.25đ/ý):</p>
                   <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
-                    <li>Đúng 1 ý: tính 0.1 điểm.</li>
-                    <li>Đúng 2 ý: tính 0.25 điểm.</li>
-                    <li>Đúng 3 ý: tính 0.50 điểm.</li>
-                    <li>Đúng cả 4 ý: tính 1.0 điểm trọn vẹn (hoặc theo cấu hình điểm số câu hỏi).</li>
+                    <li>Đúng 1 ý: tính 0.25 điểm.</li>
+                    <li>Đúng 2 ý: tính 0.50 điểm.</li>
+                    <li>Đúng 3 ý: tính 0.75 điểm.</li>
+                    <li>Đúng cả 4 ý: tính 1.00 điểm trọn vẹn (hoặc theo cấu hình điểm số câu hỏi).</li>
                   </ul>
                 </div>
 

@@ -12,6 +12,11 @@ export interface UserProfile {
   status: UserStatus;
   classIds?: string[];
   className?: string;
+  sbd?: string; // Số báo danh 4 chữ số duy nhất toàn trường (ví dụ: 6101..9327)
+  grade?: string; // Khối lớp: "6", "7", "8", "9"
+  stt?: number; // Số thứ tự trong lớp
+  studentCode?: string; // Mã học sinh định danh
+  plickersLabel?: string; // Nhãn chuẩn Plickers: "SBD - Họ và tên (Lớp)"
   currentSessionId?: string; // Token of currently active session to enforce 1 active login
   createdAt: string;
   updatedAt?: string;
@@ -160,7 +165,10 @@ export interface ExamAttempt {
   studentId: string;
   studentEmail: string;
   studentName: string;
+  studentSbd?: string;
+  studentCode?: string;
   classId?: string;
+  className?: string;
   startedAt: string;
   deadline: string; // ISO date string calculated from startedAt + duration
   durationMinutes: number;
@@ -191,7 +199,10 @@ export interface ExamResult {
   studentId: string;
   studentName: string;
   studentEmail: string;
+  studentSbd?: string;
+  studentCode?: string;
   classId?: string;
+  className?: string;
   score: number;
   maxScore: number;
   correctCount: number;
@@ -345,7 +356,11 @@ export interface PlickersCard {
 
 export interface PlickersStudent {
   id: string;
-  studentCode: string; // e.g. HS01, SBD123
+  studentCode: string; // e.g. 6101 or NVT6A01
+  sbd?: string; // Số báo danh 4 chữ số chuẩn
+  grade?: string; // Khối lớp
+  stt?: number; // Số thứ tự trong lớp
+  plickersLabel?: string; // Nhãn chuẩn: "SBD - Họ và tên (Lớp)"
   displayName: string;
   classId: string;
   className?: string;
