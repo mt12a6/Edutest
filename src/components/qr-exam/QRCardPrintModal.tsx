@@ -123,8 +123,8 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
             : `EDUTEST-QR:EXAM=${exam?.id || 'exam'}:STUDENT=${item.studentCode}:CARD=${item.cardId}`;
         try {
           const url = await generateQRCodeDataUrl(payload, {
-            margin: 3,
-            width: 320,
+            margin: 4,
+            width: 400,
             errorCorrectionLevel: 'M',
             color: { dark: '#000000', light: '#FFFFFF' }
           });
@@ -593,14 +593,18 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
                     </div>
 
                     {/* Center QR Code Container */}
-                    <div className="w-40 h-40 bg-white p-2 border-2 border-slate-900 rounded-2xl flex flex-col items-center justify-center shadow-md">
+                    <div className="w-40 h-40 sm:w-44 sm:h-44 bg-white p-2.5 border-2 border-slate-900 rounded-xl flex flex-col items-center justify-center print:shadow-none">
                       {qrUrl ? (
-                        <img src={qrUrl} alt={`QR Card ${card.cardId}`} className="w-32 h-32 object-contain" />
+                        <img
+                          src={qrUrl}
+                          alt={`QR Card ${card.cardId}`}
+                          className="w-32 h-32 sm:w-36 sm:h-36 object-contain [image-rendering:pixelated]"
+                        />
                       ) : (
                         <div className="w-32 h-32 bg-slate-900 rounded-xl" />
                       )}
-                      <span className="text-[9px] font-mono font-bold text-slate-800 mt-1">
-                        #{card.cardId} • {card.studentCode}
+                      <span className="text-[9px] font-mono font-bold text-slate-800 mt-0.5 leading-none">
+                        #{card.cardId} • {card.studentCode} • v2
                       </span>
                     </div>
                   </div>

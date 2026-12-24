@@ -309,11 +309,40 @@ function cropRegionPixels(
   return out;
 }
 
+function buildContrastStretchedPixels(src: Uint8ClampedArray): Uint8ClampedArray {
+  const len = src.length;
+  let minLum = 255;
+  let maxLum = 0;
+
+  // Sample every 4th pixel for speed to estimate frame luminance range
+  for (let i = 0; i < len; i += 16) {
+    const lum = (src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8;
+    if (lum < minLum) minLum = lum;
+    if (lum > maxLum) maxLum = lum;
+  }
+
+  const range = Math.max(1, maxLum - minLum);
+  const out = new Uint8ClampedArray(len);
+  const scale = 255 / range;
+
+  for (let i = 0; i < len; i += 4) {
+    const lum = (src[i] * 77 + src[i + 1] * 150 + src[i + 2] * 29) >> 8;
+    const stretched = Math.max(0, Math.min(255, Math.round((lum - minLum) * scale)));
+    out[i] = stretched;
+    out[i + 1] = stretched;
+    out[i + 2] = stretched;
+    out[i + 3] = 255;
+  }
+
+  return out;
+}
+
 /**
  * Multi-QR Detection Engine in a single video frame.
  * Runs a full-frame iterative pass first (fast path for 1-2 cards), then
  * scans an overlapping 2x2 tile grid because jsQR can return null when
  * multiple QR finder patterns compete symmetrically across a full frame.
+ * Falls back to a contrast-stretched grayscale pass for dim/shadowed paper.
  */
 export function detectMultipleCardsFromCanvas(
   ctx: CanvasRenderingContext2D,
@@ -347,6 +376,12 @@ export function detectMultipleCardsFromCanvas(
       const tilePixels = cropRegionPixels(originalPixels, width, x0, y0, tileW, tileH);
       scanRegionIteratively(tilePixels, tileW, tileH, x0, y0, results, maxCards, false);
     }
+  }
+
+  // Pass 3: Contrast-stretched grayscale fallback when nothing was detected (handles glare/shadows on paper)
+  if (results.length === 0) {
+    const enhanced = buildContrastStretchedPixels(originalPixels);
+    scanRegionIteratively(enhanced, width, height, 0, 0, results, maxCards, false);
   }
 
   return results;

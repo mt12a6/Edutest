@@ -543,27 +543,27 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
       <div className="w-full h-full sm:max-w-6xl sm:h-[95vh] bg-white sm:rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
         
         {/* Top Header Bar */}
-        <div className="p-3 sm:px-6 sm:py-3.5 bg-slate-900 text-white flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-teal-400">
-              <Camera className="w-5 h-5" />
+        <div className="px-3 py-2.5 sm:px-6 sm:py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-teal-500/20 border border-teal-500/40 flex items-center justify-center text-teal-400 shrink-0">
+              <Camera className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm sm:text-base font-black tracking-tight">
-                  Camera Quét Thẻ Plickers Trực Tiếp
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h2 className="text-xs sm:text-base font-black tracking-tight truncate">
+                  Camera Quét Thẻ Plickers
                 </h2>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500 text-white animate-pulse">
-                  CAMERA LIVE
+                <span className="hidden sm:inline-block shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500 text-white animate-pulse">
+                  LIVE
                 </span>
               </div>
-              <p className="text-xs text-slate-300 truncate max-w-sm sm:max-w-md">
-                {exam.title} • Lớp: <span className="font-bold text-teal-300">{classes.find(c => c.id === selectedClassId)?.name || selectedClassId}</span>
+              <p className="text-[11px] sm:text-xs text-slate-300 truncate">
+                {exam.title} • <span className="font-bold text-teal-300">{classes.find(c => c.id === selectedClassId)?.name || selectedClassId}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Presentation button */}
             {onOpenPresentation && (
               <button
@@ -716,13 +716,13 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
         )}
 
         {/* Main Workspace Grid */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+        <div className="flex-1 flex flex-col lg:grid lg:grid-cols-12 overflow-y-auto lg:overflow-hidden">
           
           {/* Left Column: Live Camera & Visual Canvas Viewport (7 Cols) */}
-          <div className="lg:col-span-7 p-3 sm:p-4 bg-slate-950 flex flex-col justify-between gap-3 text-white overflow-hidden relative">
+          <div className="lg:col-span-7 p-2.5 sm:p-4 bg-slate-950 flex flex-col justify-between gap-2.5 sm:gap-3 text-white shrink-0 lg:overflow-hidden relative">
             
             {/* Viewport container with matching aspect ratio */}
-            <div className="relative flex-1 w-full bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 flex items-center justify-center min-h-[300px]">
+            <div className="relative flex-1 w-full bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 flex items-center justify-center min-h-[280px] sm:min-h-[360px]">
               {cameraError ? (
                 <div className="p-6 text-center space-y-3 max-w-sm">
                   <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
@@ -753,10 +753,15 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
                   />
 
                   {/* Corner Target Frame */}
-                  <div className="absolute inset-4 pointer-events-none border-2 border-dashed border-teal-500/30 rounded-2xl flex flex-col justify-between p-3">
-                    <div className="flex justify-between items-center text-[11px] font-mono font-bold text-teal-400 bg-slate-950/60 px-2.5 py-1 rounded-lg backdrop-blur-xs self-start">
-                      <span>QUÉT THẺ 4 CHIỀU (A, B, C, D)</span>
+                  <div className="absolute inset-2.5 sm:inset-4 pointer-events-none border-2 border-dashed border-teal-500/35 rounded-xl sm:rounded-2xl flex flex-col justify-between p-1.5 sm:p-2.5">
+                    <div className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-teal-300 bg-slate-950/70 px-2 py-0.5 rounded-md backdrop-blur-xs self-start">
+                      <span>QUÉT 4 CHIỀU (A/B/C/D)</span>
                     </div>
+                    {answeredCount === 0 && (
+                      <div className="text-[10px] text-amber-200 bg-slate-950/75 px-2.5 py-1 rounded-md backdrop-blur-xs self-center text-center">
+                        Đưa thẻ QR chuẩn mới (có nhãn <span className="font-mono font-bold">v2</span>) vào khung hình
+                      </div>
+                    )}
                   </div>
                 </>
               )}
