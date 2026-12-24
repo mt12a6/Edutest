@@ -39,10 +39,10 @@ export function parseCardPayload(data: string): { cardId: number; studentCode?: 
 
   const trimmed = data.trim();
 
-  // Format 1: EDUTEST-QR:EXAM=...:STUDENT=...:CARD=...
+  // Format 1: EDUTEST-QR:EXAM=...:STUDENT=...:CARD=... (also supports legacy STU= alias)
   if (trimmed.includes('CARD=')) {
     const cardMatch = trimmed.match(/CARD=(\d+)/i);
-    const studentMatch = trimmed.match(/STUDENT=([^:]+)/i);
+    const studentMatch = trimmed.match(/(?:STUDENT|STU)=([^:]+)/i);
     const examMatch = trimmed.match(/EXAM=([^:]+)/i);
 
     if (cardMatch) {
@@ -185,9 +185,135 @@ export function determineCardOrientation(loc: {
   };
 }
 
+function buildDetectedCard(
+  codeData: string,
+  payloadInfo: { cardId: number; studentCode?: string; examId?: string },
+  loc: {
+    topLeftCorner: { x: number; y: number };
+    topRightCorner: { x: number; y: number };
+    bottomRightCorner: { x: number; y: number };
+    bottomLeftCorner: { x: number; y: number };
+  },
+  offsetX: number,
+  offsetY: number
+): DetectedCardResult {
+  const shift = (p: { x: number; y: number }) => ({ x: p.x + offsetX, y: p.y + offsetY });
+  const tl = shift(loc.topLeftCorner);
+  const tr = shift(loc.topRightCorner);
+  const br = shift(loc.bottomRightCorner);
+  const bl = shift(loc.bottomLeftCorner);
+
+  const orientation = determineCardOrientation({
+    topLeftCorner: tl,
+    topRightCorner: tr,
+    bottomRightCorner: br,
+    bottomLeftCorner: bl
+  });
+
+  const xs = [tl.x, tr.x, br.x, bl.x];
+  const ys = [tl.y, tr.y, br.y, bl.y];
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+
+  return {
+    cardId: payloadInfo.cardId,
+    rawPayload: codeData,
+    studentCode: payloadInfo.studentCode,
+    examId: payloadInfo.examId,
+    answer: orientation.answer,
+    rotationDeg: orientation.rotationDeg,
+    confidence: orientation.confidence,
+    location: {
+      topLeft: tl,
+      topRight: tr,
+      bottomRight: br,
+      bottomLeft: bl,
+      center: orientation.center,
+      topMidpoint: orientation.topMidpoint
+    },
+    bounds: {
+      x: minX,
+      y: minY,
+      width: maxX - minX,
+      height: maxY - minY
+    },
+    timestamp: Date.now()
+  };
+}
+
+function scanRegionIteratively(
+  pixelData: Uint8ClampedArray,
+  regionW: number,
+  regionH: number,
+  offsetX: number,
+  offsetY: number,
+  results: DetectedCardResult[],
+  maxCards: number,
+  attemptInvertedOnEmpty: boolean
+) {
+  for (let iteration = 0; iteration < maxCards; iteration++) {
+    if (results.length >= maxCards) break;
+
+    const code = jsQR(pixelData, regionW, regionH, {
+      inversionAttempts:
+        iteration === 0 && attemptInvertedOnEmpty
+          ? 'attemptBoth'
+          : 'dontInvert'
+    });
+
+    if (!code || !code.data || !code.location) {
+      break;
+    }
+
+    const payloadInfo = parseCardPayload(code.data);
+    if (payloadInfo && !results.some(r => r.cardId === payloadInfo.cardId)) {
+      results.push(buildDetectedCard(code.data, payloadInfo, code.location, offsetX, offsetY));
+    }
+
+    // Mask the detected QR code region with white pixels to allow finding the next code
+    const loc = code.location;
+    const pad = 6;
+    const minX = Math.max(0, Math.floor(Math.min(loc.topLeftCorner.x, loc.topRightCorner.x, loc.bottomRightCorner.x, loc.bottomLeftCorner.x) - pad));
+    const maxX = Math.min(regionW - 1, Math.ceil(Math.max(loc.topLeftCorner.x, loc.topRightCorner.x, loc.bottomRightCorner.x, loc.bottomLeftCorner.x) + pad));
+    const minY = Math.max(0, Math.floor(Math.min(loc.topLeftCorner.y, loc.topRightCorner.y, loc.bottomRightCorner.y, loc.bottomLeftCorner.y) - pad));
+    const maxY = Math.min(regionH - 1, Math.ceil(Math.max(loc.topLeftCorner.y, loc.topRightCorner.y, loc.bottomRightCorner.y, loc.bottomLeftCorner.y) + pad));
+
+    for (let y = minY; y <= maxY; y++) {
+      const rowOffset = y * regionW;
+      for (let x = minX; x <= maxX; x++) {
+        const idx = (rowOffset + x) * 4;
+        pixelData[idx] = 255;
+        pixelData[idx + 1] = 255;
+        pixelData[idx + 2] = 255;
+      }
+    }
+  }
+}
+
+function cropRegionPixels(
+  src: Uint8ClampedArray,
+  srcW: number,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * h * 4);
+  const rowBytes = w * 4;
+  for (let y = 0; y < h; y++) {
+    const srcStart = ((y0 + y) * srcW + x0) * 4;
+    out.set(src.subarray(srcStart, srcStart + rowBytes), y * rowBytes);
+  }
+  return out;
+}
+
 /**
  * Multi-QR Detection Engine in a single video frame.
- * Iteratively detects codes and masks their pixels to unearth other QR codes in the same frame.
+ * Runs a full-frame iterative pass first (fast path for 1-2 cards), then
+ * scans an overlapping 2x2 tile grid because jsQR can return null when
+ * multiple QR finder patterns compete symmetrically across a full frame.
  */
 export function detectMultipleCardsFromCanvas(
   ctx: CanvasRenderingContext2D,
@@ -198,88 +324,28 @@ export function detectMultipleCardsFromCanvas(
 ): DetectedCardResult[] {
   const results: DetectedCardResult[] = [];
   const imgData = ctx.getImageData(0, 0, width, height);
-  const pixelData = imgData.data;
+  const originalPixels = imgData.data;
+  const fullPassPixels = new Uint8ClampedArray(originalPixels);
+  const useInverted = Boolean(options?.attemptInvertedOnEmpty);
 
-  for (let iteration = 0; iteration < maxCards; iteration++) {
-    const code = jsQR(pixelData, width, height, {
-      inversionAttempts:
-        iteration === 0 && options?.attemptInvertedOnEmpty
-          ? 'attemptBoth'
-          : 'dontInvert'
-    });
+  // Pass 1: Full-frame iterative scan
+  scanRegionIteratively(fullPassPixels, width, height, 0, 0, results, maxCards, useInverted);
 
-    if (!code || !code.data || !code.location) {
-      break;
-    }
+  // Pass 2: Overlapping 2x2 tile scan when looking for multiple cards
+  if (maxCards > 1 && results.length < maxCards && width >= 200 && height >= 160) {
+    const tileW = Math.floor(width * 0.58);
+    const tileH = Math.floor(height * 0.58);
+    const tiles: Array<[number, number]> = [
+      [0, 0],
+      [width - tileW, 0],
+      [0, height - tileH],
+      [width - tileW, height - tileH]
+    ];
 
-    const payloadInfo = parseCardPayload(code.data);
-    if (payloadInfo) {
-      const orientation = determineCardOrientation(code.location);
-
-      // Check if this card ID has already been detected in this frame
-      if (!results.some(r => r.cardId === payloadInfo.cardId)) {
-        const xs = [
-          code.location.topLeftCorner.x,
-          code.location.topRightCorner.x,
-          code.location.bottomRightCorner.x,
-          code.location.bottomLeftCorner.x
-        ];
-        const ys = [
-          code.location.topLeftCorner.y,
-          code.location.topRightCorner.y,
-          code.location.bottomRightCorner.y,
-          code.location.bottomLeftCorner.y
-        ];
-
-        const minX = Math.min(...xs);
-        const maxX = Math.max(...xs);
-        const minY = Math.min(...ys);
-        const maxY = Math.max(...ys);
-
-        results.push({
-          cardId: payloadInfo.cardId,
-          rawPayload: code.data,
-          studentCode: payloadInfo.studentCode,
-          examId: payloadInfo.examId,
-          answer: orientation.answer,
-          rotationDeg: orientation.rotationDeg,
-          confidence: orientation.confidence,
-          location: {
-            topLeft: code.location.topLeftCorner,
-            topRight: code.location.topRightCorner,
-            bottomRight: code.location.bottomRightCorner,
-            bottomLeft: code.location.bottomLeftCorner,
-            center: orientation.center,
-            topMidpoint: orientation.topMidpoint
-          },
-          bounds: {
-            x: minX,
-            y: minY,
-            width: maxX - minX,
-            height: maxY - minY
-          },
-          timestamp: Date.now()
-        });
-      }
-    }
-
-    // Mask the detected QR code region with white pixels to allow finding the next code
-    const loc = code.location;
-    const pad = 6;
-    const minX = Math.max(0, Math.floor(Math.min(loc.topLeftCorner.x, loc.topRightCorner.x, loc.bottomRightCorner.x, loc.bottomLeftCorner.x) - pad));
-    const maxX = Math.min(width - 1, Math.ceil(Math.max(loc.topLeftCorner.x, loc.topRightCorner.x, loc.bottomRightCorner.x, loc.bottomLeftCorner.x) + pad));
-    const minY = Math.max(0, Math.floor(Math.min(loc.topLeftCorner.y, loc.topRightCorner.y, loc.bottomRightCorner.y, loc.bottomLeftCorner.y) - pad));
-    const maxY = Math.min(height - 1, Math.ceil(Math.max(loc.topLeftCorner.y, loc.topRightCorner.y, loc.bottomRightCorner.y, loc.bottomLeftCorner.y) + pad));
-
-    for (let y = minY; y <= maxY; y++) {
-      const rowOffset = y * width;
-      for (let x = minX; x <= maxX; x++) {
-        const idx = (rowOffset + x) * 4;
-        pixelData[idx] = 255;     // R
-        pixelData[idx + 1] = 255; // G
-        pixelData[idx + 2] = 255; // B
-        // Alpha unchanged
-      }
+    for (const [x0, y0] of tiles) {
+      if (results.length >= maxCards) break;
+      const tilePixels = cropRegionPixels(originalPixels, width, x0, y0, tileW, tileH);
+      scanRegionIteratively(tilePixels, tileW, tileH, x0, y0, results, maxCards, false);
     }
   }
 

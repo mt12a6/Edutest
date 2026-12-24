@@ -158,10 +158,10 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
     return () => { isMounted = false; };
   }, [selectedClassId]);
 
-  // Generate virtual QR card for testing
+  // Generate virtual QR card for testing (compact Version 1-2 payload + proper quiet zone)
   useEffect(() => {
-    const payload = `EDUTEST-QR:CARD=${testTargetCardId}:STU=HS${String(testTargetCardId).padStart(2, '0')}`;
-    generateQRCodeDataUrl(payload, { width: 240, margin: 1 }).then(url => {
+    const payload = `PLICKERS:${testTargetCardId}:HS${String(testTargetCardId).padStart(2, '0')}`;
+    generateQRCodeDataUrl(payload, { width: 320, margin: 3, errorCorrectionLevel: 'M' }).then(url => {
       setVirtualCardUrl(url);
     });
   }, [testTargetCardId]);
@@ -213,11 +213,11 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
 
     if (!stream) {
       const err = lastErr || { name: 'UnknownError', message: '' };
-      console.error('Lỗi khởi động camera:', err);
+      console.warn('Không thể khởi động camera:', err?.name || err);
       setIsCameraActive(false);
 
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        setCameraError('Bạn đã từ chối quyền truy cập Camera. Vui lòng bấm vào biểu tượng Ổ khóa trên thanh địa chỉ trình duyệt để cấp quyền.');
+        setCameraError('Quyền truy cập Camera đang bị chặn. Vui lòng bấm vào biểu tượng Ổ khóa trên thanh địa chỉ trình duyệt (hoặc cho phép Camera trong khung xem trước/cài đặt thiết bị) rồi bấm "Thử lại".');
         setCameraErrorType('permission_denied');
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
         setCameraError('Không tìm thấy thiết bị Camera nào trên máy tính hoặc điện thoại.');
@@ -336,11 +336,12 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
               lastFpsTime = nowPerf;
             }
 
-            // Throttle jsQR heavy detection to ~8 FPS (every 125ms) on downscaled canvas
+            // Throttle jsQR heavy detection to ~8 FPS (every 125ms) on downscaled UN-MIRRORED canvas
+            // (jsQR cannot read horizontally mirrored QR codes!)
             const nowMs = Date.now();
             if (nowMs - lastDetectStampRef.current >= 125) {
               lastDetectStampRef.current = nowMs;
-              const targetW = Math.min(640, vw);
+              const targetW = Math.min(800, vw);
               const scale = targetW / vw;
               const targetH = Math.round(vh * scale);
               if (offscreen.width !== targetW || offscreen.height !== targetH) {
@@ -349,13 +350,7 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
               }
               const offCtx = offscreen.getContext('2d', { willReadFrequently: true });
               if (offCtx) {
-                offCtx.save();
-                if (mirrorVideo) {
-                  offCtx.translate(targetW, 0);
-                  offCtx.scale(-1, 1);
-                }
                 offCtx.drawImage(video, 0, 0, targetW, targetH);
-                offCtx.restore();
 
                 statsRef.current.totalFramesScanned++;
                 const rawDetected = detectMultipleCardsFromCanvas(offCtx, targetW, targetH, 6, {
@@ -363,23 +358,32 @@ export const CameraDiagnosticModal: React.FC<CameraDiagnosticModalProps> = ({
                 });
 
                 const invScale = 1 / scale;
-                const scaledDetected: DetectedCardResult[] = rawDetected.map((c) => ({
-                  ...c,
-                  location: {
-                    topLeft: { x: c.location.topLeft.x * invScale, y: c.location.topLeft.y * invScale },
-                    topRight: { x: c.location.topRight.x * invScale, y: c.location.topRight.y * invScale },
-                    bottomRight: { x: c.location.bottomRight.x * invScale, y: c.location.bottomRight.y * invScale },
-                    bottomLeft: { x: c.location.bottomLeft.x * invScale, y: c.location.bottomLeft.y * invScale },
-                    center: { x: c.location.center.x * invScale, y: c.location.center.y * invScale },
-                    topMidpoint: { x: c.location.topMidpoint.x * invScale, y: c.location.topMidpoint.y * invScale },
-                  },
-                  bounds: {
-                    x: c.bounds.x * invScale,
-                    y: c.bounds.y * invScale,
-                    width: c.bounds.width * invScale,
-                    height: c.bounds.height * invScale,
-                  },
-                }));
+                const mapX = (x: number) => (mirrorVideo ? vw - x * invScale : x * invScale);
+                const scaledDetected: DetectedCardResult[] = rawDetected.map((c) => {
+                  const mappedTL = { x: mapX(c.location.topLeft.x), y: c.location.topLeft.y * invScale };
+                  const mappedTR = { x: mapX(c.location.topRight.x), y: c.location.topRight.y * invScale };
+                  const mappedBR = { x: mapX(c.location.bottomRight.x), y: c.location.bottomRight.y * invScale };
+                  const mappedBL = { x: mapX(c.location.bottomLeft.x), y: c.location.bottomLeft.y * invScale };
+                  const mappedCenter = { x: mapX(c.location.center.x), y: c.location.center.y * invScale };
+                  const mappedTopMid = { x: mapX(c.location.topMidpoint.x), y: c.location.topMidpoint.y * invScale };
+                  return {
+                    ...c,
+                    location: {
+                      topLeft: mappedTL,
+                      topRight: mappedTR,
+                      bottomRight: mappedBR,
+                      bottomLeft: mappedBL,
+                      center: mappedCenter,
+                      topMidpoint: mappedTopMid,
+                    },
+                    bounds: {
+                      x: mirrorVideo ? vw - (c.bounds.x + c.bounds.width) * invScale : c.bounds.x * invScale,
+                      y: c.bounds.y * invScale,
+                      width: c.bounds.width * invScale,
+                      height: c.bounds.height * invScale,
+                    },
+                  };
+                });
 
                 lastDetectedCardsRef.current = scaledDetected;
                 // Only update React list when card set or answers changed

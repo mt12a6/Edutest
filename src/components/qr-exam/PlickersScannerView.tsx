@@ -386,7 +386,7 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
           canvas.height = height;
         }
 
-        const targetW = Math.min(640, width);
+        const targetW = Math.min(800, width);
         const scale = targetW / width;
         const targetH = Math.round(height * scale);
         if (offscreen.width !== targetW || offscreen.height !== targetH) {

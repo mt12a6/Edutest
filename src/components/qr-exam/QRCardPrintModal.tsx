@@ -117,12 +117,16 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
     const generateAllQrs = async () => {
       const urls: Record<string, string> = {};
       for (const item of cardItems) {
-        const payload = `EDUTEST-QR:EXAM=${exam?.id || 'exam'}:STUDENT=${item.studentCode}:CARD=${item.cardId}`;
+        const payload =
+          templateType === 'plickers'
+            ? `PLICKERS:${item.cardId}:${item.studentCode}`
+            : `EDUTEST-QR:EXAM=${exam?.id || 'exam'}:STUDENT=${item.studentCode}:CARD=${item.cardId}`;
         try {
           const url = await generateQRCodeDataUrl(payload, {
-            margin: 1,
-            width: 256,
-            color: { dark: '#090D16', light: '#FFFFFF' }
+            margin: 3,
+            width: 320,
+            errorCorrectionLevel: 'M',
+            color: { dark: '#000000', light: '#FFFFFF' }
           });
           urls[item.cardId] = url;
         } catch (e) {
@@ -138,7 +142,7 @@ export const QRCardPrintModal: React.FC<QRCardPrintModalProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, cardItems, exam?.id]);
+  }, [isOpen, cardItems, exam?.id, templateType]);
 
   if (!isOpen) return null;
 
