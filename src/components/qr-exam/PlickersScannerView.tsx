@@ -873,7 +873,7 @@ export const PlickersScannerView: React.FC<PlickersScannerViewProps> = ({
                 {(['A', 'B', 'C', 'D'] as const).map(opt => {
                   const count = tally[opt] || 0;
                   const pct = answeredCount > 0 ? Math.round((count / answeredCount) * 100) : 0;
-                  const isCorrect = currentQ.correctOption === opt;
+                  const isCorrect = currentQ?.correctOption === opt;
 
                   return (
                     <div key={opt} className="space-y-1">

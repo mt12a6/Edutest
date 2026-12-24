@@ -354,7 +354,8 @@ export const QRExamScannerModal: React.FC<QRExamScannerModalProps> = ({
 
   // Record classroom Plickers response
   const handleRecordClassroomAnswer = (cardId: number, answer: 'A' | 'B' | 'C' | 'D') => {
-    const isCorrect = currentQ.correctOption === answer;
+    if (!currentQ) return;
+    const isCorrect = currentQ?.correctOption === answer;
     setClassroomResponses(prev => ({
       ...prev,
       [cardId]: {

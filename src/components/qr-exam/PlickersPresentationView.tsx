@@ -571,7 +571,7 @@ export const PlickersPresentationView: React.FC<PlickersPresentationViewProps> =
           <div className="flex items-center gap-3">
             {(['A', 'B', 'C', 'D'] as const).map(opt => {
               const count = tally[opt] || 0;
-              const isCorrect = currentQ.correctOption === opt;
+              const isCorrect = currentQ?.correctOption === opt;
               const pct = answeredCount > 0 ? Math.round((count / answeredCount) * 100) : 0;
 
               return (
