@@ -12,7 +12,13 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
+import {
+  handleFirestoreError,
+  isFirestoreQuotaCooldownActive,
+  isQuotaExceededError,
+  markFirestoreQuotaExceeded,
+  OperationType,
+} from '../lib/firestoreErrors';
 import {
   TietMucVanNghe,
   DiemGiamKhao,
@@ -318,26 +324,29 @@ export function subscribeVanNgheConfig(onChange: (cfg: CauHinhVanNghe) => void):
   }
 
   let unsubFirestore = () => {};
-  try {
-    unsubFirestore = onSnapshot(
-      doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID),
-      (snap) => {
-        if (snap.exists()) {
-          const raw = snap.data() as any;
-          const data: CauHinhVanNghe = {
-            ...DEFAULT_CAUHINH,
-            ...(raw.config || raw),
-            id: 'cauhinh_chung',
-          };
-          saveLocalCauHinh(data);
-          onChange(data);
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      unsubFirestore = onSnapshot(
+        doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID),
+        (snap) => {
+          if (snap.exists()) {
+            const raw = snap.data() as any;
+            const data: CauHinhVanNghe = {
+              ...DEFAULT_CAUHINH,
+              ...(raw.config || raw),
+              id: 'cauhinh_chung',
+            };
+            saveLocalCauHinh(data);
+            onChange(data);
+          }
+        },
+        (err) => {
+          if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+          console.warn('subscribeVanNgheConfig note:', err);
         }
-      },
-      (err) => {
-        console.warn('subscribeVanNgheConfig note:', err);
-      }
-    );
-  } catch {}
+      );
+    } catch {}
+  }
 
   return () => {
     if (typeof window !== 'undefined') {
@@ -354,24 +363,29 @@ export async function getDanhSachTietMuc(capHoc?: CapHocVanNghe): Promise<TietMu
   let list = getLocalTietMuc();
 
   try {
-    const snap = await getDocs(collection(db, 'vannghe_tietmuc'));
-    if (!snap.empty) {
-      list = snap.docs.map(d => ({ ...d.data(), id: d.id } as TietMucVanNghe));
-      saveLocalTietMuc(list);
-    } else if (list.length === 0) {
-      // Seed default sample data if totally empty
-      list = [...INITIAL_SAMPLE_TIETMUC];
-      saveLocalTietMuc(list);
-      for (const item of list) {
-        setDoc(doc(db, 'vannghe_tietmuc', item.id), sanitizeForFirestore(item)).catch(() => {});
+    if (!isFirestoreQuotaCooldownActive()) {
+      const snap = await getDocs(collection(db, 'vannghe_tietmuc'));
+      if (!snap.empty) {
+        list = snap.docs.map(d => ({ ...d.data(), id: d.id } as TietMucVanNghe));
+        saveLocalTietMuc(list);
+      } else if (list.length === 0) {
+        // Seed default sample data if totally empty
+        list = [...INITIAL_SAMPLE_TIETMUC];
+        saveLocalTietMuc(list);
+        for (const item of list) {
+          setDoc(doc(db, 'vannghe_tietmuc', item.id), sanitizeForFirestore(item)).catch((err) => {
+            if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+          });
+        }
       }
     }
   } catch (e) {
+    if (isQuotaExceededError(e)) markFirestoreQuotaExceeded();
     console.warn('getDanhSachTietMuc note:', e);
-    if (list.length === 0) {
-      list = [...INITIAL_SAMPLE_TIETMUC];
-      saveLocalTietMuc(list);
-    }
+  }
+  if (list.length === 0) {
+    list = [...INITIAL_SAMPLE_TIETMUC];
+    saveLocalTietMuc(list);
   }
 
   const active = list.filter(item => item.status !== 'deleted');

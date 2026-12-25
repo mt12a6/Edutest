@@ -1,6 +1,11 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { sanitizeForFirestore } from './db';
+import {
+  isFirestoreQuotaCooldownActive,
+  isQuotaExceededError,
+  markFirestoreQuotaExceeded,
+} from '../lib/firestoreErrors';
 
 export type FeaturedPostColorTheme =
   | 'indigo'
@@ -284,18 +289,29 @@ function saveLocalFeaturedPostsConfig(config: FeaturedPostsConfig): void {
   } catch {}
 }
 
-export async function getFeaturedPostsConfig(): Promise<FeaturedPostsConfig> {
+let lastFeaturedFetchAt = 0;
+const FEATURED_TTL_MS = 30 * 60 * 1000;
+
+export async function getFeaturedPostsConfig(forceRefresh: boolean = false): Promise<FeaturedPostsConfig> {
+  const local = getLocalFeaturedPostsConfig();
+  const now = Date.now();
+  if (!forceRefresh && lastFeaturedFetchAt > 0 && now - lastFeaturedFetchAt < FEATURED_TTL_MS) {
+    return local;
+  }
   try {
+    if (isFirestoreQuotaCooldownActive()) return local;
     const snap = await getDoc(doc(db, 'siteSettings', 'featuredStudyPosts'));
+    lastFeaturedFetchAt = Date.now();
     if (snap.exists()) {
       const normalized = normalizeConfig(snap.data());
       saveLocalFeaturedPostsConfig(normalized);
       return normalized;
     }
   } catch (err) {
+    if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
     console.warn('getFeaturedPostsConfig firestore note:', err);
   }
-  return getLocalFeaturedPostsConfig();
+  return local;
 }
 
 export async function saveFeaturedPostsConfig(

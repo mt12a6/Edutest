@@ -162,6 +162,80 @@ export const OMRBatchGrader: React.FC<OMRBatchGraderProps> = ({
       .catch(() => setClassStudents([]));
   }, [selectedClass]);
 
+  useEffect(() => {
+    setQueue((prev) => {
+      const hasScanned = prev.some((it) => it.gradedRecord && it.status !== 'saved');
+      if (!hasScanned) return prev;
+      let changed = false;
+      const next = prev.map((it) => {
+        if (!it.gradedRecord || it.status === 'saved' || it.status === 'pending' || it.status === 'processing' || it.status === 'error') {
+          return it;
+        }
+        const vMap = batchVerificationMaps[it.id] || {};
+        const eff = buildEffectiveAnswersAndStates({
+          template,
+          analysis: it.analysis || null,
+          locked: true,
+          part1Edits: it.part1Edits,
+          part2Edits: it.part2Edits,
+          part3ShortEdits: it.part3ShortEdits || {},
+          verificationMap: vMap,
+        });
+        const breakdown = computeOMRScoreBreakdown({
+          template,
+          examCode: it.examCode || '__UNREADABLE__',
+          part1Answers: eff.part1Answers,
+          part2Answers: eff.part2Answers,
+          part1States: eff.part1States,
+          part2States: eff.part2States,
+          part3ShortAnswers: eff.part3ShortAnswers,
+          part3ShortReadings: eff.part3ShortReadings,
+          part3EssayScore: it.part3Score,
+        });
+        const prevRec = it.gradedRecord;
+        if (
+          prevRec.part1Score === breakdown.part1Score &&
+          prevRec.part2Score === breakdown.part2Score &&
+          prevRec.part3ShortScore === breakdown.part3ShortScore &&
+          prevRec.totalScore === breakdown.totalScore &&
+          prevRec.correctCount === breakdown.correctCount &&
+          prevRec.wrongCount === breakdown.wrongCount &&
+          prevRec.needsReview === breakdown.needsReview
+        ) {
+          return it;
+        }
+        changed = true;
+        return {
+          ...it,
+          gradedRecord: {
+            ...prevRec,
+            part1Results: breakdown.part1Results,
+            part2Results: breakdown.part2Results,
+            part3ShortResults: breakdown.part3ShortResults,
+            part1Score: breakdown.part1Score,
+            part1Max: breakdown.part1Max,
+            part2Score: breakdown.part2Score,
+            part2Max: breakdown.part2Max,
+            part3ShortScore: breakdown.part3ShortScore,
+            part3ShortMax: breakdown.part3ShortMax,
+            part3EssayScore: breakdown.part3EssayScore,
+            part3Max: breakdown.part3Max,
+            totalScore: breakdown.totalScore,
+            maxScore: breakdown.maxScore,
+            correctCount: breakdown.correctCount,
+            wrongCount: breakdown.wrongCount,
+            blankCount: breakdown.blankCount,
+            multipleCount: breakdown.multipleCount,
+            ambiguousCount: breakdown.ambiguousCount,
+            needsReview: breakdown.needsReview,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [template, batchVerificationMaps]);
+
   const inspectingItem = useMemo(
     () => queue.find((item) => item.id === inspectingId) || null,
     [queue, inspectingId]

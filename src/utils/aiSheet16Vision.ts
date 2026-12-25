@@ -1800,8 +1800,8 @@ export function detectAndAnalyzeAISheet16(params: {
 
   const { yLines, leftXs, rightXs } = refineGridLines(gridGray, blackRef, paperWhite);
 
-  const mcActiveCols = Math.min(12, Math.max(0, part1Count || 12));
-  const tfActiveRows = Math.min(4, Math.max(0, part2Count || 4));
+  const mcActiveCols = Math.min(12, Math.max(0, part1Count > 0 ? part1Count : 12));
+  const tfActiveRows = Math.min(4, Math.max(0, Number.isFinite(part2Count) ? part2Count : 4));
 
   const mcCal = findConsensusMcBubbleSpec(
     gridGray,

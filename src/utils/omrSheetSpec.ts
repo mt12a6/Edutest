@@ -12,7 +12,8 @@ import {
   OMRTrueFalseValue
 } from '../types/omr';
 import { Exam, Question } from '../types';
-import { evaluateShortAnswer } from './grading';
+import { evaluateShortAnswer, isMultipleChoiceCorrect } from './grading';
+import { resolveOrderedExamQuestionsByCode } from './regularAnswerSheetUtils';
 import { getCachedSchoolConfig, getDefaultPointsForQuestionType } from '../services/schoolSettingsService';
 
 export const SHORT_ANSWER_BUBBLE_CHARS = ['-', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
@@ -656,6 +657,60 @@ export function validateOMRFiducialSafety(
   };
 }
 
+export function resolveCanonicalOptionLetter(
+  rawValue?: string | null,
+  options?: Record<string, string>
+): OMROptionLetter | null {
+  if (!rawValue) return null;
+  const trimmed = String(rawValue).trim();
+  if (!trimmed) return null;
+
+  const upper = trimmed.toUpperCase();
+  if (upper === 'A' || upper === 'B' || upper === 'C' || upper === 'D') {
+    return upper;
+  }
+
+  // Handle formats like "A.", "B)", "(C)", "[D]", "Đáp án: B"
+  const cleaned = upper.replace(/^(ĐÁP\s*ÁN|DAP\s*AN|CHỌN|CHON)\s*[:.\-–]?\s*/i, '').replace(/[^A-D]/g, '');
+  if (cleaned.length === 1 && (cleaned === 'A' || cleaned === 'B' || cleaned === 'C' || cleaned === 'D')) {
+    return cleaned;
+  }
+
+  // Handle cases where correctOption stores the option text itself
+  if (options) {
+    for (const key of ['A', 'B', 'C', 'D'] as const) {
+      if (isMultipleChoiceCorrect(trimmed, key, options)) {
+        return key;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Matches an examCode string against template variants without silently falling back
+ * to an unrelated code's answer key.
+ */
+export function findMatchingExamCodeVariant(
+  examCodes: OMRKeyVariant[] | undefined,
+  examCode: string | undefined | null
+): OMRKeyVariant | null {
+  if (!examCodes || examCodes.length === 0 || !examCode) return null;
+  const cleanTarget = String(examCode).trim();
+  if (!cleanTarget || cleanTarget === '__UNREADABLE__' || cleanTarget.includes('?')) return null;
+
+  const exact = examCodes.find((v) => v.code.trim() === cleanTarget);
+  if (exact) return exact;
+
+  // Fallback for leading-zero mismatch (e.g. "0101" vs "101") only when unique
+  const strippedTarget = cleanTarget.replace(/^0+(?=\d)/, '');
+  const matches = examCodes.filter(
+    (v) => v.code.trim().replace(/^0+(?=\d)/, '') === strippedTarget
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
 /**
  * Generates deterministic shuffled answer key matching ShuffledExamExportModal's algorithm
  * so OMR grading stays synchronized with printed shuffled EduTest exams (codes 101, 102, 103, 104...).
@@ -665,41 +720,16 @@ export function buildVariantKeyFromExam(
   questions: Question[],
   code: string
 ): OMRKeyVariant {
-  const seed = (exam.id + '_' + code)
-    .split('')
-    .reduce((acc, c) => acc + c.charCodeAt(0), 0);
-
-  const shuffleWithSeed = (list: Question[], sNum: number): Question[] => {
-    if (list.length <= 1) return [...list];
-    const copy = [...list];
-    let m = copy.length;
-    let s = sNum;
-    while (m) {
-      s = (s * 9301 + 49297) % 233280;
-      const i = Math.floor((s / 233280) * m--);
-      const t = copy[m];
-      copy[m] = copy[i];
-      copy[i] = t;
-    }
-    return copy;
-  };
-
-  const p1 = questions.filter((q) => q.type === 'multiple_choice');
-  const p2 = questions.filter((q) => q.type === 'true_false');
-  const p3Short = questions.filter((q) => q.type === 'fill_blank');
-
-  // If code matches exam's own code or trialCode, preserve original order; otherwise use deterministic seeded shuffle.
-  const useOriginalOrder = Boolean(
-    (exam.examCode && exam.examCode === code) || (exam.trialCode && exam.trialCode === code)
+  const { p1: sP1, p2: sP2, p3: sP3Short } = resolveOrderedExamQuestionsByCode(
+    exam,
+    questions,
+    code
   );
-  const sP1 = useOriginalOrder ? p1 : shuffleWithSeed(p1, seed + 11);
-  const sP2 = useOriginalOrder ? p2 : shuffleWithSeed(p2, seed + 37);
-  const sP3Short = useOriginalOrder ? p3Short : shuffleWithSeed(p3Short, seed + 53);
 
   const part1Keys: Record<number, OMROptionLetter> = {};
   sP1.forEach((q, idx) => {
-    const letter = (q.correctOption || '').toUpperCase();
-    if (letter === 'A' || letter === 'B' || letter === 'C' || letter === 'D') {
+    const letter = resolveCanonicalOptionLetter(q.correctOption, q.options);
+    if (letter) {
       part1Keys[idx + 1] = letter;
     }
   });
@@ -751,7 +781,7 @@ export function createDefaultOMRTemplate(
   const defaultSchoolUpper = schoolCfg.schoolName.toUpperCase();
 
   if (linkedExam && questions.length > 0) {
-    const p1Qs = questions.filter((q) => q.type === 'multiple_choice');
+    const p1Qs = questions.filter((q) => (q.type || 'multiple_choice') === 'multiple_choice');
     const p2Qs = questions.filter((q) => q.type === 'true_false');
     const p3ShortQs = questions.filter((q) => q.type === 'fill_blank');
     const p3Qs = questions.filter((q) => q.type === 'essay');
@@ -766,8 +796,10 @@ export function createDefaultOMRTemplate(
       4
     );
 
-    const baseCodes = linkedExam.examCode
-      ? [linkedExam.examCode, '101', '102', '103', '104'].filter(
+    const trimmedExamCode = (linkedExam.examCode || '').trim();
+    const is3DigitExamCode = /^\d{3}$/.test(trimmedExamCode);
+    const baseCodes = is3DigitExamCode
+      ? [trimmedExamCode, '101', '102', '103', '104'].filter(
           (v, idx, arr) => arr.indexOf(v) === idx
         )
       : ['101', '102', '103', '104'];
@@ -948,9 +980,7 @@ export function ensureVariantKeysCoverCounts(template: OMRTemplateConfig): OMRTe
   const shortCount = Math.max(0, template.part3ShortCount || 0);
   const nextCodes = template.examCodes.map((v) => {
     const p1 = { ...v.part1Keys };
-    for (let q = 1; q <= template.part1Count; q++) {
-      if (!p1[q]) p1[q] = 'A';
-    }
+    // Do NOT fabricate 'A' for missing Part I keys — leave them unset so grading reports no_key accurately
     const p2 = { ...v.part2Keys };
     for (let q = 1; q <= template.part2Count; q++) {
       if (!p2[q]) p2[q] = { a: 'Đ', b: 'Đ', c: 'S', d: 'S' };
@@ -1016,8 +1046,7 @@ export function computeOMRScoreBreakdown(params: {
     part3ShortAnswers,
     part3ShortReadings,
   } = params;
-  const matchedVariant =
-    template.examCodes.find((v) => v.code.trim() === examCode.trim()) || null;
+  const matchedVariant = findMatchingExamCodeVariant(template.examCodes, examCode);
 
   const p1Max = template.part1Count > 0 ? template.part1TotalScore : 0;
   const p1PerQ = template.part1Count > 0 ? p1Max / template.part1Count : 0;
@@ -1032,9 +1061,9 @@ export function computeOMRScoreBreakdown(params: {
 
   const part1Results: OMRPart1QuestionResult[] = [];
   for (let q = 1; q <= template.part1Count; q++) {
-    const selected = part1Answers[q] ?? null;
+    const selected = resolveCanonicalOptionLetter(part1Answers[q]) ?? null;
     const rawState = part1States?.[q]?.state;
-    const correctOption = matchedVariant?.part1Keys?.[q];
+    const correctOption = resolveCanonicalOptionLetter(matchedVariant?.part1Keys?.[q]) ?? undefined;
 
     let status: OMRPart1QuestionResult['status'] = 'blank';
     let earned = 0;

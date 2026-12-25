@@ -10,13 +10,25 @@ import {
   where
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { ExamResult, Question } from '../types';
+import { isFirestoreQuotaCooldownActive, isQuotaExceededError, markFirestoreQuotaExceeded } from '../lib/firestoreErrors';
+import { Exam, ExamResult, Question } from '../types';
 import { OMRGradedRecord, OMRSheetImageRecord, OMRTemplateConfig } from '../types/omr';
+import { deleteOMRSheetImageLocal, getOMRSheetImageLocal, putOMRSheetImageLocal } from '../utils/omrImageStore';
+import { resolveOrderedExamQuestionsByCode } from '../utils/regularAnswerSheetUtils';
 import { sanitizeForFirestore, saveLocalResult } from './db';
 
 const LS_TEMPLATES_KEY = 'edutest_omr_templates_v1';
 const LS_RESULTS_KEY = 'edutest_omr_results_v1';
 const LS_IMAGES_KEY = 'edutest_omr_images_v1';
+const OMR_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let inMemoryTemplatesCache: { data: OMRTemplateConfig[]; expiresAt: number } | null = null;
+const inMemoryResultsCache = new Map<string, { data: OMRGradedRecord[]; expiresAt: number }>();
+
+function invalidateOMRCaches() {
+  inMemoryTemplatesCache = null;
+  inMemoryResultsCache.clear();
+}
 
 function readLocalJson<T>(key: string, fallback: T): T {
   try {
@@ -43,8 +55,18 @@ function pickNewerByTime<T extends { updatedAt?: string; createdAt?: string }>(a
   return tb >= ta ? b : a;
 }
 
-export async function getOMRTemplates(): Promise<OMRTemplateConfig[]> {
+export async function getOMRTemplates(forceRefresh: boolean = false): Promise<OMRTemplateConfig[]> {
+  const now = Date.now();
+  if (!forceRefresh && inMemoryTemplatesCache && inMemoryTemplatesCache.expiresAt > now) {
+    return inMemoryTemplatesCache.data;
+  }
+
   const local = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
+  if (isFirestoreQuotaCooldownActive()) {
+    inMemoryTemplatesCache = { data: local, expiresAt: now + 60 * 1000 };
+    return local;
+  }
+
   try {
     const snap = await getDocs(collection(db, 'omrTemplates'));
     const remote = snap.docs.map((d) => ({ ...d.data(), id: d.id } as OMRTemplateConfig));
@@ -58,9 +80,12 @@ export async function getOMRTemplates(): Promise<OMRTemplateConfig[]> {
       (a, b) => new Date(b.updatedAt || b.createdAt).getTime() - new Date(a.updatedAt || a.createdAt).getTime()
     );
     writeLocalJson(LS_TEMPLATES_KEY, combined);
+    inMemoryTemplatesCache = { data: combined, expiresAt: Date.now() + OMR_CACHE_TTL_MS };
     return combined;
   } catch (err) {
+    if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
     console.warn('getOMRTemplates Firestore fallback to local:', err);
+    inMemoryTemplatesCache = { data: local, expiresAt: Date.now() + 60 * 1000 };
     return local;
   }
 }
@@ -74,11 +99,15 @@ export async function saveOMRTemplate(template: OMRTemplateConfig): Promise<OMRT
   const local = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
   const nextLocal = [updated, ...local.filter((t) => t.id !== updated.id)];
   writeLocalJson(LS_TEMPLATES_KEY, nextLocal);
+  inMemoryTemplatesCache = null;
 
-  try {
-    await setDoc(doc(db, 'omrTemplates', updated.id), sanitizeForFirestore(updated), { merge: true });
-  } catch (err) {
-    console.warn('saveOMRTemplate Firestore note (saved locally):', err);
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      await setDoc(doc(db, 'omrTemplates', updated.id), sanitizeForFirestore(updated), { merge: true });
+    } catch (err) {
+      if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+      console.warn('saveOMRTemplate Firestore note (saved locally):', err);
+    }
   }
 
   return updated;
@@ -90,18 +119,33 @@ export async function deleteOMRTemplate(templateId: string): Promise<void> {
     LS_TEMPLATES_KEY,
     local.filter((t) => t.id !== templateId)
   );
-  try {
-    await deleteDoc(doc(db, 'omrTemplates', templateId));
-  } catch (err) {
-    console.warn('deleteOMRTemplate Firestore note:', err);
+  inMemoryTemplatesCache = null;
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      await deleteDoc(doc(db, 'omrTemplates', templateId));
+    } catch (err) {
+      if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+      console.warn('deleteOMRTemplate Firestore note:', err);
+    }
   }
 }
 
 // ==================== OMR RESULTS & ARCHIVAL IMAGES ====================
 
-export async function getOMRResults(templateId?: string): Promise<OMRGradedRecord[]> {
+export async function getOMRResults(templateId?: string, forceRefresh: boolean = false): Promise<OMRGradedRecord[]> {
+  const cacheKey = templateId || '__all__';
+  const now = Date.now();
+  const cached = inMemoryResultsCache.get(cacheKey);
+  if (!forceRefresh && cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+
   const localAll = readLocalJson<OMRGradedRecord[]>(LS_RESULTS_KEY, []);
   const localFiltered = templateId ? localAll.filter((r) => r.templateId === templateId) : localAll;
+  if (isFirestoreQuotaCooldownActive()) {
+    inMemoryResultsCache.set(cacheKey, { data: localFiltered, expiresAt: now + 60 * 1000 });
+    return localFiltered;
+  }
 
   try {
     const colRef = collection(db, 'omrResults');
@@ -136,9 +180,12 @@ export async function getOMRResults(templateId?: string): Promise<OMRGradedRecor
       )
     );
 
+    inMemoryResultsCache.set(cacheKey, { data: combined, expiresAt: Date.now() + OMR_CACHE_TTL_MS });
     return combined;
   } catch (err) {
+    if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
     console.warn('getOMRResults Firestore fallback to local:', err);
+    inMemoryResultsCache.set(cacheKey, { data: localFiltered, expiresAt: Date.now() + 60 * 1000 });
     return localFiltered;
   }
 }
@@ -154,6 +201,12 @@ export async function syncAllOMRDataFromCloud(templateId?: string): Promise<{
   syncedAt: string;
 }> {
   const syncedAt = new Date().toISOString();
+  if (isFirestoreQuotaCooldownActive()) {
+    const localTemplates = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
+    const localAll = readLocalJson<OMRGradedRecord[]>(LS_RESULTS_KEY, []);
+    const results = templateId ? localAll.filter((r) => r.templateId === templateId) : localAll;
+    return { templates: localTemplates, results, synced: false, syncedAt };
+  }
   try {
     // 1. Fetch remote templates and push any newer local templates
     const localTemplates = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
@@ -220,8 +273,10 @@ export async function syncAllOMRDataFromCloud(templateId?: string): Promise<{
       )
     );
 
+    invalidateOMRCaches();
     return { templates, results, synced: true, syncedAt };
   } catch (err) {
+    if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
     console.warn('syncAllOMRDataFromCloud note:', err);
     const localTemplates = readLocalJson<OMRTemplateConfig[]>(LS_TEMPLATES_KEY, []);
     const localAll = readLocalJson<OMRGradedRecord[]>(LS_RESULTS_KEY, []);
@@ -233,7 +288,8 @@ export async function syncAllOMRDataFromCloud(templateId?: string): Promise<{
 export async function saveOMRGradedResult(
   record: OMRGradedRecord,
   sheetImage?: { dataUrl: string; width: number; height: number } | null,
-  linkedQuestions?: Question[]
+  linkedQuestions?: Question[],
+  linkedExam?: Exam | null
 ): Promise<{ result: OMRGradedRecord; firestoreSynced: boolean }> {
   const now = new Date().toISOString();
   const hasImg = Boolean(sheetImage?.dataUrl) || record.hasImage;
@@ -275,16 +331,17 @@ export async function saveOMRGradedResult(
     })),
   };
 
-  // 1. Persist locally first for instant reliability
+  // 1. Persist locally first for instant reliability (scores in localStorage, full sheet images in IndexedDB)
   const localAll = readLocalJson<OMRGradedRecord[]>(LS_RESULTS_KEY, []);
   writeLocalJson(LS_RESULTS_KEY, [
     compactRecord,
     ...localAll.filter((r) => r.id !== compactRecord.id),
   ]);
+  inMemoryResultsCache.clear();
 
+  let imgDoc: OMRSheetImageRecord | null = null;
   if (sheetImage?.dataUrl) {
-    const imgCache = readLocalJson<Record<string, OMRSheetImageRecord>>(LS_IMAGES_KEY, {});
-    imgCache[compactRecord.id] = {
+    imgDoc = {
       id: compactRecord.id,
       resultId: compactRecord.id,
       templateId: compactRecord.templateId,
@@ -293,61 +350,76 @@ export async function saveOMRGradedResult(
       height: sheetImage.height,
       createdAt: now,
     };
-    // Trim local image cache to latest 20 sheets so localStorage doesn't overflow 5MB
-    const entries = Object.values(imgCache).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-    const trimmed: Record<string, OMRSheetImageRecord> = {};
-    entries.slice(0, 20).forEach((item) => {
-      trimmed[item.id] = item;
-    });
-    writeLocalJson(LS_IMAGES_KEY, trimmed);
+    const storedInIDB = await putOMRSheetImageLocal(imgDoc);
+    if (!storedInIDB) {
+      // Fallback to localStorage only if IndexedDB is unavailable
+      const imgCache = readLocalJson<Record<string, OMRSheetImageRecord>>(LS_IMAGES_KEY, {});
+      imgCache[compactRecord.id] = imgDoc;
+      const entries = Object.values(imgCache).sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+      const trimmed: Record<string, OMRSheetImageRecord> = {};
+      entries.slice(0, 12).forEach((item) => {
+        trimmed[item.id] = item;
+      });
+      writeLocalJson(LS_IMAGES_KEY, trimmed);
+    }
   }
 
   let firestoreSynced = false;
-  try {
-    await setDoc(doc(db, 'omrResults', compactRecord.id), sanitizeForFirestore(compactRecord), {
-      merge: true,
-    });
-    if (sheetImage?.dataUrl) {
-      const imgDoc: OMRSheetImageRecord = {
-        id: compactRecord.id,
-        resultId: compactRecord.id,
-        templateId: compactRecord.templateId,
-        imageDataUrl: sheetImage.dataUrl,
-        width: sheetImage.width,
-        height: sheetImage.height,
-        createdAt: now,
-      };
-      await setDoc(doc(db, 'omrSheetImages', compactRecord.id), sanitizeForFirestore(imgDoc), {
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      await setDoc(doc(db, 'omrResults', compactRecord.id), sanitizeForFirestore(compactRecord), {
         merge: true,
       });
+      if (imgDoc) {
+        await setDoc(doc(db, 'omrSheetImages', compactRecord.id), sanitizeForFirestore(imgDoc), {
+          merge: true,
+        });
+      }
+      firestoreSynced = true;
+    } catch (err) {
+      if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+      console.warn('saveOMRGradedResult Firestore warning (preserved locally):', err);
     }
-    firestoreSynced = true;
-  } catch (err) {
-    console.warn('saveOMRGradedResult Firestore warning (preserved locally):', err);
   }
 
   // 2. Also sync into main EduTest `results` if linked to an existing Exam
   if (compactRecord.examId) {
-    await syncOMRToExamResults(compactRecord, linkedQuestions);
+    await syncOMRToExamResults(compactRecord, linkedQuestions, linkedExam);
   }
 
   return { result: compactRecord, firestoreSynced };
 }
 
 export async function getOMRSheetImage(resultId: string): Promise<OMRSheetImageRecord | null> {
+  // 1. Check high-capacity IndexedDB first (keeps full class PDF scans locally without 5MB limit)
+  const idbHit = await getOMRSheetImageLocal(resultId);
+  if (idbHit?.imageDataUrl) {
+    return idbHit;
+  }
+
+  // 2. Legacy localStorage fallback
   const localCache = readLocalJson<Record<string, OMRSheetImageRecord>>(LS_IMAGES_KEY, {});
   if (localCache[resultId]?.imageDataUrl) {
     return localCache[resultId];
   }
-  try {
-    const snap = await getDoc(doc(db, 'omrSheetImages', resultId));
-    if (snap.exists()) {
-      return snap.data() as OMRSheetImageRecord;
+
+  // 3. Firestore fallback if not in quota cooldown
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      const snap = await getDoc(doc(db, 'omrSheetImages', resultId));
+      if (snap.exists()) {
+        const remote = snap.data() as OMRSheetImageRecord;
+        if (remote?.imageDataUrl) {
+          void putOMRSheetImageLocal(remote);
+        }
+        return remote;
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+      console.warn('getOMRSheetImage note:', err);
     }
-  } catch (err) {
-    console.warn('getOMRSheetImage note:', err);
   }
   return null;
 }
@@ -358,29 +430,45 @@ export async function deleteOMRGradedResult(resultId: string): Promise<void> {
     LS_RESULTS_KEY,
     localAll.filter((r) => r.id !== resultId)
   );
+  inMemoryResultsCache.clear();
+  await deleteOMRSheetImageLocal(resultId);
   const imgCache = readLocalJson<Record<string, OMRSheetImageRecord>>(LS_IMAGES_KEY, {});
   if (imgCache[resultId]) {
     delete imgCache[resultId];
     writeLocalJson(LS_IMAGES_KEY, imgCache);
   }
-  try {
-    await deleteDoc(doc(db, 'omrResults', resultId));
-    await deleteDoc(doc(db, 'omrSheetImages', resultId));
-  } catch (err) {
-    console.warn('deleteOMRGradedResult Firestore note:', err);
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      await deleteDoc(doc(db, 'omrResults', resultId));
+      await deleteDoc(doc(db, 'omrSheetImages', resultId));
+    } catch (err) {
+      if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
+      console.warn('deleteOMRGradedResult Firestore note:', err);
+    }
   }
 }
 
 async function syncOMRToExamResults(
   record: OMRGradedRecord,
-  linkedQuestions?: Question[]
+  linkedQuestions?: Question[],
+  linkedExam?: Exam | null
 ): Promise<void> {
   if (!record.examId) return;
   const answersMap: Record<string, any> = {};
   if (linkedQuestions && linkedQuestions.length > 0) {
-    const p1Qs = linkedQuestions.filter((q) => q.type === 'multiple_choice');
-    const p2Qs = linkedQuestions.filter((q) => q.type === 'true_false');
-    const p3ShortQs = linkedQuestions.filter((q) => q.type === 'fill_blank');
+    const sortedFallback = [...linkedQuestions].sort(
+      (a, b) => (a.questionNumber ?? 0) - (b.questionNumber ?? 0)
+    );
+    const ordered = linkedExam
+      ? resolveOrderedExamQuestionsByCode(linkedExam, linkedQuestions, record.examCode)
+      : {
+          p1: sortedFallback.filter((q) => (q.type || 'multiple_choice') === 'multiple_choice'),
+          p2: sortedFallback.filter((q) => q.type === 'true_false'),
+          p3: sortedFallback.filter((q) => q.type === 'fill_blank'),
+        };
+    const p1Qs = ordered.p1;
+    const p2Qs = ordered.p2;
+    const p3ShortQs = ordered.p3;
     record.part1Results.forEach((r, idx) => {
       const targetQ = p1Qs[idx];
       if (targetQ && r.selectedOption) {

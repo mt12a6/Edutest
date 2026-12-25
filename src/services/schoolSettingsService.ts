@@ -1,5 +1,10 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import {
+  isFirestoreQuotaCooldownActive,
+  isQuotaExceededError,
+  markFirestoreQuotaExceeded,
+} from '../lib/firestoreErrors';
 
 export type DefaultExamFontFamily = 'Arial' | 'Times New Roman';
 
@@ -81,10 +86,19 @@ export function getCachedSchoolConfig(): SchoolConfig {
   return inMemoryConfig;
 }
 
-export async function loadSchoolConfig(): Promise<SchoolConfig> {
+let lastRemoteFetchAt = 0;
+const CONFIG_TTL_MS = 30 * 60 * 1000;
+
+export async function loadSchoolConfig(forceRefresh: boolean = false): Promise<SchoolConfig> {
   const local = getCachedSchoolConfig();
+  const now = Date.now();
+  if (!forceRefresh && lastRemoteFetchAt > 0 && now - lastRemoteFetchAt < CONFIG_TTL_MS) {
+    return local;
+  }
   try {
+    if (isFirestoreQuotaCooldownActive()) return local;
     const snap = await getDoc(doc(db, 'siteSettings', 'schoolConfig'));
+    lastRemoteFetchAt = Date.now();
     if (snap.exists()) {
       const remote = normalizeConfig(snap.data() as Partial<SchoolConfig>);
       inMemoryConfig = remote;
@@ -93,7 +107,8 @@ export async function loadSchoolConfig(): Promise<SchoolConfig> {
       }
       return remote;
     }
-  } catch {
+  } catch (err) {
+    if (isQuotaExceededError(err)) markFirestoreQuotaExceeded();
     // Graceful fallback to local/default config
   }
   return local;

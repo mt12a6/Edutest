@@ -15,6 +15,7 @@ import {
   onSnapshot
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { isQuotaExceededError, markFirestoreQuotaExceeded, isFirestoreQuotaCooldownActive } from '../lib/firestoreErrors';
 import { getDefaultPointsForQuestionType } from './schoolSettingsService';
 import { 
   UserProfile, 
@@ -113,11 +114,13 @@ export const STORAGE_TEACHER_SCOPE_KEY = 'edutest_teacher_scope';
 // In-memory & session storage caches provide sub-15ms data access for students and teachers
 let inMemoryExamsCache: { data: Exam[]; expiresAt: number } | null = null;
 let inMemoryResultsCache: { data: ExamResult[]; expiresAt: number } | null = null;
+let inMemoryUsersCache: { data: UserProfile[]; expiresAt: number } | null = null;
+let inMemoryAttemptsCache: { data: ExamAttempt[]; expiresAt: number } | null = null;
 const inMemoryQuestionsCache = new Map<string, { data: Question[]; expiresAt: number }>();
 let inMemoryClassesCache: { data: SchoolClass[]; expiresAt: number } | null = null;
 let inMemorySubjectsCache: { data: Subject[]; expiresAt: number } | null = null;
 
-const CACHE_TTL_MS = 45 * 1000; // 45 seconds TTL for background freshness
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes TTL to protect Firestore free-tier daily read quota
 
 export function invalidateExamsCache() {
   inMemoryExamsCache = null;
@@ -125,6 +128,10 @@ export function invalidateExamsCache() {
 
 export function invalidateResultsCache() {
   inMemoryResultsCache = null;
+}
+
+export function invalidateUsersCache() {
+  inMemoryUsersCache = null;
 }
 
 export function invalidateQuestionsCache(examId?: string) {
@@ -308,6 +315,7 @@ function getLocalUsers(): UserProfile[] {
 }
 
 function saveLocalUsers(users: UserProfile[]) {
+  inMemoryUsersCache = null;
   try {
     localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(users));
   } catch (e) {
@@ -726,14 +734,19 @@ export async function syncOfficial358Students(options?: {
   return result;
 }
 
-export async function getAllUsers(): Promise<UserProfile[]> {
+export async function getAllUsers(forceRefresh: boolean = false): Promise<UserProfile[]> {
+  const now = Date.now();
+  if (!forceRefresh && inMemoryUsersCache && inMemoryUsersCache.expiresAt > now) {
+    return inMemoryUsersCache.data;
+  }
+
   const collectionPath = 'users';
   const deletedIds = getDeletedUserIds();
   let localList = getLocalUsers().filter(u => !deletedIds.includes(u.id));
 
   // Ensure official 358-student roster is synced locally once
   if (!isOfficialRosterSyncedLocally()) {
-    await syncOfficial358Students({ skipFirestore: false });
+    await syncOfficial358Students({ skipFirestore: isFirestoreQuotaCooldownActive() });
     localList = getLocalUsers().filter(u => !deletedIds.includes(u.id));
   }
 
@@ -745,6 +758,11 @@ export async function getAllUsers(): Promise<UserProfile[]> {
     ];
     saveLocalUsers(localList);
     localStorage.setItem('edutest_users_initialized', 'true');
+  }
+
+  if (isFirestoreQuotaCooldownActive()) {
+    inMemoryUsersCache = { data: localList, expiresAt: now + 60 * 1000 };
+    return localList;
   }
 
   try {
@@ -772,9 +790,14 @@ export async function getAllUsers(): Promise<UserProfile[]> {
 
     const combined = Array.from(mergedMap.values());
     saveLocalUsers(combined);
+    inMemoryUsersCache = { data: combined, expiresAt: Date.now() + CACHE_TTL_MS };
     return combined;
   } catch (err) {
+    if (isQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
     console.warn('Firestore fetch users note, returning local cache:', err);
+    inMemoryUsersCache = { data: localList, expiresAt: Date.now() + 60 * 1000 };
     return localList;
   }
 }
@@ -1028,16 +1051,19 @@ export async function loginWithUsernamePassword(identifier: string, password: st
     return null;
   }
 
-  // 1. Query Firestore first for Admin / Teacher accounts (real-time cross-device sync)
-  try {
-    const snap = await getDocs(collection(db, 'users'));
-    for (const d of snap.docs) {
-      const data = d.data() as UserProfile;
-      const matchIdentifier = (data.username && data.username.trim().toLowerCase() === clean) ||
-                              (data.email && data.email.trim().toLowerCase() === clean) ||
-                              (data.sbd && data.sbd.trim().toLowerCase() === clean) ||
-                              (d.id.toLowerCase() === clean);
-      if (matchIdentifier) {
+  // 1. Targeted O(1) Firestore lookup for Admin / Teacher accounts (avoids full collection scan of 360+ docs)
+  if (!isFirestoreQuotaCooldownActive()) {
+    try {
+      const candidateQueries = [
+        query(collection(db, 'users'), where('username', '==', cleanRaw), limit(1)),
+        query(collection(db, 'users'), where('username', '==', clean), limit(1)),
+        query(collection(db, 'users'), where('email', '==', clean), limit(1)),
+      ];
+      for (const cq of candidateQueries) {
+        const snap = await getDocs(cq);
+        if (snap.empty) continue;
+        const d = snap.docs[0];
+        const data = d.data() as UserProfile;
         if (data.status === 'disabled') return null;
         const uPass = data.password ? data.password.trim() : '123456';
         if (uPass === inputPass || (!data.password && inputPass === '123456')) {
@@ -1047,9 +1073,12 @@ export async function loginWithUsernamePassword(identifier: string, password: st
           return matchedUser;
         }
       }
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded();
+      }
+      console.warn('Firestore live user check note, checking local cache:', err);
     }
-  } catch (err) {
-    console.warn('Firestore live user check note, checking local cache:', err);
   }
 
   // 2. Check local users fallback (in case offline or local cache)
@@ -2649,6 +2678,11 @@ export async function getAllResults(forceRefresh: boolean = false): Promise<Exam
   }
 
   const local = getLocalResults();
+  if (isFirestoreQuotaCooldownActive()) {
+    inMemoryResultsCache = { data: local, expiresAt: Date.now() + 60 * 1000 };
+    return local;
+  }
+
   try {
     const snap = await getDocs(collection(db, 'results'));
     const firestoreResults = snap.docs.map(d => ({ ...d.data(), id: d.id } as ExamResult));
@@ -2680,6 +2714,10 @@ export async function getAllResults(forceRefresh: boolean = false): Promise<Exam
     performanceTracker.recordSample('results_sync', 'getAllResults (network)', performance.now() - startTime, false);
     return resultList;
   } catch (err) {
+    if (isQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+    inMemoryResultsCache = { data: local, expiresAt: Date.now() + 60 * 1000 };
     performanceTracker.recordSample('results_sync', 'getAllResults (fallback)', performance.now() - startTime, false);
     return local;
   }
@@ -2732,7 +2770,12 @@ export async function getAttemptById(attemptId: string): Promise<ExamAttempt | n
   return null;
 }
 
-export async function getAllAttempts(): Promise<ExamAttempt[]> {
+export async function getAllAttempts(forceRefresh: boolean = false): Promise<ExamAttempt[]> {
+  const now = Date.now();
+  if (!forceRefresh && inMemoryAttemptsCache && inMemoryAttemptsCache.expiresAt > now) {
+    return inMemoryAttemptsCache.data;
+  }
+
   const localList: ExamAttempt[] = [];
   try {
     const raw = localStorage.getItem('edutest_custom_attempts');
@@ -2746,6 +2789,11 @@ export async function getAllAttempts(): Promise<ExamAttempt[]> {
     // ignore
   }
 
+  if (isFirestoreQuotaCooldownActive()) {
+    inMemoryAttemptsCache = { data: localList, expiresAt: now + 60 * 1000 };
+    return localList;
+  }
+
   try {
     const snap = await getDocs(collection(db, 'attempts'));
     const firestoreAttempts = snap.docs.map(d => ({ ...d.data(), id: d.id } as ExamAttempt));
@@ -2757,8 +2805,14 @@ export async function getAllAttempts(): Promise<ExamAttempt[]> {
         map.set(a.id, a);
       }
     });
-    return Array.from(map.values());
-  } catch {
+    const combined = Array.from(map.values());
+    inMemoryAttemptsCache = { data: combined, expiresAt: Date.now() + CACHE_TTL_MS };
+    return combined;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      markFirestoreQuotaExceeded();
+    }
+    inMemoryAttemptsCache = { data: localList, expiresAt: Date.now() + 60 * 1000 };
     return localList;
   }
 }

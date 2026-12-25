@@ -142,7 +142,7 @@ export const ShuffledExamExportModal: React.FC<ShuffledExamExportModalProps> = (
     setIsExporting(true);
     try {
       const targetCodes = allVariants ? variantCodes : [currentVariant.code];
-      const omrTpl = buildExamPrintOMRTemplate(exam, currentVariant.questions, {
+      const omrTpl = buildExamPrintOMRTemplate(exam, questions, {
         presetId: 'auto',
         schoolName: schoolCfg.schoolName.toUpperCase(),
         examSessionLabel: 'BÀI KIỂM TRA ĐÁNH GIÁ ĐỊNH KỲ',

@@ -43,7 +43,9 @@ import {
   buildVariantKeyFromExam,
   computeOMRScoreBreakdown,
   createDefaultOMRTemplate,
-  ensureVariantKeysCoverCounts
+  ensureVariantKeysCoverCounts,
+  findMatchingExamCodeVariant,
+  resolveCanonicalOptionLetter
 } from '../../utils/omrSheetSpec';
 import {
   cloneTemplateAsCustom,
@@ -333,7 +335,11 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
     record: OMRGradedRecord,
     sheetImage: { dataUrl: string; width: number; height: number } | null
   ) => {
-    const { result } = await saveOMRGradedResult(record, sheetImage, linkedQuestions);
+    const targetExam =
+      exams.find((e) => e.id === (record.examId || activeTemplate?.linkedExamId)) ||
+      initialExam ||
+      null;
+    const { result } = await saveOMRGradedResult(record, sheetImage, linkedQuestions, targetExam);
     setResults((prev) => [result, ...prev.filter((r) => r.id !== result.id)]);
     if (onGradedSuccess) onGradedSuccess();
   };
@@ -399,7 +405,11 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
       needsReview: false,
     };
 
-    await saveOMRGradedResult(updated, null, linkedQuestions);
+    const targetExam =
+      exams.find((e) => e.id === (updated.examId || activeTemplate?.linkedExamId)) ||
+      initialExam ||
+      null;
+    await saveOMRGradedResult(updated, null, linkedQuestions, targetExam);
     setResults((prev) => [updated, ...prev.filter((r) => r.id !== updated.id)]);
     setInspectingRecord(null);
     if (onGradedSuccess) onGradedSuccess();
@@ -415,6 +425,32 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
     () => activeTemplate?.examCodes.find((v) => v.code === editingCode) || activeTemplate?.examCodes[0],
     [activeTemplate, editingCode]
   );
+
+  const code101MismatchInfo = useMemo(() => {
+    if (!activeTemplate?.linkedExamId || linkedQuestions.length === 0) return null;
+    const linkedEx = exams.find((e) => e.id === activeTemplate.linkedExamId);
+    if (!linkedEx) return null;
+    const saved101 = findMatchingExamCodeVariant(activeTemplate.examCodes, '101');
+    if (!saved101) return null;
+    const expected101 = buildVariantKeyFromExam(linkedEx, linkedQuestions, '101');
+    const maxQ = Math.min(activeTemplate.part1Count, Object.keys(expected101.part1Keys).length);
+    if (maxQ === 0) return null;
+    const diffQuestions: number[] = [];
+    for (let q = 1; q <= maxQ; q++) {
+      const savedOpt = resolveCanonicalOptionLetter(saved101.part1Keys?.[q]);
+      const expectedOpt = resolveCanonicalOptionLetter(expected101.part1Keys?.[q]);
+      if (savedOpt !== expectedOpt) {
+        diffQuestions.push(q);
+      }
+    }
+    if (diffQuestions.length === 0) return null;
+    return {
+      code: saved101.code,
+      diffCount: diffQuestions.length,
+      totalChecked: maxQ,
+      previewDiffs: diffQuestions.slice(0, 6),
+    };
+  }, [activeTemplate, linkedQuestions, exams]);
 
   const handleAddExamCode = async () => {
     if (!activeTemplate) return;
@@ -743,6 +779,30 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
             </button>
           </div>
         )}
+
+        {code101MismatchInfo && (
+          <div className="p-3 px-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Đáp án <strong>Mã {code101MismatchInfo.code}</strong> đang lưu trong mẫu OMR khác với đề gốc ở{' '}
+                <strong>
+                  {code101MismatchInfo.diffCount}/{code101MismatchInfo.totalChecked} câu Phần I
+                </strong>{' '}
+                (VD: câu {code101MismatchInfo.previewDiffs.join(', ')}). Hãy bấm{' '}
+                <strong>Đồng bộ từ đề</strong> để cập nhật đúng đáp án trước khi chấm.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleResyncLinkedExam}
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Đồng bộ từ đề</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Tab 1: Live Camera OMR Scanner */}
@@ -887,13 +947,17 @@ export const OMRModuleManager: React.FC<OMRModuleManagerProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
                     {Array.from({ length: activeTemplate.part1Count }, (_, idx) => {
                       const qNum = idx + 1;
-                      const current = activeVariant.part1Keys[qNum] || 'A';
+                      const current = activeVariant.part1Keys[qNum];
                       return (
                         <div
                           key={`key-p1-${qNum}`}
-                          className="p-2 rounded-xl border border-slate-200 flex items-center justify-between gap-2 text-xs"
+                          className={`p-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                            current ? 'border-slate-200' : 'border-amber-300 bg-amber-50/60'
+                          }`}
                         >
-                          <span className="font-bold text-slate-700 tabular-nums">C.{qNum}</span>
+                          <span className="font-bold text-slate-700 tabular-nums" title={current ? undefined : 'Chưa có đáp án chuẩn'}>
+                            C.{qNum}
+                          </span>
                           <div className="flex gap-1">
                             {(['A', 'B', 'C', 'D'] as OMROptionLetter[]).map((opt) => (
                               <button

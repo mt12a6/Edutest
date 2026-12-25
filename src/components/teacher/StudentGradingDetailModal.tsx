@@ -29,6 +29,7 @@ import {
   evaluateTrueFalseQuestion as evalTF,
   calculateExamSubmissionBreakdown 
 } from '../../utils/grading';
+import { resolveCanonicalOptionLetter } from '../../utils/omrSheetSpec';
 
 interface StudentGradingDetailModalProps {
   isOpen: boolean;
@@ -902,8 +903,10 @@ export const StudentGradingDetailModal: React.FC<StudentGradingDetailModalProps>
                         {(['A', 'B', 'C', 'D'] as const).map(key => {
                           const text = q.options?.[key];
                           if (!text && text !== '0') return null;
-                          const isCorrect = q.correctOption === key;
-                          const isChosen = studentAnswers[q.id] === key;
+                          const canonicalCorrect = resolveCanonicalOptionLetter(q.correctOption, q.options);
+                          const canonicalChosen = resolveCanonicalOptionLetter(studentAnswers[q.id], q.options);
+                          const isCorrect = canonicalCorrect === key;
+                          const isChosen = canonicalChosen === key;
 
                           let style = 'bg-slate-50 border-slate-200 text-slate-700';
                           if (isCorrect && isChosen) {

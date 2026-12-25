@@ -17,6 +17,7 @@ import {
 } from '../../types/omr';
 import {
   computeOMRScoreBreakdown,
+  findMatchingExamCodeVariant,
   getObjectiveScoreSummary,
   getPart1ColumnLayout,
 } from '../../utils/omrSheetSpec';
@@ -96,8 +97,7 @@ export const OMRManualSheetGrader: React.FC<OMRManualSheetGraderProps> = ({
   };
 
   const activeVariant = useMemo(
-    () =>
-      template.examCodes.find((v) => v.code === examCodeInput) || template.examCodes[0],
+    () => findMatchingExamCodeVariant(template.examCodes, examCodeInput),
     [template.examCodes, examCodeInput]
   );
 

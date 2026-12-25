@@ -9,7 +9,7 @@ import {
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider, getGoogleWorkspaceProvider, GOOGLE_DRIVE_OMR_SCOPES } from '../lib/firebase';
 import { UserProfile, UserRole } from '../types';
-import { handleFirestoreError, OperationType } from '../lib/firestoreErrors';
+import { handleFirestoreError, OperationType, isQuotaExceededError, markFirestoreQuotaExceeded, isFirestoreQuotaCooldownActive } from '../lib/firestoreErrors';
 import { ShieldAlert } from 'lucide-react';
 
 interface AuthContextType {
@@ -102,6 +102,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const userDocRef = doc(db, 'users', currentUser.uid);
+      const cachedKey = `edutest_cached_profile_${currentUser.uid}`;
+      const readCachedProfile = (): UserProfile | null => {
+        try {
+          const raw = localStorage.getItem(cachedKey);
+          return raw ? (JSON.parse(raw) as UserProfile) : null;
+        } catch {
+          return null;
+        }
+      };
+      const writeCachedProfile = (p: UserProfile) => {
+        try {
+          localStorage.setItem(cachedKey, JSON.stringify(p));
+        } catch {
+          // ignore
+        }
+      };
+      const buildFallbackProfile = (): UserProfile => {
+        const cached = readCachedProfile();
+        if (cached) return cached;
+        const isBootstrapAdmin = isSuperAdminEmail(currentUser.email);
+        return {
+          id: currentUser.uid,
+          email: currentUser.email || '',
+          displayName: currentUser.displayName || (currentUser.email ? currentUser.email.split('@')[0] : 'Người dùng'),
+          photoURL: currentUser.photoURL || undefined,
+          role: isBootstrapAdmin ? 'admin' : 'student',
+          status: 'active',
+          createdAt: new Date().toISOString()
+        };
+      };
+
+      // If quota cooldown is active, serve cached/bootstrap profile immediately without burning reads
+      if (isFirestoreQuotaCooldownActive()) {
+        const fallback = buildFallbackProfile();
+        setProfile(fallback);
+        setActiveRole(fallback.role);
+        setIsLoading(false);
+        return;
+      }
 
       try {
         const docSnap = await getDoc(userDocRef);
@@ -132,21 +171,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
+        writeCachedProfile(userProfile);
         setProfile(userProfile);
         setActiveRole(userProfile.role);
       } catch (err) {
-        console.error('Error fetching/creating user profile:', err);
-        // Do not crash, still set basic profile
-        const isBootstrapAdmin = isSuperAdminEmail(currentUser.email);
-        setProfile({
-          id: currentUser.uid,
-          email: currentUser.email || '',
-          displayName: currentUser.displayName || 'Người dùng',
-          role: isBootstrapAdmin ? 'admin' : 'student',
-          status: 'active',
-          createdAt: new Date().toISOString()
-        });
-        setActiveRole(isBootstrapAdmin ? 'admin' : 'student');
+        if (isQuotaExceededError(err)) {
+          markFirestoreQuotaExceeded();
+          console.warn('Firestore daily quota reached; using cached/fallback user profile.');
+        } else {
+          console.warn('Error fetching/creating user profile (using fallback):', err);
+        }
+        const fallback = buildFallbackProfile();
+        setProfile(fallback);
+        setActiveRole(fallback.role);
       } finally {
         setIsLoading(false);
       }
@@ -159,7 +196,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Listen to profile updates & Enforce single active session ONLY for students
   useEffect(() => {
-    if (!user) return;
+    if (!user || profile?.role !== 'student' || isFirestoreQuotaCooldownActive()) return;
     const unsub = onSnapshot(doc(db, 'users', user.uid), (snapshot) => {
       if (snapshot.exists()) {
         const data = snapshot.data() as UserProfile;
@@ -181,10 +218,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveRole(data.role);
       }
     }, (err) => {
+      if (isQuotaExceededError(err)) {
+        markFirestoreQuotaExceeded();
+      }
       console.warn('Profile snapshot listener warning:', err.message);
     });
     return () => unsub();
-  }, [user]);
+  }, [user?.uid, profile?.role]);
 
 
   const loginWithGoogle = async () => {

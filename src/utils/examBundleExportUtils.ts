@@ -96,10 +96,12 @@ export function buildExamPrintOMRTemplate(
   const schoolCfg = getCachedSchoolConfig();
   const fontFamily = options.fontFamily || schoolCfg.defaultFontFamily || 'Arial';
   const schoolUpper = (options.schoolName || schoolCfg.schoolName).toUpperCase();
+  const trimmedExamCode = (exam.examCode || '').trim();
+  const defaultFirstCode = /^\d{3}$/.test(trimmedExamCode) ? trimmedExamCode : '101';
   const codeList =
     options.codes && options.codes.length > 0
       ? options.codes
-      : [exam.examCode || '101', '102', '103', '104'].filter((v, i, a) => a.indexOf(v) === i);
+      : [defaultFirstCode, '101', '102', '103', '104'].filter((v, i, a) => a.indexOf(v) === i);
   const syncedVariants = codeList.map((c) => buildVariantKeyFromExam(exam, questions, c));
 
   if (options.presetId && options.presetId !== 'auto' && options.presetId !== 'custom') {

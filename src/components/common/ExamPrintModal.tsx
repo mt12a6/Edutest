@@ -47,48 +47,12 @@ interface ExamPrintModalProps {
   mode?: ExamPrintMode | 'answer_key';
 }
 
-function deterministicShuffleQuestions(list: Question[], seedNum: number): Question[] {
-  if (list.length <= 1) return [...list];
-  const copy = [...list];
-  let m = copy.length;
-  let s = seedNum;
-  while (m) {
-    s = (s * 9301 + 49297) % 233280;
-    const i = Math.floor((s / 233280) * m--);
-    const tmp = copy[m];
-    copy[m] = copy[i];
-    copy[i] = tmp;
-  }
-  return copy;
-}
-
 function getQuestionsForCode(
   exam: Exam,
   questions: Question[],
   code: string
 ): { p1: Question[]; p2: Question[]; p3: Question[]; p4: Question[] } {
-  const p1Raw = questions.filter((q) => q.type === 'multiple_choice');
-  const p2Raw = questions.filter((q) => q.type === 'true_false');
-  const p3Raw = questions.filter((q) => q.type === 'fill_blank');
-  const p4Raw = questions.filter((q) => q.type === 'essay');
-
-  const useOriginalOrder = Boolean(
-    (exam.examCode && exam.examCode === code) || (exam.trialCode && exam.trialCode === code)
-  );
-  if (useOriginalOrder) {
-    return { p1: p1Raw, p2: p2Raw, p3: p3Raw, p4: p4Raw };
-  }
-
-  const seed = (exam.id + '_' + code)
-    .split('')
-    .reduce((acc, c) => acc + c.charCodeAt(0), 0);
-
-  return {
-    p1: deterministicShuffleQuestions(p1Raw, seed + 11),
-    p2: deterministicShuffleQuestions(p2Raw, seed + 37),
-    p3: deterministicShuffleQuestions(p3Raw, seed + 53),
-    p4: deterministicShuffleQuestions(p4Raw, seed + 73),
-  };
+  return getQuestionsForExamCode(exam, questions, code);
 }
 
 export const ExamPrintModal: React.FC<ExamPrintModalProps> = ({

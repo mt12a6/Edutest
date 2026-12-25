@@ -272,15 +272,29 @@ export function resolveOrderedExamQuestionsByCode(
   questions: Question[],
   code: string
 ): { p1: Question[]; p2: Question[]; p3: Question[]; p4: Question[] } {
-  const p1Raw = questions.filter((q) => q.type === 'multiple_choice');
-  const p2Raw = questions.filter((q) => q.type === 'true_false');
-  const p3Raw = questions.filter((q) => q.type === 'fill_blank');
-  const p4Raw = questions.filter((q) => q.type === 'essay');
+  const sortedQuestions = [...questions].sort(
+    (a, b) => (a.questionNumber ?? 0) - (b.questionNumber ?? 0)
+  );
+  const p1Raw = sortedQuestions.filter((q) => (q.type || 'multiple_choice') === 'multiple_choice');
+  const p2Raw = sortedQuestions.filter((q) => q.type === 'true_false');
+  const p3Raw = sortedQuestions.filter((q) => q.type === 'fill_blank');
+  const p4Raw = sortedQuestions.filter((q) => q.type === 'essay');
+
+  const normalizeCodeKey = (val?: string | null) =>
+    (val || '').trim().replace(/^0+(?=\d)/, '');
 
   const normalizedCode = (code || exam.examCode || exam.trialCode || '101').trim();
+  const codeKey = normalizeCodeKey(normalizedCode);
+  const examCodeKey = normalizeCodeKey(exam.examCode);
+  const trialCodeKey = normalizeCodeKey(exam.trialCode);
+  const has3DigitCustomExamCode = /^\d{3}$/.test((exam.examCode || '').trim());
+
+  // Default exam code "101" (and "0101") ALWAYS preserves the original exam question order
+  // unless the teacher explicitly set a different 3-digit base examCode (e.g. "201").
   const useOriginalOrder = Boolean(
-    (exam.examCode && exam.examCode === normalizedCode) ||
-      (exam.trialCode && exam.trialCode === normalizedCode)
+    (examCodeKey && examCodeKey === codeKey) ||
+      (trialCodeKey && trialCodeKey === codeKey) ||
+      (codeKey === '101' && (!has3DigitCustomExamCode || examCodeKey === '101'))
   );
   if (useOriginalOrder) {
     return { p1: p1Raw, p2: p2Raw, p3: p3Raw, p4: p4Raw };

@@ -51,6 +51,7 @@ import {
 } from '../../utils/omrBatchProcessor';
 import {
   computeOMRScoreBreakdown,
+  findMatchingExamCodeVariant,
   generateOMRSheetGeometry,
   getObjectiveScoreSummary,
   getPart1ColumnLayout,
@@ -203,13 +204,12 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
   );
 
   useEffect(() => {
-    if (
-      template.examCodes.length > 0 &&
-      !template.examCodes.some((v) => v.code === examCodeInput)
-    ) {
-      setExamCodeInput(template.examCodes[0].code);
+    if (template.examCodes.length > 0) {
+      setExamCodeInput((prev) =>
+        findMatchingExamCodeVariant(template.examCodes, prev)?.code || template.examCodes[0].code
+      );
     }
-  }, [template.id, template.examCodes, examCodeInput]);
+  }, [template.id]);
 
   const resolveDisplayGeometry = (analysis: OMRScanAnalysis | null) => {
     if (analysis?.customGeometry) {
@@ -266,7 +266,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
       : activeAnalysis?.examCodeValue && !activeAnalysis.examCodeValue.includes('?')
       ? activeAnalysis.examCodeValue
       : examCodeInput;
-    return template.examCodes.find((v) => v.code === code) || template.examCodes[0] || null;
+    return findMatchingExamCodeVariant(template.examCodes, code);
   }, [lockedAnalysis, examCodeInput, activeAnalysis?.examCodeValue, template.examCodes]);
 
   // Merge raw analysis + teacher edits + explicit verification status (single source of truth)
@@ -584,8 +584,7 @@ export const OMRLiveScanner: React.FC<OMRLiveScannerProps> = ({
                 analysis.examCodeValue && !analysis.examCodeValue.includes('?')
                   ? analysis.examCodeValue
                   : examCodeInput;
-              const liveKey =
-                template.examCodes.find((v) => v.code === liveCode) || matchedKeyForLive;
+              const liveKey = findMatchingExamCodeVariant(template.examCodes, liveCode);
               drawOMROverlayHUD(
                 overlayCtx,
                 overlay.width,

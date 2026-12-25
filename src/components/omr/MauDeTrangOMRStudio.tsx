@@ -60,7 +60,9 @@ import {
 } from '../../utils/mauDeTrangVision';
 import {
   buildVariantKeyFromExam,
+  findMatchingExamCodeVariant,
   getTrueFalseRatio,
+  resolveCanonicalOptionLetter,
 } from '../../utils/omrSheetSpec';
 import { decodeImageBlobToUnifiedPayload } from '../../utils/omrImagePreprocess';
 import { exportOMRMultiClassWorkbook } from '../../utils/omrExportUtils';
@@ -293,7 +295,7 @@ export const MauDeTrangOMRStudio: React.FC<MauDeTrangOMRStudioProps> = ({
   const computeScoreForPair = (pair: MauDePairedSheet) => {
     const ed = editsByPair[pair.pairId];
     const code = (ed?.examCode || pair.examCode || '101').trim();
-    const variant = template.examCodes.find((v) => v.code.trim() === code) || null;
+    const variant = findMatchingExamCodeVariant(template.examCodes, code);
     const mcPerQ = p1MaxScore / 12;
     const tfPerQ = p2MaxScore / 4;
 
@@ -307,8 +309,9 @@ export const MauDeTrangOMRStudio: React.FC<MauDeTrangOMRStudioProps> = ({
     const p1Results: OMRPart1QuestionResult[] = [];
     for (let q = 1; q <= 12; q++) {
       const reading = pair.frontPage?.part1Readings[q];
-      const selected = ed ? ed.mcEdits[q] : reading?.value ?? null;
-      const correctOpt = variant?.part1Keys?.[q];
+      const rawSelected = ed ? ed.mcEdits[q] : reading?.value ?? null;
+      const selected = resolveCanonicalOptionLetter(rawSelected);
+      const correctOpt = resolveCanonicalOptionLetter(variant?.part1Keys?.[q]) ?? undefined;
       let status: OMRPart1QuestionResult['status'] = 'blank';
       let earned = 0;
 
